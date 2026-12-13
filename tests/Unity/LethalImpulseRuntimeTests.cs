@@ -927,6 +927,7 @@ namespace Rupture.Ragdolls.Classes
         internal static readonly Dictionary<CorpseRagdoll, ShadowRig> RigsByRagdoll = new Dictionary<CorpseRagdoll, ShadowRig>();
         private static bool IsFinite(Vector3 v) => RootVelocityExperiment.Finite(v);
         internal static bool Enabled = true;
+        internal static int LocalEnvironmentMask;
         internal static LethalImpulseNativeFixture Native;
         private static Corpse _corpse; private static Rigidbody _body;
         internal static bool IsExternalBody(Rigidbody body) => Native != null && body == _body;

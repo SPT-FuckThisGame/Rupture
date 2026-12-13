@@ -10,13 +10,17 @@ namespace Rupture.Ragdolls.Classes;
 internal static class RootVelocityExperiment
 {
     internal const int MaximumRecords = 32, MaximumEvents = 256;
+    /// <summary>How far above the lowest ragdoll bone the ground probe starts, so a bone resting on or slightly inside the floor still finds it.</summary>
+    private const float GroundProbeLift = 0.25f;
+    /// <summary>Ground closer than this below the lowest ragdoll bone counts as standing on it: restored downward speed is dropped.</summary>
+    private const float GroundReach = 0.5f;
     internal sealed class Record
     {
         internal CorpseRagdoll Ragdoll;
         internal LethalImpulseExperiment.Record Lethal;
         internal Vector3 Raw, Seed, Delta;
         internal float CreatedAt;
-        internal bool Inherited, Started, Evaluated, Prepared, InFlight;
+        internal bool Inherited, Started, Evaluated, Prepared, InFlight, GroundedFall;
         internal bool Production, Angular;
         internal int CreatedFrame;
     }
@@ -69,11 +73,41 @@ internal static class RootVelocityExperiment
             Angular = production && RuptureConfiguration.AngularResistance.Value,
             Inherited = production ? RuptureConfiguration.InheritRootVelocity.Value : _inherited };
         record.Delta = raw - record.Seed;
+        // EFT can report accumulated fall speed for a character that flickers between grounded and airborne (frozen or
+        // not yet active bots). Restored into a corpse already touching the floor, it drives every body into the ground
+        // and the solver launches the ragdoll. Vanilla hides it behind the 2 m/s seed clamp, which stays in place.
+        if (record.Delta.y < 0f && IsNearGround(ragdoll))
+        {
+            record.Delta.y = 0f;
+            record.GroundedFall = true;
+        }
         Records.Add(record);
         if (!Finite(raw) || raw.sqrMagnitude > 225f || !Allowed(record))
         { record.Evaluated = true; Event(record, "excluded", "invalid/over-15mps-root-or-network-role"); }
-        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}");
+        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}, groundedFallDropped={record.GroundedFall}");
         return record;
+    }
+    /// <summary>
+    /// Whether corpse-collidable environment lies within <see cref="GroundReach"/> below the lowest ragdoll bone. Probed
+    /// geometrically because EFT's grounded flag is unreliable for exactly the characters that report bogus fall speed.
+    /// </summary>
+    private static bool IsNearGround(CorpseRagdoll ragdoll)
+    {
+        int mask = ShadowRagdollWorld.LocalEnvironmentMask;
+        RigidbodySpawner[] spawners = ragdoll._rigidbodySpawners;
+        if (mask == 0 || spawners == null) return false;
+        bool found = false;
+        Vector3 lowest = default;
+        foreach (RigidbodySpawner spawner in spawners)
+        {
+            if (spawner == null) continue;
+            Vector3 position = spawner.transform.position;
+            if (found && position.y >= lowest.y) continue;
+            lowest = position;
+            found = true;
+        }
+        return found && Physics.Raycast(lowest + Vector3.up * GroundProbeLift, Vector3.down,
+            GroundProbeLift + GroundReach, mask, QueryTriggerInteraction.Ignore);
     }
     internal static void AfterStart(Record record, Vector3 seed, bool ran)
     {

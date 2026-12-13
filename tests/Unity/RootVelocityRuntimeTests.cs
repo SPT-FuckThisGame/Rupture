@@ -86,6 +86,39 @@ public static partial class LethalImpulseRuntimeTests
                 MultiplayerRuntime.Current.HasRemotePeers = false;
             }
         }
+        // Ground probe: layer 3 keeps the fixture's own layer-0 corpse collider out of the probe mask.
+        foreach (float groundTop in new[] { -0.1f, -0.45f, -0.7f })
+        {
+            RootVelocityExperiment.Inherited();
+            var ground = new GameObject("velocity-ground") { layer = 3 };
+            ground.AddComponent<BoxCollider>();
+            ground.transform.position = Vector3.up * (groundTop - 0.5f);
+            ShadowRagdollWorld.LocalEnvironmentMask = 1 << 3;
+            Physics.SyncTransforms();
+            try
+            {
+                using (var c = new Case(capture: false))
+                {
+                    Vector3 raw = new Vector3(3f, -6f, 0f);
+                    var record = StartVelocity(c, raw);
+                    bool grounded = groundTop > -0.5f; // lowest bone at the origin, reach 0.5 m
+                    Vector3 missing = raw - record.Seed;
+                    Vector3 expected = grounded ? new Vector3(missing.x, 0f, missing.z) : missing;
+                    Check(record.GroundedFall == grounded && (record.Delta - expected).sqrMagnitude < 0.000001f,
+                        "downward missing velocity is dropped only with ground within reach, horizontal kept, groundTop=" + groundTop);
+                    SelectVelocityImpulse(c);
+                    Vector3 before = ShadowRagdollWorld.Native.Velocity;
+                    RootVelocityExperiment.BeforeExternalStep();
+                    Check(record.Prepared && (ShadowRagdollWorld.Native.Velocity - before - expected).sqrMagnitude < 0.000001f,
+                        "boundary applies the ground-corrected delta, groundTop=" + groundTop);
+                }
+            }
+            finally
+            {
+                ShadowRagdollWorld.LocalEnvironmentMask = 0;
+                UnityEngine.Object.DestroyImmediate(ground);
+            }
+        }
         RootVelocityExperiment.Inherited();
         using (var c = new Case(capture: false))
         {
