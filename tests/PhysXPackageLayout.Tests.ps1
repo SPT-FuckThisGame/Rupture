@@ -9,6 +9,7 @@ $expected = @(
     "BepInEx/plugins/rupture/rpt_physx_bridge.dll",
     "BepInEx/plugins/rupture/physx-backend.json",
     "BepInEx/plugins/rupture/rupture-wound.bundle",
+    "BepInEx/plugins/rupture/rupture-blood.bundle",
     "BepInEx/plugins/rupture/AssetsTools.NET.dll",
     "BepInEx/plugins/rupture/AssetsTools.NET-LICENSE.txt",
     "BepInEx/plugins/rupture/PhysX-LICENSE.txt"
@@ -27,4 +28,4 @@ $backendIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin
 if ($backendIdentity.Name -cne "Rupture.PhysXBackend" -or $backendIdentity.Version -ne $identity.Version) { throw "Physics backend identity/version mismatch." }
 $assetsIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "AssetsTools.NET.dll"))
 if ($assetsIdentity.Name -cne "AssetsTools.NET" -or $assetsIdentity.Version.ToString() -ne "3.0.0.0") { throw "Clothing bundle parser identity/version mismatch." }
-Write-Output "PASS: exact nine-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 10."
+Write-Output "PASS: exact ten-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 10."

@@ -19,10 +19,16 @@ internal static partial class PulsatingBloodStreamSystem
 	private const int MaximumDecalsPerSecond = 12;
 	private const int MaximumDismembermentDecalsPerFrame = 6;
 	private const int MaximumDismembermentDecalsPerSecond = 20;
+	// Procedural stains are a struct write each, so their limits only guard against runaway emission.
+	private const int MaximumProceduralStainsPerFrame = 64;
+	private const int MaximumProceduralStainsPerSecond = 512;
 	private const float SpatialDecalCooldown = 0.65f;
 	private const float SpatialDecalCellSize = 0.22f;
 	private const float DismembermentSpatialDecalCooldown = 0.24f;
 	private const float DismembermentSpatialDecalCellSize = 0.10f;
+	/// <summary>Procedural stains only drop exact repeats; pools absorb blood that keeps landing on one spot.</summary>
+	private const float ProceduralStainCooldown = 0.1f;
+	private const float ProceduralStainCellSize = 0.025f;
 	private const float HeadResolutionWaitSeconds = 1.4f;
 	private const float MaximumFlightSeconds = 1.8f;
 	private const float BaseTraceInterval = 0.12f;
@@ -116,6 +122,12 @@ internal static partial class PulsatingBloodStreamSystem
 		internal bool Active;
 		internal float ArrivesAt;
 		internal Vector3 Point, Normal;
+		/// <summary>Velocity at impact; procedural stains take their travel direction and elongation from it.</summary>
+		internal Vector3 Velocity;
+		/// <summary>Distance flown before the impact (exit wall hits); spatter widens with it.</summary>
+		internal float Travel;
+		/// <summary>Seconds of stream flow this impact stands for (the trace interval); 0 for single drops.</summary>
+		internal float FlowSeconds;
 		internal BloodStreamTriggerKind Kind;
 		internal float Strength;
 		internal uint Seed;
@@ -123,7 +135,10 @@ internal static partial class PulsatingBloodStreamSystem
 		internal bool Burst;
 		internal bool Exit;
 	}
-	private static readonly DripImpact[] DripImpacts = new DripImpact[128];
+	// Sized for procedural stains, which deposit every traced landing of every rendered stream.
+	private static readonly DripImpact[] DripImpacts = new DripImpact[512];
+	private static readonly DecalCell[] StainCells = new DecalCell[128];
+	private static int _stainCellWriteIndex;
 
 	private struct PendingDescriptor
 	{
@@ -614,6 +629,7 @@ internal static partial class PulsatingBloodStreamSystem
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.ClothingSoak)) ClothingSoakingSystem.Update(now);
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecals))
 		using (BloodDecalBatch.Begin()) UpdateDecals(now);
+		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecalUpload)) EnvironmentBlood.Update(now);
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodMesh)) StreamRendering.RebuildMesh(now);
 	}
 
@@ -633,6 +649,8 @@ internal static partial class PulsatingBloodStreamSystem
 		Array.Clear(StreamSamples, 0, StreamSamples.Length);
 		Array.Clear(RetiredStreamIds, 0, RetiredStreamIds.Length);
 		Array.Clear(DecalCells, 0, DecalCells.Length);
+		Array.Clear(StainCells, 0, StainCells.Length);
+		_stainCellWriteIndex = 0;
 		Array.Clear(DripImpacts, 0, DripImpacts.Length);
 		Array.Clear(PendingDescriptors, 0, PendingDescriptors.Length);
 		Array.Clear(SequenceRecords, 0, SequenceRecords.Length);
@@ -643,6 +661,7 @@ internal static partial class PulsatingBloodStreamSystem
 		_decalSecondStarted = 0f;
 		_decalsThisSecond = 0;
 		ResetExitSpatter();
+		EnvironmentBlood.Reset();
 		_warnedMissingEffects = false;
 		StreamRendering.DestroyMesh();
 		BloodStreamMaterialProvider.Reset();
@@ -955,9 +974,12 @@ internal static partial class PulsatingBloodStreamSystem
 			if (state.HasImpact && state.Strength >= 0.12f)
 			{
 				bool burst = pressure >= 0.55f && !emitter.HeartbeatImpactScheduled;
-				if ((burst || now >= state.NextDecalAt) && QueueImpact(now + Mathf.Max(0.02f, state.ImpactAge),
-					state.ImpactPoint, state.ImpactNormal, kind, state.Strength, seed,
-					StreamPriority(kind, emitter.Player), burst))
+				// Procedural stains deposit every traced landing; each stands for the parcels launched
+				// until the next trace. EFT stamps keep the sparser timer.
+				bool everyTrace = EnvironmentBlood.TryGetWriter(out _);
+				if ((burst || everyTrace || now >= state.NextDecalAt) && QueueImpact(now + Mathf.Max(0.02f, state.ImpactAge),
+					state.ImpactPoint, state.ImpactNormal, state.ReferenceVelocity + state.ReferenceGravity * state.ImpactAge, kind,
+					state.Strength, seed, StreamPriority(kind, emitter.Player), burst, flowSeconds: state.NextTraceAt - now))
 				{
 					if (burst) emitter.HeartbeatImpactScheduled = true;
 					state.NextDecalAt = now + BaseDepositInterval(kind, state.Strength);
@@ -989,14 +1011,14 @@ internal static partial class PulsatingBloodStreamSystem
 			BaseDecalInterval * Mathf.Lerp(2.2f, 1f, strength);
 	}
 
-	private static bool QueueImpact(float arrivesAt, Vector3 point, Vector3 normal, BloodStreamTriggerKind kind,
-		float strength, uint seed, int priority, bool burst, bool exit = false)
+	private static bool QueueImpact(float arrivesAt, Vector3 point, Vector3 normal, Vector3 velocity, BloodStreamTriggerKind kind,
+		float strength, uint seed, int priority, bool burst, bool exit = false, float travel = 0f, float flowSeconds = 0f)
 	{
 		for (int i = 0; i < DripImpacts.Length; i++)
 		{
 			if (DripImpacts[i].Active) continue;
-			DripImpacts[i] = new DripImpact { Active = true, ArrivesAt = arrivesAt, Point = point, Normal = normal,
-				Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst, Exit = exit };
+			DripImpacts[i] = new DripImpact { Active = true, ArrivesAt = arrivesAt, Point = point, Normal = normal, Velocity = velocity,
+				Travel = travel, FlowSeconds = flowSeconds, Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst, Exit = exit };
 			ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactsQueued, 1);
 			return true;
 		}
@@ -1164,6 +1186,7 @@ internal static partial class PulsatingBloodStreamSystem
 	{
 		if (_decalFrame != Time.frameCount) { _decalFrame = Time.frameCount; _decalsThisFrame = 0; _exitDecalsThisFrame = 0; }
 		if (now - _decalSecondStarted >= 1f) { _decalSecondStarted = now; _decalsThisSecond = 0; _exitDecalsThisSecond = 0; }
+		bool procedural = EnvironmentBlood.TryGetWriter(out BloodStainWriter writer);
 		// Immutable launch records also survive a wound stopping while blood is
 		// airborne. They never read a newer reference hit or a live wound anchor.
 		for (int priority = 2; priority >= 0; priority--)
@@ -1177,7 +1200,7 @@ internal static partial class PulsatingBloodStreamSystem
 				ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactsExpired, 1);
 				continue;
 			}
-			if (!Singleton<Effects>.Instantiated || Singleton<Effects>.Instance == null)
+			if (!procedural && (!Singleton<Effects>.Instantiated || Singleton<Effects>.Instance == null))
 			{
 				if (!_warnedMissingEffects)
 				{
@@ -1188,15 +1211,26 @@ internal static partial class PulsatingBloodStreamSystem
 			}
 			// Exit spatter spends its own frame/second budget and decal-cell ring, so it neither starves nor is starved by streams.
 			bool exit = impact.Exit;
-			int frameLimit = exit ? ExitDecalsPerFrame : DecalFrameLimit(impact.Kind);
-			int secondLimit = exit ? ExitDecalsPerSecond : DecalSecondLimit(impact.Kind);
+			int frameLimit = exit ? ExitDecalsPerFrame : procedural ? MaximumProceduralStainsPerFrame : DecalFrameLimit(impact.Kind);
+			int secondLimit = exit ? ExitDecalsPerSecond : procedural ? MaximumProceduralStainsPerSecond : DecalSecondLimit(impact.Kind);
 			int usedFrame = exit ? _exitDecalsThisFrame : _decalsThisFrame;
 			int usedSecond = exit ? _exitDecalsThisSecond : _decalsThisSecond;
-			if (usedFrame >= frameLimit || usedSecond >= secondLimit ||
-				!(exit ? ReserveExitDecalCell(impact.Point, now) : ReserveDecalCell(impact.Point, now, impact.Kind)))
+			if (usedFrame >= frameLimit || usedSecond >= secondLimit || !ReserveImpactCell(impact, procedural, now))
 			{
 				if (impact.Kind == BloodStreamTriggerKind.PostMortemStumpFlow)
 					ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodPostMortemDecalBlocked, 1);
+				continue;
+			}
+			if (procedural)
+			{
+				// One record per impact: a heartbeat burst is a bigger, fuller splat, not a scattered cluster.
+				using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecalEmit)) PaintStain(writer, impact, now);
+				ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodDecalEmissions, 1);
+				if (impact.Kind == BloodStreamTriggerKind.PostMortemStumpFlow)
+					ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodPostMortemDecals, 1);
+				if (exit) { _exitDecalsThisFrame++; _exitDecalsThisSecond++; }
+				else { _decalsThisFrame++; _decalsThisSecond++; }
+				DripImpacts[i] = default;
 				continue;
 			}
 			int requested = exit || !impact.Burst ? 1 : impact.Kind == BloodStreamTriggerKind.DismembermentStump ? 6 :
@@ -1224,6 +1258,59 @@ internal static partial class PulsatingBloodStreamSystem
 			}
 			DripImpacts[i] = default;
 		}
+	}
+
+	/// <summary>
+	/// Writes the procedural stain for one landed impact. Stream impacts arrive once per trace and
+	/// stand for <see cref="DripImpact.FlowSeconds"/> of flow, so their pool feed is a rate times
+	/// that time; light-bleed drips and bursts are single events. Feed 1 on one patch of floor
+	/// starts a pool, so continuous flows and wounds bleeding on one spot pool up and trails stay drops.
+	/// </summary>
+	private static void PaintStain(BloodStainWriter writer, in DripImpact impact, float now)
+	{
+		float strength = Mathf.Clamp01(impact.Strength);
+		if (impact.Exit)
+		{
+			if (impact.Burst)
+				writer.AddSpatter(impact.Point, impact.Normal, impact.Velocity, ExitSpatterExtent(strength, impact.Travel),
+					ExitSpatterVolume(strength, impact.Travel), impact.Seed, now);
+			else
+				writer.AddSplat(impact.Point, impact.Normal, impact.Velocity, Mathf.Lerp(0.008f, 0.02f, strength),
+					Mathf.Lerp(0.2f, 0.6f, strength), impact.Seed, now, 0f);
+			return;
+		}
+		if (impact.Kind == BloodStreamTriggerKind.LightWound)
+		{
+			writer.AddSplat(impact.Point, impact.Normal, impact.Velocity, 0.014f, 0.25f, impact.Seed, now, 0.04f);
+			return;
+		}
+		float radius, volume, feedPerSecond;
+		switch (impact.Kind)
+		{
+			case BloodStreamTriggerKind.DismembermentStump:
+			case BloodStreamTriggerKind.PostMortemStumpFlow:
+			case BloodStreamTriggerKind.LivingSeverStump:
+				radius = Mathf.Lerp(0.035f, 0.07f, strength); volume = Mathf.Lerp(0.6f, 1f, strength); feedPerSecond = 0.8f * strength;
+				break;
+			case BloodStreamTriggerKind.KillEntry:
+			case BloodStreamTriggerKind.HeadKillPending:
+				radius = Mathf.Lerp(0.025f, 0.05f, strength); volume = Mathf.Lerp(0.5f, 0.9f, strength); feedPerSecond = 0.35f * strength;
+				break;
+			default:
+				radius = Mathf.Lerp(0.018f, 0.035f, strength); volume = Mathf.Lerp(0.35f, 0.7f, strength); feedPerSecond = 0.12f * strength;
+				break;
+		}
+		// Every traced landing is a stain now, several per second, so each is smaller than the sparse stamp it replaces.
+		radius *= Mathf.Lerp(0.6f, 0.85f, Mathf.Clamp01(impact.FlowSeconds / BaseTraceInterval));
+		float poolFeed = feedPerSecond * impact.FlowSeconds;
+		if (impact.Burst)
+		{
+			// A heartbeat gush: one bigger, fuller splat with its own share of the pool.
+			radius *= 1.8f;
+			volume = Mathf.Max(volume, 0.85f);
+			poolFeed += 0.15f * strength;
+		}
+		writer.AddSplat(impact.Point, impact.Normal, impact.Velocity, radius, volume, impact.Seed, now, poolFeed);
 	}
 
 	internal static Transform ResolveDamageAnchor(Player player, Collider hitCollider,
@@ -1339,6 +1426,15 @@ internal static partial class PulsatingBloodStreamSystem
 	private static int DecalSecondLimit(BloodStreamTriggerKind kind) =>
 		IsDismembermentFlow(kind) ? MaximumDismembermentDecalsPerSecond : MaximumDecalsPerSecond;
 
+	/// <summary>
+	/// Spatial suppression for one landed impact: exit spatter has its own ring, procedural stains
+	/// only drop exact repeats, and EFT stamps keep the coarse per-kind cells.
+	/// </summary>
+	private static bool ReserveImpactCell(in DripImpact impact, bool procedural, float now) =>
+		impact.Exit ? ReserveExitDecalCell(impact.Point, now) :
+		procedural ? ReserveDecalCell(StainCells, ref _stainCellWriteIndex, impact.Point, now, ProceduralStainCooldown, ProceduralStainCellSize) :
+		ReserveDecalCell(impact.Point, now, impact.Kind);
+
 	private static bool ReserveDecalCell(Vector3 point, float now, BloodStreamTriggerKind kind)
 	{
 		bool dismemberment = IsDismembermentFlow(kind);
@@ -1430,7 +1526,7 @@ internal static partial class PulsatingBloodStreamSystem
 		AppendStreamSample(index, emitter, emitter.BaseFlow, now);
 		emitter.BaseFlow.Active = false;
 		if (!hit) return;
-		QueueImpact(now + Mathf.Max(0.02f, age), point, normal, BloodStreamTriggerKind.LightWound,
+		QueueImpact(now + Mathf.Max(0.02f, age), point, normal, velocity + Physics.gravity * age, BloodStreamTriggerKind.LightWound,
 			1f, seed, StreamPriority(BloodStreamTriggerKind.LightWound, emitter.Player), false);
 	}
 

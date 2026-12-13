@@ -12,4 +12,6 @@ Run `scripts/Test-ClothingSoaking.ps1` for the source-fingerprinted clothing tra
 
 Treat adjacent benchmark reports as measurements of their recorded source/bundle hashes and timestamps. Rebuild and revalidate after relevant source changes; presence of a report is not proof it matches the current tree. Bundle verification and CPU-versus-instanced parcel image comparisons are tied to the compiled bundle's SHA-256 hash. The blood-stream report measures CPU preparation and uploads, not GPU frame time.
 
+`rupture-blood.bundle` holds only `Rupture/ProceduralBlood`. Build it with `scripts/Test-ProceduralBlood.ps1 -BuildBundle`: the bundle is built from the fixture project only after its checks pass, and `rupture-blood.bundle.verification.json` records the bundle and shader source hashes that `tests/WoundBundle.Tests.ps1` compares. See [procedural environment blood](../../docs/PROCEDURAL-BLOOD.md).
+
 See [resource ownership](../../docs/ARCHITECTURE.md#configuration-and-resources), [blood rendering](../../docs/ARCHITECTURE-BLOOD.md), [procedural geometry](../../docs/ARCHITECTURE-GEOMETRY.md) and [limb clothing calibration](../../docs/Limb-Clothing-Folds.md).

@@ -52,6 +52,7 @@ $payload = @(
     @("src/Rupture/bin/$Configuration/netstandard2.1/Rupture.dll", "Rupture.dll"),
     @("src/Rupture.PhysXBackend/bin/$Configuration/netstandard2.1/Rupture.PhysXBackend.dll", "Rupture.PhysXBackend.dll"),
     @("assets/bundles/rupture-wound.bundle", "rupture-wound.bundle"),
+    @("assets/bundles/rupture-blood.bundle", "rupture-blood.bundle"),
     @("src/Rupture/bin/$Configuration/netstandard2.1/AssetsTools.NET.dll", "AssetsTools.NET.dll"),
     @("src/Rupture/Clothing/AssetsTools.NET-LICENSE.txt", "AssetsTools.NET-LICENSE.txt"),
     @("src/Rupture.PhysXBackend/physx-backend.json", "physx-backend.json"),

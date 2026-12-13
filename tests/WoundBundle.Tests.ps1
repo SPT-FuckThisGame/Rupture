@@ -186,4 +186,15 @@ foreach ($source in @(
         throw "Stale clothing soaking verification: $($source[1])"
     }
 }
+$bloodBundle = [IO.Path]::GetFullPath((Join-Path (Split-Path $resolvedBundle -Parent) 'rupture-blood.bundle'))
+if (-not (Test-Path -LiteralPath $bloodBundle -PathType Leaf)) { throw "Procedural blood bundle not found: $bloodBundle. Run scripts/Test-ProceduralBlood.ps1 -BuildBundle." }
+$bloodHash = (Get-FileHash -LiteralPath $bloodBundle -Algorithm SHA256).Hash
+$bloodVerification = Get-Content -LiteralPath ($bloodBundle + '.verification.json') -Raw | ConvertFrom-Json
+$bloodShaderHash = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot '../unity/RuptureWound/Assets/Rupture/ProceduralBlood.shader') -Algorithm SHA256).Hash
+if ($bloodVerification.sha256 -ne $bloodHash -or $bloodVerification.bundle -ne 'rupture-blood.bundle' -or
+    $bloodVerification.unityVersion -ne '2022.3.43f1' -or $bloodVerification.shader -ne 'Rupture/ProceduralBlood' -or
+    $bloodVerification.shaderSourceSha256 -ne $bloodShaderHash) {
+    throw 'Procedural blood bundle is stale or unverified; run scripts/Test-ProceduralBlood.ps1 -BuildBundle.'
+}
 Write-Output "PASS: five-asset wound bundle, head/limb/stream benchmarks, GPU soaking equivalence/persistence/LOD/allocation report, and size are valid. SHA256=$hash bytes=$($file.Length)"
+Write-Output "PASS: procedural blood bundle matches its verified shader source. SHA256=$bloodHash"

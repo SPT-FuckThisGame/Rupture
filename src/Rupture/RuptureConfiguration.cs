@@ -27,6 +27,8 @@ public static class RuptureConfiguration
 	public static ConfigEntry<float> DismembermentStreamDuration { get; private set; }
 	public static ConfigEntry<bool> ExitWoundSpatter { get; private set; }
 	public static ConfigEntry<int> MaxDecals { get; private set; }
+	public static ConfigEntry<bool> ProceduralEnvironmentBlood { get; private set; }
+	public static ConfigEntry<int> EnvironmentBloodCapacity { get; private set; }
 	public static ConfigEntry<float> ShotIntensity { get; private set; }
 	public static ConfigEntry<float> GrenadeExplIntensity { get; private set; }
 	public static ConfigEntry<int> RagdollSleepTime { get; private set; }
@@ -102,9 +104,17 @@ public static class RuptureConfiguration
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		MaxDecals = config.Bind("Blood | Performance", "Maximum Ground Decals", 2048, new ConfigDescription(
-			"Capacity of EFT's static environment decal pool, which holds all blood decals and impact marks on static geometry. Impact marks on movable objects keep EFT's own pool size. Applied when the next world loads. Values below one use one decal.",
+			"Capacity of EFT's static environment decal pool, which holds impact marks on static geometry and, while Procedural Environment Blood is off or unavailable, all blood decals. Impact marks on movable objects keep EFT's own pool size. Applied when the next world loads. Values below one use one decal.",
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
+		ProceduralEnvironmentBlood = config.Bind("Blood | Performance", "Procedural Environment Blood", true, new ConfigDescription(
+			"Draws blood on floors and walls with Rupture's GPU stain shader instead of EFT's decal stamps: drops, growing pools that absorb later drips, runs on walls, exit-wound spatter, and drying over a few minutes. Each stain is one 64-byte GPU record instead of a decal stamp. When off, or when the shader is unavailable, EFT's blood decals are used. Turning it off removes the current stains. Local cosmetic setting: not synchronized, ignored on headless.",
+			null,
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 2 }));
+		EnvironmentBloodCapacity = config.Bind("Blood | Performance", "Procedural Environment Blood Capacity", 32768, new ConfigDescription(
+			"Number of procedural blood stains kept per raid (64 bytes of GPU memory each; 32768 is 2 MiB). The oldest stain is replaced once it is full. Every stain slot in use costs a little GPU vertex work per camera each frame, even when it is far away. Applies from the next raid.",
+			new AcceptableValueRange<int>(256, 131072),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
 
 		CorrectedLethalImpulse = config.Bind("Ragdolls | Death Reactions", "Corrected Lethal Impulse", true, new ConfigDescription(
 			"Both presets inherit movement velocity. New behavior uses one correlated lethal bullet impulse at projectile momentum (times Bullet Momentum Multiplier) and briefly resists joint rotation. Old behavior restores the amplified lethal impulse and passive joints. Applies to new deaths; other settings are preserved. Host synchronized.", null,

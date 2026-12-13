@@ -1,0 +1,209 @@
+using System;
+using System.Collections.Generic;
+using EFT.CameraControl;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace Rupture.Dismemberment.Classes.BloodStreams;
+
+/// <summary>
+/// Procedural environment blood in raid. Owns the <see cref="BloodSplatRenderer"/> and its
+/// <see cref="BloodStainWriter"/>, attaches one command buffer per eligible camera, and pushes
+/// the blood clock. The command buffer repeats EFT's static decal buffer (KB note
+/// <c>effects/deferred-decal-shader-gbuffer-contract.md</c>): copy GBuffer2 to <c>_NormalsCopy</c>,
+/// bind GBuffer0-2 plus RT3 with the camera depth, draw, release, at <see cref="CameraEvent.BeforeLighting"/>.
+/// It is recorded once per camera; the draw reads its instance count from the GPU, so new
+/// stains never re-record it. While this is off or unavailable, callers keep EFT's stock stamps.
+/// </summary>
+/// <remarks>Main thread only.</remarks>
+internal static class EnvironmentBlood
+{
+    private const CameraEvent DrawEvent = CameraEvent.BeforeLighting;
+    private const string OpticCameraTag = "OpticCamera";
+    /// <summary>Seconds until a thin film is dry; thick blood takes up to 1.5 times longer.</summary>
+    private const float DryTime = 300f;
+    private const float CullDistance = 150f;
+    private static readonly int NormalsCopyId = Shader.PropertyToID("_NormalsCopy");
+
+    private readonly struct Attached
+    {
+        internal readonly CommandBuffer Buffer;
+        internal readonly bool Hdr;
+
+        internal Attached(CommandBuffer buffer, bool hdr)
+        {
+            Buffer = buffer;
+            Hdr = hdr;
+        }
+    }
+
+    private static readonly Dictionary<Camera, Attached> Cameras = new Dictionary<Camera, Attached>(4);
+    private static readonly List<Camera> StaleCameras = new List<Camera>(4);
+    private static readonly Camera.CameraCallback PreCull = OnPreCull;
+    private static BloodSplatRenderer _renderer;
+    private static BloodStainWriter _writer;
+    private static bool _subscribed;
+    private static bool _failed;
+
+    /// <summary>
+    /// Whether Rupture's own blood replaces EFT's timer-driven heavy-bleeding stamps: the renderer
+    /// is live and Rupture blood effects (which emit the drops) are on.
+    /// </summary>
+    internal static bool ReplacesStockBleeding => _writer != null && RuptureConfiguration.EnableBloodEffects?.Value == true;
+
+    /// <summary>
+    /// Returns the writer when procedural blood is enabled and ready, creating the renderer on
+    /// first use. <see langword="false"/> means the caller paints EFT's stock decals instead:
+    /// disabled, headless, bundle still loading, or unsupported (logged once).
+    /// </summary>
+    internal static bool TryGetWriter(out BloodStainWriter writer)
+    {
+        writer = _writer;
+        if (writer != null) return true;
+        if (_failed || RuptureConfiguration.ProceduralEnvironmentBlood?.Value != true || MultiplayerRuntime.Current.IsHeadless) return false;
+        Shader shader = WoundResources.GetShader(BloodSplatRenderer.ShaderName);
+        if (shader == null)
+        {
+            if (WoundResources.IsLoading) return false;
+            Disable(BloodSplatRenderer.ShaderName + " is not in the loaded bundles.");
+            return false;
+        }
+        try
+        {
+            _renderer = new BloodSplatRenderer(shader, RuptureConfiguration.EnvironmentBloodCapacity.Value);
+            // EFT's decals take ambient from the SH probe in this variant; so does the blood.
+            _renderer.Material.EnableKeyword("LIGHTPROBE_SH");
+        }
+        catch (Exception exception)
+        {
+            _renderer?.Dispose();
+            _renderer = null;
+            Disable(exception.Message);
+            return false;
+        }
+        _writer = new BloodStainWriter(_renderer);
+        Shader.SetGlobalFloat(BloodSplatRenderer.DryTimeId, DryTime);
+        Shader.SetGlobalFloat(BloodSplatRenderer.CullDistanceId, CullDistance);
+        Camera.onPreCull += PreCull;
+        _subscribed = true;
+        writer = _writer;
+        return true;
+    }
+
+    /// <summary>Pushes the blood clock and uploads changed records. Once per frame, after painting.</summary>
+    /// <param name="now">The clock record spawn times use (<see cref="Time.realtimeSinceStartup"/>).</param>
+    internal static void Update(float now)
+    {
+        if (_renderer == null) return;
+        if (RuptureConfiguration.ProceduralEnvironmentBlood?.Value != true)
+        {
+            Shutdown();
+            return;
+        }
+        Shader.SetGlobalFloat(BloodSplatRenderer.TimeId, now);
+        _renderer.Upload();
+    }
+
+    /// <summary>Removes every stain and camera buffer (raid end, blood disabled). Keeps the GPU buffers for the next raid.</summary>
+    internal static void Reset()
+    {
+        DetachAll();
+        if (_renderer == null) return;
+        if (_renderer.Capacity != RuptureConfiguration.EnvironmentBloodCapacity.Value)
+        {
+            // The capacity setting applies from the next raid.
+            Shutdown();
+            return;
+        }
+        _writer.Clear();
+        _renderer.Upload();
+    }
+
+    /// <summary>Releases everything, including the GPU buffers.</summary>
+    internal static void Shutdown()
+    {
+        if (_subscribed) Camera.onPreCull -= PreCull;
+        _subscribed = false;
+        DetachAll();
+        _renderer?.Dispose();
+        _renderer = null;
+        _writer = null;
+    }
+
+    private static void Disable(string reason)
+    {
+        _failed = true;
+        RupturePlugin.Log.LogWarning("Procedural environment blood is unavailable; EFT's blood decals are used instead: " + reason);
+    }
+
+    private static void OnPreCull(Camera camera)
+    {
+        if (_renderer == null || camera == null) return;
+        if (Cameras.TryGetValue(camera, out Attached attached))
+        {
+            if (attached.Hdr == camera.allowHDR) return;
+            Detach(camera, attached);
+        }
+        else if (!Eligible(camera)) return;
+        Attach(camera);
+    }
+
+    /// <summary>EFT's own rule for static decals (<c>DeferredDecalRenderer.CanBeRendered</c>), minus its "has decals" test.</summary>
+    private static bool Eligible(Camera camera)
+    {
+        if (!camera.isActiveAndEnabled || camera.actualRenderingPath != RenderingPath.DeferredShading ||
+            !EFTHardSettings.Instance.DEFERRED_DECALS_ENABLED) return false;
+        CameraManager manager = CameraManager.Instance;
+        return (manager != null && manager.Camera == camera) || camera.CompareTag(OpticCameraTag);
+    }
+
+    private static void Attach(Camera camera)
+    {
+        PruneDestroyedCameras();
+        var buffer = new CommandBuffer { name = "Rupture procedural blood" };
+        buffer.GetTemporaryRT(NormalsCopyId, -1, -1);
+        buffer.Blit(BuiltinRenderTextureType.GBuffer2, NormalsCopyId);
+        buffer.SetRenderTarget(new RenderTargetIdentifier[]
+        {
+            BuiltinRenderTextureType.GBuffer0,
+            BuiltinRenderTextureType.GBuffer1,
+            BuiltinRenderTextureType.GBuffer2,
+            camera.allowHDR ? BuiltinRenderTextureType.CameraTarget : BuiltinRenderTextureType.GBuffer3
+        }, BuiltinRenderTextureType.CameraTarget);
+        _renderer.AppendDraw(buffer);
+        buffer.ReleaseTemporaryRT(NormalsCopyId);
+        camera.AddCommandBuffer(DrawEvent, buffer);
+        Cameras[camera] = new Attached(buffer, camera.allowHDR);
+    }
+
+    private static void Detach(Camera camera, Attached attached)
+    {
+        camera.RemoveCommandBuffer(DrawEvent, attached.Buffer);
+        attached.Buffer.Release();
+        Cameras.Remove(camera);
+    }
+
+    private static void DetachAll()
+    {
+        foreach (KeyValuePair<Camera, Attached> entry in Cameras)
+        {
+            if (entry.Key != null) entry.Key.RemoveCommandBuffer(DrawEvent, entry.Value.Buffer);
+            entry.Value.Buffer.Release();
+        }
+        Cameras.Clear();
+    }
+
+    /// <summary>Scope cameras come and go; drop the buffers of destroyed ones when a camera is added.</summary>
+    private static void PruneDestroyedCameras()
+    {
+        StaleCameras.Clear();
+        foreach (KeyValuePair<Camera, Attached> entry in Cameras)
+        {
+            if (entry.Key != null) continue;
+            entry.Value.Buffer.Release();
+            StaleCameras.Add(entry.Key);
+        }
+        for (int index = 0; index < StaleCameras.Count; index++) Cameras.Remove(StaleCameras[index]);
+        StaleCameras.Clear();
+    }
+}

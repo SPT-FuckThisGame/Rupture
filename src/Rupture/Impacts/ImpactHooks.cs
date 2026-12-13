@@ -33,6 +33,12 @@ internal static class ImpactHooks
             BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, null, new[] { typeof(EFT.Ballistics.Shot) }, null);
         if (backSpatter == null) throw new MissingMethodException(typeof(Systems.Effects.EffectsCommutator).FullName, nameof(Systems.Effects.EffectsCommutator.CheckEnvironmentHitAfterBodyHit));
         Patches.Patch(backSpatter, prefix: Method(nameof(BackSpatterPrefix)));
+        // Deliberate skipping prefix: EFT stamps one bleeding decal straight under every heavily bleeding player on a
+        // 1-3 s timer (KB effects/heavy-bleeding-floor-decals.md). While procedural blood paints Rupture's own drops, skip it.
+        MethodInfo bleedingStamps = typeof(Systems.Effects.EffectsCommutator).GetMethod(nameof(Systems.Effects.EffectsCommutator.UpdatePlayersBleedings),
+            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+        if (bleedingStamps == null) throw new MissingMethodException(typeof(Systems.Effects.EffectsCommutator).FullName, nameof(Systems.Effects.EffectsCommutator.UpdatePlayersBleedings));
+        Patches.Patch(bleedingStamps, prefix: Method(nameof(BleedingStampsPrefix)));
     }
     internal static void Shutdown() => Patches.UnpatchSelf();
     private static HarmonyMethod Method(string name) => new HarmonyMethod(typeof(ImpactHooks), name);
@@ -54,6 +60,8 @@ internal static class ImpactHooks
     /// Skipping prefix. ExitSpatterActive is false whenever the feature is off, headless or faulted, so vanilla then runs unchanged.
     /// </summary>
     private static bool BackSpatterPrefix() => !Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.ExitSpatterActive();
+    /// <summary>Skipping prefix. Vanilla runs unchanged whenever procedural environment blood is not drawing.</summary>
+    private static bool BleedingStampsPrefix() => !Rupture.Dismemberment.Classes.BloodStreams.EnvironmentBlood.ReplacesStockBleeding;
     internal static Exception ShotFinally(Exception __exception, ShotScope __state)
     {
         ImpactStateService.Current = __state.Impact;

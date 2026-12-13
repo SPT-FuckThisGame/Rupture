@@ -1,0 +1,47 @@
+[CmdletBinding()]
+param(
+    [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
+    # After a passing verification, build rupture-blood.bundle from the same project into assets/bundles.
+    [switch]$BuildBundle
+)
+# Assembles the isolated procedural-blood fixture project under artifacts/ProceduralBloodUnity,
+# runs its batch verification (captures + checks) and prints the report. Open the same
+# project in the pinned editor and use Tools > Rupture > Procedural Blood Fixture to inspect it.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$project = Join-Path $repo 'artifacts/ProceduralBloodUnity'
+$started = [DateTime]::UtcNow
+foreach ($directory in @('Assets/Editor','Assets/Rupture/BloodStreams','ProjectSettings','Packages')) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
+}
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0","com.unity.modules.imageconversion":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0"}}'
+$sources = Join-Path $repo 'unity/RuptureWound/Assets'
+Copy-Item -LiteralPath (Join-Path $sources 'Rupture/ProceduralBlood.shader') -Destination (Join-Path $project 'Assets/Rupture') -Force
+Copy-Item -LiteralPath (Join-Path $sources 'Editor/BuildRuptureBloodBundle.cs') -Destination (Join-Path $project 'Assets/Editor') -Force
+foreach ($file in @('BloodSplatRenderer.cs','BloodStainWriter.cs','ProceduralBloodPreview.cs','ProceduralBloodScene.cs','ProceduralBloodWindow.cs','ProceduralBloodVerification.cs')) {
+    Copy-Item -LiteralPath (Join-Path $sources "Rupture/BloodStreams/$file") -Destination (Join-Path $project 'Assets/Rupture/BloodStreams') -Force
+}
+
+function Invoke-Unity([string]$Method, [string]$Log) {
+    $arguments = @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod',$Method,'-logFile',('"'+$Log+'"'))
+    $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode) { throw "$Method failed ($($process.ExitCode)); see $Log" }
+}
+
+Invoke-Unity 'Rupture.UnityPreview.BloodStreams.ProceduralBloodVerification.RunBatch' (Join-Path $repo 'artifacts/procedural-blood.log')
+$reportPath = Join-Path $project 'BloodVerification/verification.json'
+if (!(Test-Path -LiteralPath $reportPath) -or (Get-Item -LiteralPath $reportPath).LastWriteTimeUtc -lt $started) { throw "Fresh procedural blood report missing: $reportPath" }
+$report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+$report.checks | Format-Table -AutoSize | Out-String | Write-Output
+if (!$report.passed) { throw 'Procedural blood verification failed.' }
+Write-Output "PASS: $($report.checks.Count) checks; captures in $(Split-Path $reportPath -Parent)"
+
+if ($BuildBundle) {
+    Invoke-Unity 'BuildRuptureBloodBundle.Build' (Join-Path $repo 'artifacts/procedural-blood-bundle.log')
+    $bundle = Join-Path $project 'AssetBundles/rupture-blood.bundle'
+    if (!(Test-Path -LiteralPath $bundle) -or (Get-Item -LiteralPath $bundle).LastWriteTimeUtc -lt $started) { throw 'Unity did not produce a fresh rupture-blood.bundle.' }
+    Copy-Item -LiteralPath $bundle -Destination (Join-Path $repo 'assets/bundles/rupture-blood.bundle') -Force
+    Copy-Item -LiteralPath ($bundle + '.verification.json') -Destination (Join-Path $repo 'assets/bundles/rupture-blood.bundle.verification.json') -Force
+    Get-FileHash -LiteralPath $bundle -Algorithm SHA256
+}

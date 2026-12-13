@@ -1,0 +1,8 @@
+{
+    "bundle": "rupture-blood.bundle",
+    "sha256": "3A14845E102C42AA272AC6453374AEF0D2009FFA2A064331545FB7E566121ED2",
+    "unityVersion": "2022.3.43f1",
+    "verifiedUtc": "2026-12-13T01:04:39.1112116Z",
+    "shader": "Rupture/ProceduralBlood",
+    "shaderSourceSha256": "A8C8E5D8271B6025138B0340DA4AA4A0504D10521FEEC015476BBB0C3C2727C1"
+}

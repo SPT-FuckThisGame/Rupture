@@ -45,6 +45,8 @@ internal static partial class PulsatingBloodStreamSystem
 	private static readonly DecalCell[] ExitDecalCells = new DecalCell[64];
 	private static readonly Vector3[] ExitDirections = new Vector3[MaximumExitDirections];
 	private static readonly float[] ExitSpeeds = new float[MaximumExitDirections];
+	private static readonly Vector3[] ExitWallHits = new Vector3[MaximumExitDirections];
+	private static readonly float[] ExitWallExtents = new float[MaximumExitDirections];
 	private static int _exitDecalCellWriteIndex;
 	private static int _exitDecalsThisFrame;
 	private static int _exitDecalsThisSecond;
@@ -124,8 +126,11 @@ internal static partial class PulsatingBloodStreamSystem
 		uint seed = Hash(shot.PlayerProfileID, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
 			ExitSeedSalt ^ (uint)shot.RandomSeed ^ HashPoint(hitPoint));
 		int queued = CountQueuedExitImpacts();
+		bool procedural = EnvironmentBlood.TryGetWriter(out _);
+		int wallHits = 0;
 
 		// Vanilla's guarantee, now gated on a real exit: one wall splash per exit direction.
+		// With procedural blood it becomes one spatter stain sized by strength and distance.
 		for (int index = 0; index < directions && queued < ExitQueueCapacity; index++)
 		{
 			ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodRaycasts, 1);
@@ -135,8 +140,11 @@ internal static partial class PulsatingBloodStreamSystem
 			if (surface == null || surface is BodyPartCollider) continue;
 			// The decal lands when the child projectile would have reached the wall.
 			float arrival = now + Mathf.Max(0.02f, hit.distance / Mathf.Max(ExitSpeeds[index], 1f));
-			if (QueueImpact(arrival, hit.point, hit.normal, ExitImpactKind, strength, seed ^ (uint)(index + 1) * 0x9E3779B9u,
-				1, true, exit: true)) queued++;
+			if (!QueueImpact(arrival, hit.point, hit.normal, ExitDirections[index] * ExitSpeeds[index], ExitImpactKind, strength,
+				seed ^ (uint)(index + 1) * 0x9E3779B9u, 1, true, exit: true, travel: hit.distance)) continue;
+			queued++;
+			ExitWallHits[wallHits] = hit.point;
+			ExitWallExtents[wallHits++] = ExitSpatterExtent(strength, hit.distance);
 		}
 
 		// Ballistic droplets in a cone around the exit direction: close walls get dense clusters, far walls few.
@@ -158,8 +166,29 @@ internal static partial class PulsatingBloodStreamSystem
 			PredictImpact(origin, direction * speed, gravity, ExitDropletFlightSeconds, ExitTrajectorySegments,
 				out bool hasImpact, out float age, out Vector3 point, out Vector3 normal);
 			if (!hasImpact || (point - origin).sqrMagnitude > rangeSquared) continue;
-			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, ExitImpactKind, strength, seed, 0, false, exit: true)) queued++;
+			// The spatter stain already draws its own droplets; only drops beyond it add stains.
+			if (procedural && InsideExitSpatter(point, wallHits)) continue;
+			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, direction * speed + gravity * age, ExitImpactKind, strength, seed,
+				0, false, exit: true)) queued++;
 		}
+	}
+
+	/// <summary>Spray size on the wall: stronger exits throw more blood, and the cone widens with distance.</summary>
+	private static float ExitSpatterExtent(float strength, float distance) =>
+		Mathf.Lerp(0.18f, 0.5f, strength) * Mathf.Lerp(0.75f, 1.35f, Mathf.Clamp01(distance / 3f));
+
+	/// <summary>Blood reaching the wall: less from weak exits and from far walls.</summary>
+	private static float ExitSpatterVolume(float strength, float distance) =>
+		Mathf.Lerp(0.5f, 1f, strength) * Mathf.Lerp(1f, 0.55f, Mathf.Clamp01(distance / 5f));
+
+	private static bool InsideExitSpatter(Vector3 point, int wallHits)
+	{
+		for (int index = 0; index < wallHits; index++)
+		{
+			float extent = ExitWallExtents[index];
+			if ((point - ExitWallHits[index]).sqrMagnitude < extent * extent) return true;
+		}
+		return false;
 	}
 
 	/// <summary>

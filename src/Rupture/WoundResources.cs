@@ -10,44 +10,67 @@ namespace Rupture;
 internal static class WoundResources
 {
     internal static string PluginRoot => Path.Combine(BepInEx.Paths.PluginPath, "rupture");
+    /// <summary>Shipped bundles, loaded in order, with what is lost when one is missing.</summary>
+    private static readonly string[] BundleNames = { "rupture-wound.bundle", "rupture-blood.bundle" };
+    private static readonly string[] BundleFeatures = { "procedural surfaces are", "procedural environment blood is" };
     private static readonly Dictionary<string, Shader> Shaders = new Dictionary<string, Shader>();
     private static readonly Dictionary<string, ComputeShader> ComputeShaders = new Dictionary<string, ComputeShader>();
-    private static AssetBundle _bundle;
-    private static AssetBundleCreateRequest _request;
+    private static readonly List<AssetBundle> Bundles = new List<AssetBundle>(2);
+    private static int _next;
     private static bool _stopped;
     internal static bool IsLoading { get; private set; }
 
     internal static IEnumerator Load()
     {
-        if (MultiplayerRuntime.Current.IsHeadless || _bundle != null || IsLoading) yield break;
+        if (MultiplayerRuntime.Current.IsHeadless || Bundles.Count != 0 || IsLoading) yield break;
         _stopped = false;
-        string path = Path.Combine(PluginRoot, "rupture-wound.bundle");
-        if (!File.Exists(path))
-        {
-            RupturePlugin.Log.InitializationWarning("Rupture wound bundle is missing; procedural surfaces are unavailable.");
-            yield break;
-        }
         IsLoading = true;
-        _request = AssetBundle.LoadFromFileAsync(path);
-        _request.completed += Complete;
-        yield return _request;
+        _next = 0;
+        LoadNext();
+    }
+
+    private static void LoadNext()
+    {
+        while (_next < BundleNames.Length)
+        {
+            int index = _next++;
+            string path = Path.Combine(PluginRoot, BundleNames[index]);
+            if (!File.Exists(path))
+            {
+                RupturePlugin.Log.InitializationWarning($"Rupture bundle {BundleNames[index]} is missing; {BundleFeatures[index]} unavailable.");
+                continue;
+            }
+            AssetBundleCreateRequest request = AssetBundle.LoadFromFileAsync(path);
+            request.completed += Complete;
+            return;
+        }
+        IsLoading = false;
     }
 
     private static void Complete(AsyncOperation operation)
     {
-        _bundle = ((AssetBundleCreateRequest)operation).assetBundle;
-        _request = null;
-        IsLoading = false;
-        if (_stopped) { Shutdown(); return; }
-        if (_bundle == null)
+        AssetBundle bundle = ((AssetBundleCreateRequest)operation).assetBundle;
+        if (_stopped)
         {
-            RupturePlugin.Log.InitializationWarning("Rupture wound bundle failed to load; procedural surfaces are unavailable.");
+            // Shut down while loading: release what finished and stop the chain.
+            if (bundle != null) bundle.Unload(false);
+            IsLoading = false;
             return;
         }
-        foreach (Shader shader in _bundle.LoadAllAssets<Shader>())
-            if (shader != null) Shaders[shader.name] = shader;
-        foreach (ComputeShader shader in _bundle.LoadAllAssets<ComputeShader>())
-            if (shader != null) ComputeShaders[shader.name] = shader;
+        int index = _next - 1;
+        if (bundle == null)
+        {
+            RupturePlugin.Log.InitializationWarning($"Rupture bundle {BundleNames[index]} failed to load; {BundleFeatures[index]} unavailable.");
+        }
+        else
+        {
+            Bundles.Add(bundle);
+            foreach (Shader shader in bundle.LoadAllAssets<Shader>())
+                if (shader != null) Shaders[shader.name] = shader;
+            foreach (ComputeShader shader in bundle.LoadAllAssets<ComputeShader>())
+                if (shader != null) ComputeShaders[shader.name] = shader;
+        }
+        LoadNext();
     }
 
     internal static Shader GetShader(string name) => Shaders.TryGetValue(name, out Shader shader) ? shader : null;
@@ -60,7 +83,7 @@ internal static class WoundResources
         ComputeShaders.Clear();
         // Materials are destroyed by their owning systems before this call.
         // Do not invalidate assets still awaiting Unity's deferred Destroy pass.
-        if (_bundle != null) _bundle.Unload(false);
-        _bundle = null;
+        for (int index = 0; index < Bundles.Count; index++) Bundles[index].Unload(false);
+        Bundles.Clear();
     }
 }

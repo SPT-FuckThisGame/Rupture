@@ -15,4 +15,6 @@ For visual inspection, open `artifacts/RuptureWoundValidation` in the pinned edi
 
 For real garment cuts, use the [clothing cutter harness](CLOTHING-HARNESS.md). It compiles the production cutter into its own editor assembly and runs independent side/level cases across every fixture and LOD.
 
+For procedural environment blood, run `scripts/Test-ProceduralBlood.ps1`, then open `artifacts/ProceduralBloodUnity` and use **Tools > Rupture > Procedural Blood Fixture**. `ProceduralBlood.shader` is not in `rupture-wound.bundle` yet. See [procedural blood](../../docs/PROCEDURAL-BLOOD.md).
+
 Only shaders are bundled. Preview textures are temporary synthetic resources; runtime EFT textures are resolved in memory and are not redistributed. Editor measurements do not establish live raid or multiplayer acceptance.
