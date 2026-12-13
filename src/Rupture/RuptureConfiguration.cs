@@ -26,7 +26,9 @@ public static class RuptureConfiguration
 	public static ConfigEntry<bool> EnableBloodEffects { get; private set; }
 	public static ConfigEntry<float> KillshotStreamDuration { get; private set; }
 	public static ConfigEntry<float> DismembermentStreamDuration { get; private set; }
+	public static ConfigEntry<float> BloodStreamPressure { get; private set; }
 	public static ConfigEntry<bool> ExitWoundSpatter { get; private set; }
+	public static ConfigEntry<bool> EntryBackSpatter { get; private set; }
 	public static ConfigEntry<int> MaxDecals { get; private set; }
 	public static ConfigEntry<bool> ProceduralEnvironmentBlood { get; private set; }
 	public static ConfigEntry<int> EnvironmentBloodCapacity { get; private set; }
@@ -104,8 +106,16 @@ public static class RuptureConfiguration
 			"Lifetime of the thick ballistic death-stump flow; post-mortem stump flow remains shorter and connected.",
 			new AcceptableValueRange<float>(0.25f, 30f),
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
+		BloodStreamPressure = config.Bind("Blood | Trails & Flows", "Blood Stream Pressure", 0.5f, new ConfigDescription(
+			"Multiplier on how hard blood streams shoot out: heartbeat spurts from living heavy bleeds and kill wounds, death and living-sever stumps, and post-mortem stump flows. Lower values keep the arcs closer to the body and the blood on the floor nearer the wound. The default is 0.5; 1 is the stronger pressure of 1.6.0 and earlier. Changes apply immediately. Local cosmetic setting: not synchronized, no network traffic.",
+			new AcceptableValueRange<float>(0.25f, 2f),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
 		ExitWoundSpatter = config.Bind("Blood | Trails & Flows", "Exit Wound Spatter Enabled", true, new ConfigDescription(
-			"When a bullet exits a living or dead body, flings blood onto nearby surfaces behind the target, replacing EFT's single back-spatter decal. Close walls get dense clusters, far walls sparse ones. Local cosmetic setting: not synchronized, no network traffic, ignored on headless. Requires Blood Effects Enabled; when off, EFT's own back-spatter decal is used.",
+			"When a bullet exits a living or dead body, throws blood out behind the target, replacing EFT's single back-spatter decal. The spray flies, slows and falls like real blood: close walls take a dense splash, in the open it lands on the floor a few metres behind. Local cosmetic setting: not synchronized, no network traffic, ignored on headless. Requires Blood Effects Enabled; when off, EFT's own back-spatter decal is used.",
+			null,
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
+		EntryBackSpatter = config.Bind("Blood | Trails & Flows", "Entry Back Spatter Enabled", true, new ConfigDescription(
+			"When a bullet enters flesh, blows blood back out of the entry toward the shooter: a small fine spray and scattered droplets that land within about a metre, mostly on the floor in front of the target. More when the round stops inside the body, for head hits and for high-energy rounds; half on corpses; none when worn armor covers the hit zone. Requires Blood Effects Enabled and Procedural Environment Blood. Local cosmetic setting: not synchronized, no network traffic, ignored on headless.",
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		MaxDecals = config.Bind("Blood | Performance", "Maximum Ground Decals", 2048, new ConfigDescription(

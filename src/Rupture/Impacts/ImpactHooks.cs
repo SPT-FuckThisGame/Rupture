@@ -55,6 +55,7 @@ internal static class ImpactHooks
         ImpactStateService.CorpseImpact(shotResult, ImpactStateService.Current);
         ImpactStateService.RecordObservedHit(shotResult, ImpactStateService.Current);
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitExitSpatter(shotResult);
+        Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitBackSpatter(shotResult);
     }
     /// <summary>
     /// Skipping prefix. ExitSpatterActive is false whenever the feature is off, headless or faulted, so vanilla then runs unchanged.

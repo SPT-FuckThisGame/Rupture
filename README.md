@@ -2,7 +2,7 @@
 
 Rupture adds procedural gore, injury effects and reactive corpse physics to **SPT 4.1**, with optional **Fika** support.
 
-Current version: **1.6.0**.
+Current version: **1.6.1**.
 
 > [!NOTE]
 > Rupture was written with OpenAI Codex under human direction, review and testing. Live-game validation remains necessary; automated checks do not establish compatibility with every setup.
@@ -32,7 +32,9 @@ The current build baseline is **SPT 4.1.6 / EFT 0.16.9.40743** on Windows x64, w
 Use the BepInEx configuration menu or edit `BepInEx/config/com.rootdarkarchon.rupture.cfg`. Many options appear under advanced settings. Start with the defaults; extreme values can cause visual or performance problems.
 
 - **Blood Effects Enabled** also controls clothing soaking and living fracture visuals.
+- **Blood Stream Pressure** (default 0.5, range 0.25–2) scales how hard every blood stream shoots out: heartbeat spurts from heavy bleeds and kill wounds, severed stumps on the living and the dead, and post-mortem flows. 1 restores the stronger pressure of 1.6.0 and earlier; lower values keep arcs and floor blood closer to the wound. It applies immediately and is local cosmetic only.
 - **Exit Wound Spatter Enabled** adds blood on surfaces behind bodies that a bullet actually exits. It requires **Blood Effects Enabled**, is inactive on headless, and is local cosmetic only: Fika does not synchronize it and it sends no packets. Disabling it restores the game's original back-spatter.
+- **Entry Back Spatter Enabled** blows blood back toward the shooter when a bullet enters flesh: a small fine spray and scattered droplets within about a metre, mostly on the floor in front of the target. Rounds that stop inside the body, head hits and high-energy rounds throw more, corpses half as much, and nothing comes back when worn armor covers the hit zone. It requires **Blood Effects Enabled** and **Procedural Environment Blood**, is inactive on headless, and is local cosmetic only.
 - **Living Bot Leg Severing** also requires **Dismemberment Enabled**. Bullet buildup starts only on a leg already at zero HP; the hit that blacks it contributes nothing. The default living threshold is 24 N s, separate from the 12 N s corpse threshold. Healing or completed treatment resets living buildup. Explosion cuts use damaging leg hits and distance instead.
 - **Living Leg Severing For Bosses And Special AI** is off by default. Ordinary scavs and AI BEAR/USEC PMCs are eligible; special AI roles are protected unless enabled. **Living Leg Severing From Explosions Only** can disable bullet-based living cuts.
 - Severed stumps cause four times native heavy-bleeding health loss. Bandages, tourniquets, stims and passive healing cannot stop this condition; actual completed surgery is required. Disabling severing prevents new injuries while preserving existing ones. See the [living severing guide](docs/Living-Bot-Leg-Severing.md) for details.
@@ -43,7 +45,7 @@ Use the BepInEx configuration menu or edit `BepInEx/config/com.rootdarkarchon.ru
 - **Maximum Ground Decals** changes the game's static decal capacity (static impact marks, plus all blood while **Procedural Environment Blood** is off) when the next world loads.
 - **Persistent Casing Physics** retains up to **4,096 casings** by default. Lower capacity to reduce load; zero or disabling the feature releases retained casings. Casing settings and motion are local and inactive on headless.
 
-In Fika, a graphical host controls shared settings. A headless host normally adopts the requesting client's settings for that raid and distributes them to other clients. Enable **Force Headless Configuration** on headless to use its own settings instead; changes take effect next raid. These temporary overrides preserve saved preferences. Diagnostics, machine-specific settings, **Exit Wound Spatter Enabled** and the procedural environment blood settings remain local.
+In Fika, a graphical host controls shared settings. A headless host normally adopts the requesting client's settings for that raid and distributes them to other clients. Enable **Force Headless Configuration** on headless to use its own settings instead; changes take effect next raid. These temporary overrides preserve saved preferences. Diagnostics, machine-specific settings, **Blood Stream Pressure**, **Exit Wound Spatter Enabled**, **Entry Back Spatter Enabled** and the procedural environment blood settings remain local.
 
 ## Limitations and troubleshooting
 

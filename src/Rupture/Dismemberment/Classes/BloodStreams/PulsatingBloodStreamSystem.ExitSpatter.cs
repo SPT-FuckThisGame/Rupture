@@ -16,6 +16,9 @@ internal static partial class PulsatingBloodStreamSystem
 {
 	private const int ExitDecalsPerFrame = 4;
 	private const int ExitDecalsPerSecond = 32;
+	// Procedural stains are one GPU record each; exit sprays and entry back spatter share this larger budget.
+	private const int ProceduralExitStainsPerFrame = 12;
+	private const int ProceduralExitStainsPerSecond = 96;
 	private const float ExitDecalCooldown = 0.5f;
 	private const float ExitDecalCellSize = 0.09f;
 	private const int ExitQueueCapacity = 48;
@@ -23,8 +26,15 @@ internal static partial class PulsatingBloodStreamSystem
 	private const int MinimumExitDroplets = 3;
 	private const int MaximumExitDroplets = 8;
 	private const int MaximumFragmentDropletBonus = 2;
-	private const int ExitTrajectorySegments = 3;
-	private const float ExitDropletFlightSeconds = 0.55f;
+	private const int ExitTrajectorySegments = 4;
+	private const int ExitCoreSegments = 5;
+	// Exit blood flies until its arc ends; with drag even the fastest spray lands within about 6 m.
+	private const float ExitFlightSeconds = 1.4f;
+	// Linear air drag (1/s): the bulk of the spray carries furthest, fine droplets slow sooner.
+	private const float ExitCoreDrag = 2.8f;
+	private const float ExitDropletMinimumDrag = 3f;
+	private const float ExitDropletMaximumDrag = 5f;
+	private const float ExitHeavyCoreSpeedBonus = 0.25f;
 	private const float ExitDropletMinimumSpeed = 4f;
 	private const float ExitDropletMaximumSpeed = 16f;
 	private const float ExitConeMinimumDegrees = 6f;
@@ -51,7 +61,6 @@ internal static partial class PulsatingBloodStreamSystem
 
 	private static readonly DecalCell[] ExitDecalCells = new DecalCell[64];
 	private static readonly Vector3[] ExitDirections = new Vector3[MaximumExitDirections];
-	private static readonly float[] ExitSpeeds = new float[MaximumExitDirections];
 	private static readonly Vector3[] ExitWallHits = new Vector3[MaximumExitDirections];
 	private static readonly float[] ExitWallExtents = new float[MaximumExitDirections];
 	private static int _exitDecalCellWriteIndex;
@@ -97,7 +106,7 @@ internal static partial class PulsatingBloodStreamSystem
 		if (!shot.IsForwardHit || shot.BlockedBy.HasValue || shot.DeflectedBy.HasValue || shot.AvoidAdditionalDamage ||
 			!(shot.Damage > 0f)) return;
 		Vector3 hitPoint = shot.HitPoint;
-		if (!IsFinite(hitPoint) || !IsBodyHit(shot)) return;
+		if (!IsFinite(hitPoint) || !TryResolveBodyHit(shot, out _, out _, out _)) return;
 
 		int directions = 0;
 		Vector3 mean = Vector3.zero;
@@ -114,8 +123,7 @@ internal static partial class PulsatingBloodStreamSystem
 			joules += 0.0005f * child.BulletMassGram * speed * speed;
 			damage += child.Damage;
 			if (directions >= MaximumExitDirections) continue;
-			ExitDirections[directions] = direction;
-			ExitSpeeds[directions++] = speed;
+			ExitDirections[directions++] = direction;
 		}
 		if (directions == 0 || mean.sqrMagnitude < 0.0001f) return;
 		mean.Normalize();
@@ -131,8 +139,6 @@ internal static partial class PulsatingBloodStreamSystem
 		// Exit impacts carry strength + heavy (0..2); the spatter size reads both parts.
 		float power = strength + heavy;
 
-		float maxDistance = EFTHardSettings.Instance.DRAW_BLOOD_ON_WALLS_MAX_DISTANCE;
-		if (!(maxDistance > 0f)) return;
 		float now = Time.realtimeSinceStartup;
 		Vector3 origin = ResolveExitOrigin(shot.HitCollider, hitPoint, mean);
 		uint seed = Hash(shot.PlayerProfileID, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
@@ -140,48 +146,49 @@ internal static partial class PulsatingBloodStreamSystem
 		int queued = CountQueuedExitImpacts();
 		bool procedural = EnvironmentBlood.TryGetWriter(out _);
 		int wallHits = 0;
+		float baseSpeed = Mathf.Lerp(ExitDropletMinimumSpeed, ExitDropletMaximumSpeed, strength);
+		Vector3 gravity = Physics.gravity;
 
-		// Vanilla's guarantee, now gated on a real exit: one wall splash per exit direction.
+		// One splash per exit direction: the bulk of the blood flies along it, slows in the air and lands where
+		// its arc ends, on a close wall almost straight on, on the floor behind the target in the open.
 		// With procedural blood it becomes one spatter stain sized by strength and distance.
+		float coreSpeed = baseSpeed * (1f + ExitHeavyCoreSpeedBonus * heavy);
 		for (int index = 0; index < directions && queued < ExitQueueCapacity; index++)
 		{
-			ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodRaycasts, 1);
-			if (!Physics.Raycast(origin, ExitDirections[index], out RaycastHit hit, maxDistance,
-				EFTHardSettings.Instance.ENVIRONMENT_HIT_MASK, QueryTriggerInteraction.Ignore)) continue;
-			var surface = hit.collider.gameObject.GetComponent<EFT.Ballistics.BallisticCollider>();
-			if (surface == null || surface is BodyPartCollider) continue;
-			// The decal lands when the child projectile would have reached the wall.
-			float arrival = now + Mathf.Max(0.02f, hit.distance / Mathf.Max(ExitSpeeds[index], 1f));
-			if (!QueueImpact(arrival, hit.point, hit.normal, ExitDirections[index] * ExitSpeeds[index], ExitImpactKind, power,
-				seed ^ (uint)(index + 1) * 0x9E3779B9u, 1, true, exit: true, travel: hit.distance)) continue;
+			Vector3 launch = ExitDirections[index] * coreSpeed;
+			PredictImpact(origin, launch, gravity, ExitFlightSeconds, ExitCoreSegments,
+				out bool hasImpact, out float age, out Vector3 point, out Vector3 normal, ExitCoreDrag);
+			if (!hasImpact) continue;
+			float travel = (point - origin).magnitude;
+			if (!QueueImpact(now + Mathf.Max(0.02f, age), point, normal, VelocityAt(launch, gravity, age, ExitCoreDrag), ExitImpactKind,
+				power, seed ^ (uint)(index + 1) * 0x9E3779B9u, 1, true, exit: true, travel: travel)) continue;
 			queued++;
-			ExitWallHits[wallHits] = hit.point;
-			ExitWallExtents[wallHits++] = ExitSpatterExtent(power, hit.distance);
+			ExitWallHits[wallHits] = point;
+			ExitWallExtents[wallHits++] = ExitSpatterExtent(power, travel);
 		}
 
-		// Ballistic droplets in a cone around the exit direction: close walls get dense clusters, far walls few.
+		// Ballistic droplets in a cone around the exit direction; finer drops slow down sooner and fall short.
 		int droplets = Mathf.RoundToInt(Mathf.Lerp(MinimumExitDroplets, MaximumExitDroplets, strength));
 		droplets += Mathf.RoundToInt(MaximumHeavyExitDroplets * heavy);
 		if (fragmentation) droplets += Mathf.Min(children.Count - 1, MaximumFragmentDropletBonus);
 		float coneDegrees = Mathf.Lerp(ExitConeMinimumDegrees, ExitConeMaximumDegrees, strength) +
 			ExitHeavyConeBonusDegrees * heavy + (fragmentation ? ExitFragmentConeBonusDegrees : 0f);
 		float spread = Mathf.Tan(coneDegrees * Mathf.Deg2Rad);
-		float baseSpeed = Mathf.Lerp(ExitDropletMinimumSpeed, ExitDropletMaximumSpeed, strength);
 		Vector3 tangent = Vector3.Cross(mean, Mathf.Abs(mean.y) < 0.85f ? Vector3.up : Vector3.right).normalized;
 		Vector3 bitangent = Vector3.Cross(mean, tangent);
-		Vector3 gravity = Physics.gravity;
-		float rangeSquared = maxDistance * maxDistance;
 		for (int droplet = 0; droplet < droplets && queued < ExitQueueCapacity; droplet++)
 		{
 			Vector2 offset = RandomInsideUnitCircle(ref seed) * spread;
 			Vector3 direction = (mean + tangent * offset.x + bitangent * offset.y).normalized;
 			float speed = baseSpeed * Mathf.Lerp(0.6f, 1f, Next01(ref seed));
-			PredictImpact(origin, direction * speed, gravity, ExitDropletFlightSeconds, ExitTrajectorySegments,
-				out bool hasImpact, out float age, out Vector3 point, out Vector3 normal);
-			if (!hasImpact || (point - origin).sqrMagnitude > rangeSquared) continue;
+			float drag = Mathf.Lerp(ExitDropletMinimumDrag, ExitDropletMaximumDrag, Next01(ref seed));
+			Vector3 launch = direction * speed;
+			PredictImpact(origin, launch, gravity, ExitFlightSeconds, ExitTrajectorySegments,
+				out bool hasImpact, out float age, out Vector3 point, out Vector3 normal, drag);
+			if (!hasImpact) continue;
 			// The spatter stain already draws its own droplets; only drops beyond it add stains.
 			if (procedural && InsideExitSpatter(point, wallHits)) continue;
-			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, direction * speed + gravity * age, ExitImpactKind, power, seed,
+			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, VelocityAt(launch, gravity, age, drag), ExitImpactKind, power, seed,
 				0, false, exit: true)) queued++;
 		}
 	}
@@ -212,18 +219,27 @@ internal static partial class PulsatingBloodStreamSystem
 	/// Living body part (armor plates excluded: their deviation child exists even when the body behind stops
 	/// the bullet, and the through shot would paint twice), or a corpse hit resolved exactly like
 	/// ImpactStateService.CorpseImpact, so corpse gear colliders and the independent weapon body never spatter.
+	/// Exactly one of <paramref name="bodyPart"/> and <paramref name="corpse"/> is set on success.
 	/// </summary>
-	private static bool IsBodyHit(EFT.Ballistics.Shot shot)
+	private static bool TryResolveBodyHit(EFT.Ballistics.Shot shot, out BodyPartCollider bodyPart, out Corpse corpse, out EBodyPart part)
 	{
+		bodyPart = null;
+		corpse = null;
+		part = EBodyPart.Common;
 		if (shot.HittedBallisticCollider is ArmorPlateCollider) return false;
-		if (shot.HittedBallisticCollider is BodyPartCollider) return true;
+		if (shot.HittedBallisticCollider is BodyPartCollider direct)
+		{
+			bodyPart = direct;
+			part = direct.BodyPartType;
+			return true;
+		}
 		Collider collider = shot.HitCollider;
 		if (collider == null) return false;
-		Corpse corpse = collider.GetComponentInParent<Corpse>();
+		corpse = collider.GetComponentInParent<Corpse>();
 		if (corpse == null) ShadowRagdollWorld.TryResolveHitCorpse(collider, out corpse);
 		return corpse != null && !ShadowRagdollWorld.IsIndependentWeaponHit(corpse, collider) &&
 			RagdollCoordinator.TryGetInteractionTarget(corpse, out CorpseInteractionTarget target) &&
-			RagdollCoordinator.TryResolveCorpseBodyPart(target, collider, out EBodyPart part, out _) &&
+			RagdollCoordinator.TryResolveCorpseBodyPart(target, collider, out part, out _) &&
 			Rupture.Impacts.ImpactStateService.CorpsePart(part);
 	}
 
@@ -247,11 +263,12 @@ internal static partial class PulsatingBloodStreamSystem
 		}
 	}
 
+	/// <summary>Queued exit and back-spatter impacts; both share <see cref="ExitQueueCapacity"/>.</summary>
 	private static int CountQueuedExitImpacts()
 	{
 		int count = 0;
 		for (int index = 0; index < DripImpacts.Length; index++)
-			if (DripImpacts[index].Active && DripImpacts[index].Exit) count++;
+			if (DripImpacts[index].Active && (DripImpacts[index].Exit || DripImpacts[index].Back)) count++;
 		return count;
 	}
 

@@ -30,6 +30,18 @@ internal sealed class BloodStainWriter
     private const float MinimumPoolRadius = 0.1f;
     private const float MaximumPoolRadius = 1.1f;
     private const float MaximumStretch = 4f;
+    /// <summary>
+    /// Large stains (sprays and big splats) are the costly ones to draw: their boxes cover much of the
+    /// screen and every covered pixel evaluates each of them. At most this many may stack on one patch;
+    /// beyond that a new one takes over the slot of the oldest one there, so repeated hits on one spot
+    /// (a magazine or explosive rounds into a corpse) keep fresh blood at a bounded cost.
+    /// </summary>
+    private const int MaximumStackedLarge = 4;
+    private const int MaximumLargeStains = 256;
+    /// <summary>Splats at least this large (metres, along their travel) count as large stains.</summary>
+    private const float LargeSplatReach = 0.08f;
+    private const float LargeSamePlaneNormal = 0.8f;
+    private const float LargePlaneTolerance = 0.25f;
 
     private struct Pool
     {
@@ -38,6 +50,15 @@ internal sealed class BloodStainWriter
         internal long Serial;
         internal Vector3 Center, Normal;
         internal float Volume, LastFed;
+    }
+
+    private struct LargeStain
+    {
+        internal int Slot;
+        internal long Serial;
+        internal Vector3 Center, Normal;
+        internal float Reach;
+        internal float SpawnTime;
     }
 
     private struct FeedCell
@@ -51,6 +72,8 @@ internal sealed class BloodStainWriter
     private readonly BloodSplatRenderer _renderer;
     private readonly Pool[] _pools = new Pool[MaximumPools];
     private readonly FeedCell[] _cells = new FeedCell[MaximumFeedCells];
+    private readonly LargeStain[] _large = new LargeStain[MaximumLargeStains];
+    private int _largeWrite;
 
     internal BloodStainWriter(BloodSplatRenderer renderer)
     {
@@ -78,11 +101,14 @@ internal sealed class BloodStainWriter
         normal = SafeNormal(normal);
         bool feeds = poolFeed > 0f && normal.y >= UpFacing;
         if (feeds && FeedPool(point, normal, poolFeed, now)) return;
-        _renderer.Add(new BloodSplat
+        var splat = new BloodSplat
         {
             Position = point, Normal = normal, Flow = velocity, Radius = radius, Volume = Mathf.Clamp01(volume),
             Stretch = Stretch(velocity, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSplat, RainAtSpawn = RainTime
-        });
+        };
+        float reach = radius * splat.Stretch;
+        if (reach >= LargeSplatReach) AddLarge(splat, reach);
+        else _renderer.Add(splat);
         if (feeds) Accumulate(point, normal, poolFeed, seed, now);
     }
 
@@ -90,11 +116,61 @@ internal sealed class BloodStainWriter
     internal void AddSpatter(Vector3 point, Vector3 normal, Vector3 direction, float extent, float volume, uint seed, float now)
     {
         normal = SafeNormal(normal);
-        _renderer.Add(new BloodSplat
+        var splat = new BloodSplat
         {
             Position = point, Normal = normal, Flow = direction, Radius = extent, Volume = Mathf.Clamp01(volume),
             Stretch = Stretch(direction, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSpatter, RainAtSpawn = RainTime
-        });
+        };
+        AddLarge(splat, extent * (1.15f * splat.Stretch + 0.15f));
+    }
+
+    /// <summary>Number of times a large stain took over an older one on a saturated patch.</summary>
+    internal long LargeReplacements { get; private set; }
+
+    /// <summary>
+    /// Adds a large stain, or replaces the oldest large stain on the same patch once
+    /// <see cref="MaximumStackedLarge"/> of them overlap its centre.
+    /// </summary>
+    private void AddLarge(in BloodSplat splat, float reach)
+    {
+        int stacked = 0, oldest = -1;
+        float oldestAt = float.MaxValue;
+        long total = _renderer.TotalAdded;
+        for (int index = 0; index < _large.Length; index++)
+        {
+            ref LargeStain stain = ref _large[index];
+            if (stain.Serial <= 0 || total - stain.Serial >= _renderer.Capacity) continue;
+            if (Vector3.Dot(stain.Normal, splat.Normal) < LargeSamePlaneNormal) continue;
+            Vector3 offset = splat.Position - stain.Center;
+            float height = Vector3.Dot(offset, stain.Normal);
+            if (Mathf.Abs(height) > LargePlaneTolerance) continue;
+            float overlap = 0.5f * (reach + stain.Reach);
+            if ((offset - stain.Normal * height).sqrMagnitude > overlap * overlap) continue;
+            stacked++;
+            if (stain.SpawnTime < oldestAt)
+            {
+                oldestAt = stain.SpawnTime;
+                oldest = index;
+            }
+        }
+        if (stacked >= MaximumStackedLarge)
+        {
+            ref LargeStain replaced = ref _large[oldest];
+            _renderer.Set(replaced.Slot, splat);
+            replaced.Center = splat.Position;
+            replaced.Normal = splat.Normal;
+            replaced.Reach = reach;
+            replaced.SpawnTime = splat.SpawnTime;
+            LargeReplacements++;
+            return;
+        }
+        int slot = _renderer.Add(splat);
+        _large[_largeWrite] = new LargeStain
+        {
+            Slot = slot, Serial = _renderer.TotalAdded, Center = splat.Position, Normal = splat.Normal, Reach = reach,
+            SpawnTime = splat.SpawnTime
+        };
+        _largeWrite = (_largeWrite + 1) % _large.Length;
     }
 
     /// <summary>
@@ -187,6 +263,9 @@ internal sealed class BloodStainWriter
     {
         Array.Clear(_pools, 0, _pools.Length);
         Array.Clear(_cells, 0, _cells.Length);
+        Array.Clear(_large, 0, _large.Length);
+        _largeWrite = 0;
+        LargeReplacements = 0;
         _renderer.Clear();
     }
 

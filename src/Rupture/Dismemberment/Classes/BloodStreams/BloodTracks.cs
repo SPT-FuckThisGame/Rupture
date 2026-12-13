@@ -20,6 +20,9 @@ internal static class BloodTracks
     private const int MaximumGibs = 16;
     private const int MaximumBlastBodies = 24;
     private const int RecentBlasts = 4;
+    private const int RecentBlastBodies = 16;
+    /// <summary>A body sprays fully at most once per this many seconds; repeat blasts (explosive rounds) add only fresh splats.</summary>
+    private const float BlastBodyCooldown = 1.5f;
 
     private const float FootLength = 0.29f;
     private const float FootSpacing = 0.09f;
@@ -85,6 +88,9 @@ internal static class BloodTracks
     private static readonly int[] BlastCounts = new int[MaximumBlastBodies];
     private static readonly Vector4[] Blasts = new Vector4[RecentBlasts];
     private static int _blastWrite;
+    private static readonly int[] BlastBodyIds = new int[RecentBlastBodies];
+    private static readonly float[] BlastBodyTimes = new float[RecentBlastBodies];
+    private static int _blastBodyWrite;
     private static float _nextPoolScan;
     private static uint _seed = 0x2545F491u;
     private static int _groundMask;
@@ -116,6 +122,9 @@ internal static class BloodTracks
         System.Array.Clear(Corpses, 0, Corpses.Length);
         System.Array.Clear(Gibs, 0, Gibs.Length);
         System.Array.Clear(Blasts, 0, Blasts.Length);
+        System.Array.Clear(BlastBodyIds, 0, BlastBodyIds.Length);
+        System.Array.Clear(BlastBodyTimes, 0, BlastBodyTimes.Length);
+        _blastBodyWrite = 0;
         _nextPoolScan = 0f;
     }
 
@@ -396,12 +405,29 @@ internal static class BloodTracks
         }
         for (int body = 0; body < bodies; body++)
         {
+            Transform root = BlastRoots[body];
             BlastRoots[body] = null;
-            SprayBody(writer, BlastSums[body] / BlastCounts[body], center, radius, now);
+            SprayBody(writer, BlastSums[body] / BlastCounts[body], center, radius, now, ReserveBlastBody(root.GetInstanceID(), now));
         }
     }
 
-    private static void SprayBody(BloodStainWriter writer, Vector3 body, Vector3 center, float radius, float now)
+    /// <summary>Whether the body may spray fully now: not within <see cref="BlastBodyCooldown"/> of its last full spray.</summary>
+    private static bool ReserveBlastBody(int id, float now)
+    {
+        for (int i = 0; i < BlastBodyIds.Length; i++)
+        {
+            if (BlastBodyIds[i] != id) continue;
+            if (now - BlastBodyTimes[i] < BlastBodyCooldown) return false;
+            BlastBodyTimes[i] = now;
+            return true;
+        }
+        BlastBodyIds[_blastBodyWrite] = id;
+        BlastBodyTimes[_blastBodyWrite] = now;
+        _blastBodyWrite = (_blastBodyWrite + 1) % BlastBodyIds.Length;
+        return true;
+    }
+
+    private static void SprayBody(BloodStainWriter writer, Vector3 body, Vector3 center, float radius, float now, bool full)
     {
         Vector3 away = body - center;
         float distance = away.magnitude;
@@ -413,11 +439,13 @@ internal static class BloodTracks
         Vector3 flat = new Vector3(push.x, 0f, push.z);
         flat = flat.sqrMagnitude > 0.01f ? flat.normalized : Vector3.forward;
 
-        // A broad spray on the floor around and beyond the body, plus heavy splats under it.
+        // A broad spray on the floor around and beyond the body, plus heavy splats under it. The spray lands
+        // steeply (stretch about 1.5): a flatter one would draw a box several metres long.
         if (GroundHit(body + Vector3.up * 0.1f, 2.2f, GroundMask, out RaycastHit floor))
         {
-            writer.AddSpatter(floor.point + flat * (0.25f * strength), floor.normal, flat * 8f + Vector3.down * 4f,
-                Mathf.Lerp(0.6f, 1.2f, strength), Mathf.Lerp(0.6f, 1f, strength), Next(), now);
+            if (full)
+                writer.AddSpatter(floor.point + flat * (0.25f * strength), floor.normal, flat * 6f + Vector3.down * 5f,
+                    Mathf.Lerp(0.6f, 1.2f, strength), Mathf.Lerp(0.6f, 1f, strength), Next(), now);
             for (int i = 0; i < 3; i++)
             {
                 Vector2 offset = Random.insideUnitCircle * 0.45f;
@@ -425,6 +453,7 @@ internal static class BloodTracks
                 writer.AddSplat(point, floor.normal, flat * 3f + Vector3.down * 3f, Random.Range(0.04f, 0.08f), 0.9f, Next(), now, 0.3f * strength);
             }
         }
+        if (!full) return;
         // Sprays on surfaces beyond the body: walls, crates, ceilings above upward blasts.
         Vector3 side = Vector3.Cross(Vector3.up, flat);
         int rays = strength > 0.6f ? 5 : 3;

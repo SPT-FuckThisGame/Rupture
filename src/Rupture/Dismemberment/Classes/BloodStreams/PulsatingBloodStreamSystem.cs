@@ -31,6 +31,9 @@ internal static partial class PulsatingBloodStreamSystem
 	private const float ProceduralStainCellSize = 0.025f;
 	private const float HeadResolutionWaitSeconds = 1.4f;
 	private const float MaximumFlightSeconds = 1.8f;
+	// Range of the Blood Stream Pressure setting (launch speed multiplier for every stream).
+	private const float MinimumStreamPressure = 0.25f;
+	private const float MaximumStreamPressure = 2f;
 	private const float BaseTraceInterval = 0.12f;
 	private const float BaseDecalInterval = 0.75f;
 	private const float FiniteFadeStart = 0.75f;
@@ -134,6 +137,8 @@ internal static partial class PulsatingBloodStreamSystem
 		internal int Priority;
 		internal bool Burst;
 		internal bool Exit;
+		/// <summary>Entry back-spatter droplet: a small procedural splat on the exit budget and the stain cells.</summary>
+		internal bool Back;
 	}
 	// Sized for procedural stains, which deposit every traced landing of every rendered stream.
 	private static readonly DripImpact[] DripImpacts = new DripImpact[512];
@@ -674,6 +679,7 @@ internal static partial class PulsatingBloodStreamSystem
 		_decalSecondStarted = 0f;
 		_decalsThisSecond = 0;
 		ResetExitSpatter();
+		ResetBackSpatter();
 		BloodTracks.Reset();
 		EnvironmentBlood.Reset();
 		_warnedMissingEffects = false;
@@ -920,6 +926,12 @@ internal static partial class PulsatingBloodStreamSystem
 		return kind == BloodStreamTriggerKind.PostMortemStumpFlow ? 1.6f : MaximumFlightSeconds;
 	}
 
+	private static float StreamPressure()
+	{
+		float value = RuptureConfiguration.BloodStreamPressure?.Value ?? 1f;
+		return IsFinite(value) ? Mathf.Clamp(value, MinimumStreamPressure, MaximumStreamPressure) : 1f;
+	}
+
 	private static void UpdateStreamFlow(int emitterIndex, StreamEmitter emitter, float now)
 	{
 		float strength = StreamStrength(emitter, now);
@@ -944,7 +956,8 @@ internal static partial class PulsatingBloodStreamSystem
 		state.ShapeSeed = emitter.Descriptor.Seed ^ emitter.PulseIndex * 0x9E3779B9u;
 		state.Origin = origin;
 		state.Direction = direction;
-		state.Velocity = direction * (emitter.Descriptor.PeakSpeed * strength *
+		// Blood Stream Pressure scales every stream's launch speed (and with it each heartbeat surge) locally.
+		state.Velocity = direction * (emitter.Descriptor.PeakSpeed * strength * StreamPressure() *
 			Mathf.Lerp(NormalSpeedScale(kind), HeartbeatSpeedScale(kind), pressure));
 		state.Radius = emitter.Descriptor.Radius * strength * Mathf.Lerp(BaseRadiusScale(kind), 1f, pressure);
 		state.Strength = strength;
@@ -1026,13 +1039,14 @@ internal static partial class PulsatingBloodStreamSystem
 	}
 
 	private static bool QueueImpact(float arrivesAt, Vector3 point, Vector3 normal, Vector3 velocity, BloodStreamTriggerKind kind,
-		float strength, uint seed, int priority, bool burst, bool exit = false, float travel = 0f, float flowSeconds = 0f)
+		float strength, uint seed, int priority, bool burst, bool exit = false, float travel = 0f, float flowSeconds = 0f, bool back = false)
 	{
 		for (int i = 0; i < DripImpacts.Length; i++)
 		{
 			if (DripImpacts[i].Active) continue;
 			DripImpacts[i] = new DripImpact { Active = true, ArrivesAt = arrivesAt, Point = point, Normal = normal, Velocity = velocity,
-				Travel = travel, FlowSeconds = flowSeconds, Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst, Exit = exit };
+				Travel = travel, FlowSeconds = flowSeconds, Kind = kind, Strength = strength, Seed = seed, Priority = priority, Burst = burst, Exit = exit,
+				Back = back };
 			ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactsQueued, 1);
 			return true;
 		}
@@ -1122,8 +1136,12 @@ internal static partial class PulsatingBloodStreamSystem
 		unchecked { return ((x * 397) ^ y) * 397 ^ z; }
 	}
 
+	/// <summary>
+	/// Traces a parcel's arc in straight segments until it hits the environment. A positive <paramref name="drag"/>
+	/// (1/s) applies linear air drag: spray slows and falls instead of flying on, landing where it physically would.
+	/// </summary>
 	private static void PredictImpact(Vector3 origin, Vector3 velocity, Vector3 gravity, float flightDuration,
-		int segments, out bool hasImpact, out float impactAge, out Vector3 impactPoint, out Vector3 impactNormal)
+		int segments, out bool hasImpact, out float impactAge, out Vector3 impactPoint, out Vector3 impactNormal, float drag = 0f)
 	{
 		using var impactTrace = ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodImpactPrediction);
 		ShadowRagdollWorld.RecordMainThreadWork(ShadowRagdollWorld.MainThreadWork.BloodImpactPredictions, 1);
@@ -1135,7 +1153,7 @@ internal static partial class PulsatingBloodStreamSystem
 		for (int segment = 1; segment <= segments; segment++)
 		{
 			float age = flightDuration * segment / segments;
-			Vector3 next = PositionAt(origin, velocity, gravity, age);
+			Vector3 next = PositionAt(origin, velocity, gravity, age, drag);
 			Vector3 delta = next - previous;
 			float distance = delta.magnitude;
 			if (distance > 0.0001f)
@@ -1223,10 +1241,18 @@ internal static partial class PulsatingBloodStreamSystem
 				}
 				continue;
 			}
-			// Exit spatter spends its own frame/second budget and decal-cell ring, so it neither starves nor is starved by streams.
-			bool exit = impact.Exit;
-			int frameLimit = exit ? ExitDecalsPerFrame : procedural ? MaximumProceduralStainsPerFrame : DecalFrameLimit(impact.Kind);
-			int secondLimit = exit ? ExitDecalsPerSecond : procedural ? MaximumProceduralStainsPerSecond : DecalSecondLimit(impact.Kind);
+			// Back spatter is procedural-only: an EFT stamp per fine droplet would be far too big.
+			if (!procedural && impact.Back)
+			{
+				DripImpacts[i] = default;
+				continue;
+			}
+			// Exit and back spatter spend their own frame/second budget, so they neither starve nor are starved by streams.
+			bool exit = impact.Exit || impact.Back;
+			int frameLimit = exit ? (procedural ? ProceduralExitStainsPerFrame : ExitDecalsPerFrame) :
+				procedural ? MaximumProceduralStainsPerFrame : DecalFrameLimit(impact.Kind);
+			int secondLimit = exit ? (procedural ? ProceduralExitStainsPerSecond : ExitDecalsPerSecond) :
+				procedural ? MaximumProceduralStainsPerSecond : DecalSecondLimit(impact.Kind);
 			int usedFrame = exit ? _exitDecalsThisFrame : _decalsThisFrame;
 			int usedSecond = exit ? _exitDecalsThisSecond : _decalsThisSecond;
 			if (usedFrame >= frameLimit || usedSecond >= secondLimit || !ReserveImpactCell(impact, procedural, now))
@@ -1283,6 +1309,17 @@ internal static partial class PulsatingBloodStreamSystem
 	private static void PaintStain(BloodStainWriter writer, in DripImpact impact, float now)
 	{
 		float strength = Mathf.Clamp01(impact.Strength);
+		if (impact.Back)
+		{
+			// Entry back spatter: one small fine spray where the bulk comes down, plus scattered droplets.
+			if (impact.Burst)
+				writer.AddSpatter(impact.Point, impact.Normal, impact.Velocity, Mathf.Lerp(0.1f, 0.26f, strength),
+					Mathf.Lerp(0.3f, 0.6f, strength), impact.Seed, now);
+			else
+				writer.AddSplat(impact.Point, impact.Normal, impact.Velocity, Mathf.Lerp(0.006f, 0.016f, strength),
+					Mathf.Lerp(0.35f, 0.7f, strength), impact.Seed, now, 0f);
+			return;
+		}
 		if (impact.Exit)
 		{
 			if (impact.Burst)
@@ -1720,10 +1757,22 @@ internal static partial class PulsatingBloodStreamSystem
 		return result;
 	}
 
-	private static Vector3 PositionAt(Vector3 origin, Vector3 velocity, Vector3 gravity, float age)
+	private static Vector3 PositionAt(Vector3 origin, Vector3 velocity, Vector3 gravity, float age, float drag = 0f)
 	{
 		age = Mathf.Clamp(age, 0f, MaximumFlightSeconds);
-		return origin + velocity * age + gravity * (0.5f * age * age);
+		if (!(drag > 0f)) return origin + velocity * age + gravity * (0.5f * age * age);
+		// Linear drag dv/dt = g - k v: velocity relaxes toward the terminal velocity g / k.
+		Vector3 terminal = gravity / drag;
+		return origin + terminal * age + (velocity - terminal) * ((1f - Mathf.Exp(-drag * age)) / drag);
+	}
+
+	/// <summary>Velocity at <paramref name="age"/> on the arc <see cref="PositionAt"/> traces.</summary>
+	private static Vector3 VelocityAt(Vector3 velocity, Vector3 gravity, float age, float drag)
+	{
+		age = Mathf.Clamp(age, 0f, MaximumFlightSeconds);
+		if (!(drag > 0f)) return velocity + gravity * age;
+		Vector3 terminal = gravity / drag;
+		return terminal + (velocity - terminal) * Mathf.Exp(-drag * age);
 	}
 
 	private static float PulsePeriod(uint seed)
