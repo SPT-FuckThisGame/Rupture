@@ -34,6 +34,13 @@ internal static partial class PulsatingBloodStreamSystem
 	private const float ExitFragmentationStrengthFloor = 0.35f;
 	private const float ExitReferenceJoules = 1200f;
 	private const float ExitReferenceDamage = 70f;
+	// Above the references, full-power rifle, .338 and 12.7 mm exits keep growing ("heavy", 0..1):
+	// energy on a log scale up to 12x the reference (about 12.7x108), damage linearly up to 180.
+	private const float ExitHeavyEnergyRatio = 12f;
+	private const float ExitHeavyDamage = 180f;
+	private const int MaximumHeavyExitDroplets = 4;
+	private const float ExitHeavyConeBonusDegrees = 5f;
+	private const float ExitHeavyExtentBonus = 0.7f;
 	private const float ExitProbeDistance = 0.8f;
 	private const float ExitSurfaceOffset = 0.005f;
 	private const float ExitFallbackOffset = 0.05f;
@@ -118,6 +125,11 @@ internal static partial class PulsatingBloodStreamSystem
 		// Written as a negated comparison so NaN strength is rejected too.
 		if (!(strength >= ExitMinimumStrength)) return;
 		strength = Mathf.Min(strength, 1f);
+		float heavy = Mathf.Max(
+			joules > ExitReferenceJoules ? Mathf.Clamp01(Mathf.Log(joules / ExitReferenceJoules) / Mathf.Log(ExitHeavyEnergyRatio)) : 0f,
+			Mathf.Clamp01((damage - ExitReferenceDamage) / (ExitHeavyDamage - ExitReferenceDamage)));
+		// Exit impacts carry strength + heavy (0..2); the spatter size reads both parts.
+		float power = strength + heavy;
 
 		float maxDistance = EFTHardSettings.Instance.DRAW_BLOOD_ON_WALLS_MAX_DISTANCE;
 		if (!(maxDistance > 0f)) return;
@@ -140,18 +152,19 @@ internal static partial class PulsatingBloodStreamSystem
 			if (surface == null || surface is BodyPartCollider) continue;
 			// The decal lands when the child projectile would have reached the wall.
 			float arrival = now + Mathf.Max(0.02f, hit.distance / Mathf.Max(ExitSpeeds[index], 1f));
-			if (!QueueImpact(arrival, hit.point, hit.normal, ExitDirections[index] * ExitSpeeds[index], ExitImpactKind, strength,
+			if (!QueueImpact(arrival, hit.point, hit.normal, ExitDirections[index] * ExitSpeeds[index], ExitImpactKind, power,
 				seed ^ (uint)(index + 1) * 0x9E3779B9u, 1, true, exit: true, travel: hit.distance)) continue;
 			queued++;
 			ExitWallHits[wallHits] = hit.point;
-			ExitWallExtents[wallHits++] = ExitSpatterExtent(strength, hit.distance);
+			ExitWallExtents[wallHits++] = ExitSpatterExtent(power, hit.distance);
 		}
 
 		// Ballistic droplets in a cone around the exit direction: close walls get dense clusters, far walls few.
 		int droplets = Mathf.RoundToInt(Mathf.Lerp(MinimumExitDroplets, MaximumExitDroplets, strength));
+		droplets += Mathf.RoundToInt(MaximumHeavyExitDroplets * heavy);
 		if (fragmentation) droplets += Mathf.Min(children.Count - 1, MaximumFragmentDropletBonus);
 		float coneDegrees = Mathf.Lerp(ExitConeMinimumDegrees, ExitConeMaximumDegrees, strength) +
-			(fragmentation ? ExitFragmentConeBonusDegrees : 0f);
+			ExitHeavyConeBonusDegrees * heavy + (fragmentation ? ExitFragmentConeBonusDegrees : 0f);
 		float spread = Mathf.Tan(coneDegrees * Mathf.Deg2Rad);
 		float baseSpeed = Mathf.Lerp(ExitDropletMinimumSpeed, ExitDropletMaximumSpeed, strength);
 		Vector3 tangent = Vector3.Cross(mean, Mathf.Abs(mean.y) < 0.85f ? Vector3.up : Vector3.right).normalized;
@@ -168,14 +181,18 @@ internal static partial class PulsatingBloodStreamSystem
 			if (!hasImpact || (point - origin).sqrMagnitude > rangeSquared) continue;
 			// The spatter stain already draws its own droplets; only drops beyond it add stains.
 			if (procedural && InsideExitSpatter(point, wallHits)) continue;
-			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, direction * speed + gravity * age, ExitImpactKind, strength, seed,
+			if (QueueImpact(now + Mathf.Max(0.02f, age), point, normal, direction * speed + gravity * age, ExitImpactKind, power, seed,
 				0, false, exit: true)) queued++;
 		}
 	}
 
-	/// <summary>Spray size on the wall: stronger exits throw more blood, and the cone widens with distance.</summary>
-	private static float ExitSpatterExtent(float strength, float distance) =>
-		Mathf.Lerp(0.18f, 0.5f, strength) * Mathf.Lerp(0.75f, 1.35f, Mathf.Clamp01(distance / 3f));
+	/// <summary>
+	/// Spray size on the wall from exit power (strength 0..1 plus heavy 0..1): stronger exits throw more
+	/// blood, heavy calibers up to 1.7 times more, and the cone widens with distance.
+	/// </summary>
+	private static float ExitSpatterExtent(float power, float distance) =>
+		Mathf.Lerp(0.18f, 0.5f, power) * (1f + ExitHeavyExtentBonus * Mathf.Clamp01(power - 1f)) *
+		Mathf.Lerp(0.75f, 1.35f, Mathf.Clamp01(distance / 3f));
 
 	/// <summary>Blood reaching the wall: less from weak exits and from far walls.</summary>
 	private static float ExitSpatterVolume(float strength, float distance) =>

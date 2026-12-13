@@ -41,7 +41,12 @@ Shader "Rupture/ProceduralBlood"
             #define KIND_SPLAT 0
             #define KIND_POOL 1
             #define KIND_SPATTER 2
+            #define KIND_FOOTPRINT 3
+            #define KIND_SMEAR 4
             #define TAU 6.2831853
+            #define PI 3.14159265
+            // Smear cut angles beyond this mark a free (unjoined) end.
+            #define FREE_END 4.0
 
             struct BloodSplat
             {
@@ -49,6 +54,7 @@ Shader "Rupture/ProceduralBlood"
                 float3 normal; float spawnTime;
                 float3 flow; float volume;
                 uint seed; uint kind; float stretch; float growth;
+                float rainAtSpawn; float smearLength; float side; float headCut;
             };
 
             StructuredBuffer<BloodSplat> _RuptureBloodSplats;
@@ -56,9 +62,31 @@ Shader "Rupture/ProceduralBlood"
             float _RuptureBloodDryTime;
             float _RuptureBloodCullDistance;
             float _ThermalVisionOn;
+            float _RuptureBloodRainTime;
+            // EFT's rain cover map and surface wetness (DepthPhotograper, WetRenderer globals).
+            sampler2D _WeatherDepthMap;
+            float4 _MapStart;
+            float4 _MapScale;
+            float _SurfaceWetBias;
+            float _SurfaceWetIntensity;
             float4 _Temperature;
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             sampler2D _NormalsCopy;
+
+            // Rain-wetness seconds that wash a stain under open sky away completely.
+            #define WASH_RAIN_SECONDS 240.0
+
+            // 1 under open sky, 0 under authored rain cover, as EFT's wetness pass decides it:
+            // the point's normalised height against the top-down cover map. Before EFT has
+            // rendered that map (_MapScale unset) everything counts as sheltered.
+            float RainExposure(float3 world)
+            {
+                if (_MapScale.y <= 0.0) return 0.0;
+                float2 uv = saturate((world.xz - _MapStart.xz) * _MapScale.xz);
+                float height = saturate((world.y - _MapStart.y) * _MapScale.y);
+                float cover = tex2Dlod(_WeatherDepthMap, float4(uv, 0, 0)).r;
+                return saturate((height - cover) / max(2.0 * _SurfaceWetBias, 1e-4));
+            }
 
             // ---- hashing and noise -------------------------------------------------
 
@@ -143,6 +171,48 @@ Shader "Rupture/ProceduralBlood"
                 return min(1.2, slope * wet * CoreRadius(s) * (1.5 + 10.0 * saturate(s.volume)));
             }
 
+            // Crown spikes and edge noise push a splat's outline at most this far out (ellipse units).
+            float SplatOutline(BloodSplat s)
+            {
+                return 1.175 + 0.06 + 0.45 * saturate(s.volume);
+            }
+
+            // Rain halo reach beyond a stain's edge: the widest the halo can be for the rain that
+            // fell since the stain landed (full exposure), plus the one-centimetre base. Boxes grow
+            // by it, so a halo never ends at a box face.
+            float HaloMargin(BloodSplat s)
+            {
+                float dilute = saturate(max(_RuptureBloodRainTime - s.rainAtSpawn, 0.0) / WASH_RAIN_SECONDS * 1.8);
+                return 0.01 + 0.5 * s.radius * dilute;
+            }
+
+            // Tight half extents of a splat in (flow, side) metres, and its largest radial reach:
+            // the crowned, noisy core plus every satellite drop, from the same seeded values
+            // EvaluateStain draws them with (at full spread).
+            float2 SplatBounds(BloodSplat s, out float radial)
+            {
+                float radius = s.radius;
+                float stretch = max(s.stretch, 1.0);
+                float directional = saturate((stretch - 1.0) / 1.5);
+                float a = radius * stretch;
+                float outline = SplatOutline(s);
+                float2 bounds = float2(a, radius) * outline;
+                radial = a * outline;
+                uint satellites = min(10u, (uint)(2.0 + Rand(s.seed, 3u) * 4.0 + saturate(s.volume) * 3.0 + min(stretch - 1.0, 3.0)));
+                [loop] for (uint k = 0u; k < satellites; k++)
+                {
+                    float r1 = Rand(s.seed, 100u + k), r2 = Rand(s.seed, 200u + k), r3 = Rand(s.seed, 300u + k);
+                    float heading = lerp(r1 * TAU, (r1 - 0.5) * 1.1, directional);
+                    float reach = lerp(radius * (1.3 + 1.4 * r2), a * (1.05 + 0.6 * r2) + radius * 0.25, directional);
+                    float2 c = float2(cos(heading), sin(heading)) * reach;
+                    // Drops are drawn out along their heading by up to 2.2 times their radius.
+                    float drop = radius * (0.05 + 0.14 * r3 * r3) * (1.0 + directional * 1.2);
+                    bounds = max(bounds, abs(c) + drop);
+                    radial = max(radial, reach + drop);
+                }
+                return bounds;
+            }
+
             SplatFrame BuildFrame(BloodSplat s)
             {
                 SplatFrame f;
@@ -152,27 +222,60 @@ Shader "Rupture/ProceduralBlood"
                 float3 flow = s.flow - f.n * dot(s.flow, f.n);
                 float3 fallback = normalize(cross(f.n, abs(f.n.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0)));
                 float3 travel = dot(flow, flow) > 1e-8 ? normalize(flow) : fallback;
-                f.x = f.steep > 0.2 ? downhill / f.steep : travel;
+                // Liquid stains align with gravity on slopes; prints and smears keep the walking/drag direction.
+                bool tracked = s.kind == KIND_FOOTPRINT || s.kind == KIND_SMEAR;
+                f.x = f.steep > 0.2 && !tracked ? downhill / f.steep : travel;
                 f.z = cross(f.x, f.n);
                 float2 planar = float2(dot(travel, f.x), dot(travel, f.z));
                 f.flow = dot(planar, planar) > 1e-8 ? normalize(planar) : float2(1, 0);
-                float reach, along;
+                float reach, along, across = -1.0;
                 f.runLength = 0;
                 if (s.kind == KIND_POOL)
                 {
                     reach = s.radius * 1.35;
                     along = s.radius * f.steep * 2.4;
                 }
-                else
+                else if (s.kind == KIND_FOOTPRINT)
                 {
-                    float stretch = max(s.stretch, 1.0);
-                    reach = s.kind == KIND_SPATTER
-                        ? s.radius * (1.15 * stretch + 0.15)
-                        : s.radius * (1.7 * stretch + 1.3);
+                    reach = s.radius * (1.25 + 0.3 * saturate(s.stretch - 1.0));
+                    along = 0.0;
+                }
+                else if (s.kind == KIND_SMEAR)
+                {
+                    // The smear runs back from the record position (its newest end) over its length.
+                    reach = s.radius * 1.3;
+                    along = -s.smearLength;
+                }
+                else if (s.kind == KIND_SPLAT)
+                {
+                    // Box axes follow the travel direction except on steep faces (downhill).
+                    float radial;
+                    float2 bounds = SplatBounds(s, radial);
+                    float margin = HaloMargin(s);
+                    bool aligned = !(f.steep > 0.2);
+                    reach = (aligned ? bounds.x : radial) + margin;
+                    across = (aligned ? bounds.y : radial) + margin;
                     f.runLength = RunLength(s, f.steep);
                     along = f.runLength;
                 }
-                f.extent = float3(reach + along * 0.5, clamp(reach * 0.6, 0.05, 0.3), reach);
+                else
+                {
+                    float stretch = max(s.stretch, 1.0);
+                    reach = s.radius * (1.15 * stretch + 0.15);
+                    f.runLength = RunLength(s, f.steep);
+                    along = f.runLength;
+                }
+                if (across < 0.0) across = reach;
+                // A spray stretched along the travel direction stays narrow across it: where the
+                // box is aligned with the travel (not on steep faces), it need not be square.
+                if (s.kind == KIND_SPATTER && !(f.steep > 0.2)) across = min(reach, s.radius * (1.3 + 0.2 * saturate((s.stretch - 1.0) / 1.5)));
+                if (s.kind != KIND_SPLAT)
+                {
+                    float margin = HaloMargin(s);
+                    reach += margin;
+                    across += margin;
+                }
+                f.extent = float3(reach + abs(along) * 0.5, clamp(reach * 0.6, 0.05, 0.3), across);
                 f.center = s.position + f.x * (along * 0.5);
                 return f;
             }
@@ -185,6 +288,12 @@ Shader "Rupture/ProceduralBlood"
                 float4 screen : TEXCOORD0;
                 float3 ray : TEXCOORD1;
                 nointerpolation uint id : TEXCOORD2;
+                // The record's frame, built once per vertex instead of per pixel.
+                nointerpolation float3 frameX : TEXCOORD3;
+                nointerpolation float3 frameN : TEXCOORD4;
+                nointerpolation float4 centerSteep : TEXCOORD5;
+                nointerpolation float4 extentRun : TEXCOORD6;
+                nointerpolation float2 flow : TEXCOORD7;
             };
 
             // Unit cube from SV_VertexID: six faces, two triangles each. cross(u, v)
@@ -224,6 +333,11 @@ Shader "Rupture/ProceduralBlood"
                 o.position = UnityWorldToClipPos(world);
                 o.screen = ComputeScreenPos(o.position);
                 o.ray = UnityWorldToViewPos(world) * float3(-1, -1, 1);
+                o.frameX = f.x;
+                o.frameN = f.n;
+                o.centerSteep = float4(f.center, f.steep);
+                o.extentRun = float4(f.extent, f.runLength);
+                o.flow = f.flow;
                 return o;
             }
 
@@ -299,13 +413,19 @@ Shader "Rupture/ProceduralBlood"
             {
                 float radius = s.radius;
                 float resolved = smoothstep(2.5, 5.0, cell / max(pixel, 1e-5));
-                if (resolved > 0.0)
+                // The densest neighbouring cell is at most 1.5 cells closer to the spray centre;
+                // where even that keeps almost no drops, skip the 3x3 search.
+                float reachable = SprayDensity(q - normalize(q + 1e-6) * min(length(q), 1.5 * cell), radius, stretch, directional);
+                if (resolved > 0.0 && reachable * probability > 0.015)
                 {
+                    // Drops sit in the middle 70 % of their cell and reach at most 0.6 cells, so
+                    // only the cell and its three neighbours on q's side can reach q.
                     float2 grid = floor(q / cell);
-                    [unroll] for (int y = -1; y <= 1; y++)
-                    [unroll] for (int x = -1; x <= 1; x++)
+                    float2 toward = frac(q / cell) < 0.5 ? -1.0 : 1.0;
+                    [unroll] for (int y = 0; y <= 1; y++)
+                    [unroll] for (int x = 0; x <= 1; x++)
                     {
-                        float2 id = grid + float2(x, y);
+                        float2 id = grid + float2(x, y) * toward;
                         uint cellSeed = HashU(s.seed ^ HashU((uint)(int)id.x * 73856093u ^ (uint)(int)id.y * 19349663u ^ salt));
                         float2 position = (id + 0.15 + 0.7 * float2(Rand(cellSeed, 1u), Rand(cellSeed, 2u))) * cell;
                         float density = SprayDensity(position, radius, stretch, directional) * probability;
@@ -314,12 +434,12 @@ Shader "Rupture/ProceduralBlood"
                         // own centre over 25 ms; the pattern itself never moves.
                         float landed = saturate((age - SprayArrival(position, radius, stretch) * (0.7 + 0.6 * Rand(cellSeed, 6u))) / 0.025);
                         if (landed <= 0.0) continue;
-                        float size = cell * sizeScale * (0.15 + 0.85 * pow(Rand(cellSeed, 4u), 3.0)) * (0.45 + 0.55 * landed);
+                        float size = min(cell * sizeScale * (0.15 + 0.85 * pow(Rand(cellSeed, 4u), 3.0)) * (0.45 + 0.55 * landed), 0.6 * cell);
                         float2 radial = normalize(position - float2(radius * 0.35 * directional, 0.0) + 1e-6);
                         float2 lq = q - position;
                         float2 a = float2(dot(lq, radial), dot(lq, float2(-radial.y, radial.x)));
                         float rn = length(position) / radius;
-                        float tail = 1.0 + (1.0 + 2.0 * directional) * saturate(rn) * Rand(cellSeed, 5u);
+                        float tail = min(1.0 + (1.0 + 2.0 * directional) * saturate(rn) * Rand(cellSeed, 5u), 0.6 * cell / size);
                         if (a.x > 0.0) a.x /= tail;
                         float dd = length(a) - size;
                         d = min(d, dd);
@@ -334,7 +454,13 @@ Shader "Rupture/ProceduralBlood"
             // High-velocity spatter (gunshot exit, through-shot): a clumpy core, spines
             // radiating from it, a layer of drops and a mist of fine specks over a faint
             // aerosol haze, all thrown forward and stretched for oblique sprays.
-            float EvaluateSpatter(BloodSplat s, SplatFrame f, float2 p, float age, float pixel, out float edge, out float haze)
+            // haloEdge is the edge distance the rain halo grows from: the core, streaks and runs
+            // only. Droplets are searched in grid cells, so their distance is valid only near
+            // each drop and a halo around them would end in cell squares; under rain the drops
+            // dissolve into wash instead: a broad, uneven diluted film, densest where most blood
+            // was thrown, reaching about as far as halos around the outer drops would.
+            float EvaluateSpatter(BloodSplat s, SplatFrame f, float2 p, float age, float pixel, out float edge, out float haze,
+                out float haloEdge, out float wash)
             {
                 float radius = s.radius;
                 float stretch = max(s.stretch, 1.0);
@@ -344,18 +470,39 @@ Shader "Rupture/ProceduralBlood"
                 float2 q = float2(dot(p, forward), dot(p, side));
                 float2 seedOffset = float2(Rand(s.seed, 11u), Rand(s.seed, 12u)) * 97.0;
                 float core = CoreRadius(s);
+                // Beyond the longest possible streak and where the spray has thinned out,
+                // nothing lands: skip the whole evaluation (most of the box).
+                float haloMargin = HaloMargin(s);
+                float spineReach = core * (1.3 + 3.8 * (1.0 + 0.8 * directional)) + haloMargin;
+                wash = 0.0;
+                if (haloMargin > 0.0101)
+                    wash = saturate(SprayDensity(q, radius * 1.4, stretch, directional) * (1.6 + 1.2 * volume))
+                        * (0.55 + 0.45 * Fbm(q / radius * 2.0 + seedOffset * 0.7));
+                if (length(q) > spineReach && SprayDensity(q, radius, stretch, directional) < 0.003 && f.runLength <= 0.0)
+                {
+                    edge = 1e3;
+                    haloEdge = 1e3;
+                    haze = 0.0;
+                    return 0.0;
+                }
 
                 float2 cq = q / float2(lerp(1.0, 1.5, directional), 1.0);
                 float dc = length(cq) - core * 0.45;
-                [unroll] for (uint b = 0u; b < 5u; b++)
+                // Lobes reach 1.55 core and the noise 0.6 more: farther out, the plain
+                // distance is a close enough edge distance and the core is skipped.
+                if (dc < core * 1.75)
                 {
-                    float angle = lerp(Rand(s.seed, 20u + b) * TAU, (Rand(s.seed, 20u + b) - 0.5) * 2.0, directional);
-                    float2 c = float2(cos(angle), sin(angle)) * core * (0.3 + 0.7 * Rand(s.seed, 30u + b));
-                    dc = SmoothMin(dc, length(cq - c) - core * (0.2 + 0.35 * Rand(s.seed, 40u + b)), core * 0.2);
+                    [unroll] for (uint b = 0u; b < 5u; b++)
+                    {
+                        float angle = lerp(Rand(s.seed, 20u + b) * TAU, (Rand(s.seed, 20u + b) - 0.5) * 2.0, directional);
+                        float2 c = float2(cos(angle), sin(angle)) * core * (0.3 + 0.7 * Rand(s.seed, 30u + b));
+                        dc = SmoothMin(dc, length(cq - c) - core * (0.2 + 0.35 * Rand(s.seed, 40u + b)), core * 0.2);
+                    }
+                    // Two noise scales: lumps break the outline, finer noise punches holes and gaps.
+                    dc += (Fbm(q / core * 1.7 + seedOffset) - 0.5) * core * 0.7;
+                    dc += (ValueNoise(q / core * 5.5 + seedOffset * 1.3) - 0.5) * core * 0.45;
                 }
-                // Two noise scales: lumps break the outline, finer noise punches holes and gaps.
-                dc += (Fbm(q / core * 1.7 + seedOffset) - 0.5) * core * 0.7;
-                dc += (ValueNoise(q / core * 5.5 + seedOffset * 1.3) - 0.5) * core * 0.45;
+                else dc -= core * 1.15;
                 // The core fills in over 50 ms: its outline is eroded and recedes, the
                 // noise stays fixed in place, so lobes join up rather than zooming.
                 dc += core * 0.35 * (1.0 - saturate(age / 0.05));
@@ -367,9 +514,14 @@ Shader "Rupture/ProceduralBlood"
                 // a few long ones, breaking up into dashes toward the tip and often ending
                 // in an elongated drop.
                 uint spines = 3u + (uint)(volume * 6.0 + Rand(s.seed, 5u) * 3.0);
+                float qLength = length(q);
                 [loop] for (uint k = 0u; k < spines; k++)
                 {
-                    float r1 = Rand(s.seed, 100u + k), r2 = Rand(s.seed, 200u + k), r3 = Rand(s.seed, 300u + k);
+                    float r2 = Rand(s.seed, 200u + k);
+                    // Most streaks are short: skip those that cannot reach q before any trigonometry.
+                    float longest = core * (0.6 + 2.6 * pow(r2, 2.5)) * (1.0 + 0.8 * directional);
+                    if (qLength > core * 1.05 + longest * 1.25 + core * 0.25 + haloMargin) continue;
+                    float r1 = Rand(s.seed, 100u + k), r3 = Rand(s.seed, 300u + k);
                     float r4 = Rand(s.seed, 350u + k), r5 = Rand(s.seed, 380u + k);
                     float heading = (r1 - 0.5) * lerp(TAU, 1.8, directional);
                     float2 rim = float2(cos(heading), sin(heading));
@@ -379,11 +531,14 @@ Shader "Rupture/ProceduralBlood"
                     float spineLength = core * (0.6 + 2.6 * pow(r2, 2.5)) * (1.0 + 0.8 * directional * max(direction.x, 0.0));
                     float2 local = q - origin;
                     float along = dot(local, direction);
+                    float across = dot(local, float2(-direction.y, direction.x));
+                    // Far from this streak and its tip drop: nothing to draw.
+                    if (along < -core * 0.2 - haloMargin || along > spineLength * 1.25 + core * 0.25 + haloMargin ||
+                        abs(across) > core * 0.25 + haloMargin) continue;
                     // A streak is drawn out by fluid skidding outward: its visible length
                     // advances over the first 40 ms, the tip drop lands at the end.
                     float drawn = saturate((age - 0.004) / 0.04);
                     float t = saturate(along / spineLength);
-                    float across = dot(local, float2(-direction.y, direction.x));
                     float breakup = saturate((Noise1(t * 7.0 + r3 * 30.0) - (0.1 + 0.6 * t * t)) * 5.0 + 0.4 * (1.0 - t));
                     float width = core * (0.07 + 0.09 * r3) * pow(1.0 - t, 1.3) * breakup;
                     float ds = along >= 0.0 && along <= spineLength * drawn ? abs(across) - width : 1e3;
@@ -398,24 +553,123 @@ Shader "Rupture/ProceduralBlood"
                     h = max(h, saturate(-ds / max(width * 0.8, 0.0008)) * 0.5);
                 }
 
+                // Runs are drawn before the droplets so they keep their halo.
+                AddRuns(s, f, p, age, core, d, h);
+                haloEdge = d;
                 haze = DropletLayer(s, 0xA511u, q, age, stretch, directional, radius * 0.085, 0.45, 0.25 + 0.7 * volume, pixel, d, h);
                 haze += DropletLayer(s, 0x5EEDu, q, age, stretch, directional, radius * 0.03, 0.4, 0.6 + 0.4 * volume, pixel, d, h);
                 haze += DropletLayer(s, 0x0157u, q, age, stretch, directional, radius * 0.012, 0.35, 0.9, pixel, d, h);
                 // Aerosol deposit: a faint stain under the whole spray, densest at the core.
                 haze += SprayDensity(q, radius * 0.7, stretch, directional) * (0.12 + 0.22 * volume)
                     * saturate((age - SprayArrival(q, radius, stretch)) / 0.03);
-                AddRuns(s, f, p, age, core, d, h);
                 edge = d;
                 return h;
+            }
+
+            float EllipseDistance(float2 q, float2 radii)
+            {
+                return (length(q / radii) - 1.0) * min(radii.x, radii.y);
+            }
+
+            // Shoe print in (walk direction, side) metres: ball and heel pads joined by a
+            // waist on the outer edge, chevron lugs that print alone when the sole carried
+            // little blood and fill in when it carried a lot, patchy transfer, and a toe-off
+            // smear for fast steps. Left prints are mirrored.
+            float EvaluateFootprint(BloodSplat s, float2 p, out float edge)
+            {
+                float footLength = s.radius * 2.0;
+                float blood = saturate(s.volume);
+                float2 seedOffset = float2(Rand(s.seed, 11u), Rand(s.seed, 12u)) * 97.0;
+                float2 q = float2(p.x, s.side < 0.0 ? -p.y : p.y) / footLength;
+                float slip = saturate(s.stretch - 1.0);
+                float2 ball = q - float2(0.2, 0.02);
+                if (ball.x > 0.0) ball.x /= 1.0 + slip * 0.6;
+                float d = EllipseDistance(ball, float2(0.31, 0.19));
+                d = SmoothMin(d, EllipseDistance(q - float2(-0.31, -0.01), float2(0.19, 0.15)), 0.04);
+                float2 waistA = float2(-0.25, -0.04), waistB = float2(0.08, -0.03);
+                float t = saturate(dot(q - waistA, waistB - waistA) / dot(waistB - waistA, waistB - waistA));
+                d = SmoothMin(d, length(q - lerp(waistA, waistB, t)) - 0.085, 0.05);
+                d += (ValueNoise(q * 14.0 + seedOffset) - 0.5) * 0.03;
+                float lugs = frac((q.x + abs(q.y) * 0.7) / 0.055 + Rand(s.seed, 15u));
+                float lug = smoothstep(0.2, 0.35, lugs) * (1.0 - smoothstep(0.7, 0.85, lugs));
+                float pattern = lerp(lug, 1.0, saturate((blood - 0.3) / 0.4) * 0.85);
+                // A sole low on blood prints only where it pressed hardest: ball and heel first.
+                float pressure = Fbm(q * 5.0 + seedOffset) + 0.2 * (abs(q.x) - 0.1);
+                float transfer = smoothstep(0.8 - 0.75 * blood, 0.95 - 0.7 * blood, pressure);
+                edge = d * footLength;
+                return saturate(-d / 0.03) * pattern * transfer * (0.2 + 0.4 * blood);
+            }
+
+            // Drag smear in (drag direction, side) metres: a band running back from the
+            // record position over its length, brushed with streaks along the drag, with a
+            // ragged, wandering edge and gaps where the body lifted off the floor.
+            // Segments of one drag join end to end: every irregularity eases out toward
+            // both ends, so neighbours meet with the same centre line, width and streak
+            // lanes. The ends are cut square through cut (each pixel belongs to exactly one
+            // segment, so no gap and no doubled film), while the thickness profile itself
+            // runs on past them, so the cut puts no false edge into the liquid normal or rim.
+            float EvaluateSmear(BloodSplat s, float2 p, out float edge, out float cut)
+            {
+                float width = s.radius;
+                float strokeLength = max(s.smearLength, 0.01);
+                float blood = saturate(s.volume);
+                float2 seedOffset = float2(Rand(s.seed, 11u), Rand(s.seed, 12u)) * 97.0;
+                float t = saturate(-p.x / strokeLength);
+                float envelope = sin(t * PI);
+                float wander = (ValueNoise(float2(p.x * 3.0, 0.5) + seedOffset) - 0.5) * width * 0.6 * envelope;
+                float halfWidth = width * (0.95 + 0.5 * (ValueNoise(float2(p.x * 2.0, 5.5) + seedOffset) - 0.5) * envelope);
+                halfWidth *= 1.0 + (ValueNoise(p * 28.0 + seedOffset) - 0.5) * 0.3 * envelope;
+                float dy = abs(p.y - wander) - halfWidth;
+                float dx = max(p.x, -strokeLength - p.x);
+                // The ends are cut along the bisector with the neighbouring segment (angles
+                // from the record; 0 is square), so bends leave neither a wedge gap nor overlap.
+                // A free end (no neighbour: |angle| beyond FREE_END) is where the drag began or
+                // currently stops: ragged, and thinning out as the body lifts off.
+                bool freeHead = abs(s.headCut) > FREE_END, freeTail = abs(s.side) > FREE_END;
+                float raggedHead = (ValueNoise(float2(p.y * 14.0, 2.5) + seedOffset) - 0.3) * halfWidth * 0.8;
+                float raggedTail = (ValueNoise(float2(p.y * 14.0, 6.5) + seedOffset) - 0.3) * halfWidth * 0.8;
+                bool inside = (freeHead ? p.x <= raggedHead : dot(p, float2(cos(s.headCut), sin(s.headCut))) <= 0.0) &&
+                    (freeTail ? p.x >= -strokeLength - raggedTail : dot(p - float2(-strokeLength, 0.0), float2(cos(s.side), sin(s.side))) >= 0.0);
+                cut = inside ? 1.0 : 0.0;
+                float taper = (freeHead ? saturate((raggedHead - p.x) / (halfWidth * 1.5)) : 1.0) *
+                    (freeTail ? saturate((p.x + strokeLength + raggedTail) / (halfWidth * 1.2)) : 1.0);
+                edge = dy;
+                // Streak lanes are a function of the distance from the centre line, bent and
+                // varied only away from the ends.
+                float across = (p.y - wander) / max(halfWidth, 1e-4);
+                float2 lane = float2(p.x * 0.8 * envelope, across * 9.0 + (ValueNoise(float2(p.x * 4.0, 9.5) + seedOffset) - 0.5) * 2.0 * envelope);
+                float streaks = lerp(ValueNoise(lane + 3.1), ValueNoise(lane * float2(2.0, 2.6) + 7.7), 0.4);
+                float lift = lerp(1.0, smoothstep(0.3, 0.5, Fbm(float2(p.x * 2.5, 3.5) + seedOffset)), envelope);
+                float h = saturate(-dy / (halfWidth * 0.35 + 0.002)) * lerp(0.35, 1.0, streaks) * lerp(0.3, 1.0, lift)
+                    * (0.25 + 0.5 * blood) * sqrt(taper);
+                return max(0.0, h - 0.05);
             }
 
             // Thickness in [0, 1] (0 outside the stain), the signed edge distance in metres
             // (negative inside) and an extra translucent haze coverage, in decal-plane
             // coordinates p = (x, z). pixel is the footprint of one screen pixel in metres.
-            float EvaluateStain(BloodSplat s, SplatFrame f, float2 p, float age, float pixel, out float edge, out float haze)
+            // cut is a hard 0/1 mask on top of the antialiased coverage (square smear ends).
+            // haloEdge is the edge distance the rain halo grows from; wash an extra diluted film
+            // under rain (spray droplets).
+            float EvaluateStain(BloodSplat s, SplatFrame f, float2 p, float age, float pixel, out float edge, out float haze, out float cut,
+                out float haloEdge, out float wash)
             {
                 haze = 0.0;
-                if (s.kind == KIND_SPATTER) return EvaluateSpatter(s, f, p, age, pixel, edge, haze);
+                wash = 0.0;
+                cut = 1.0;
+                if (s.kind == KIND_SPATTER) return EvaluateSpatter(s, f, p, age, pixel, edge, haze, haloEdge, wash);
+                if (s.kind == KIND_FOOTPRINT)
+                {
+                    float footprint = EvaluateFootprint(s, p, edge);
+                    haloEdge = edge;
+                    return footprint;
+                }
+                if (s.kind == KIND_SMEAR)
+                {
+                    float smear = EvaluateSmear(s, p, edge, cut);
+                    haloEdge = edge;
+                    return smear;
+                }
                 float radius = s.radius;
                 float2 seedOffset = float2(Rand(s.seed, 11u), Rand(s.seed, 12u)) * 97.0;
                 float h = 0.0;
@@ -437,6 +691,7 @@ Shader "Rupture/ProceduralBlood"
                     // instead of the whole outline swimming as the pool grows.
                     dp += (Fbm(p / radius * 2.2 + seedOffset) - 0.5) * grown * 0.35;
                     edge = dp;
+                    haloEdge = dp;
                     return sqrt(saturate(-dp / (grown * 0.3 + 0.004)));
                 }
 
@@ -447,31 +702,45 @@ Shader "Rupture/ProceduralBlood"
                 float2 q = float2(dot(p, forward), dot(p, side));
                 float a = radius * stretch * spread, b = radius * spread;
                 float2 e = q / float2(q.x > 0.0 ? a : a * 0.7, b);
-                float angle = atan2(e.y, e.x);
-                float crown = Crown(s, angle)
-                    * (0.06 + 0.45 * saturate(s.volume))
-                    * lerp(1.0, saturate(0.15 + 0.85 * cos(angle)), directional);
-                float edgeNoise = (Fbm(p / radius * 3.0 + seedOffset) - 0.5) * 0.35;
-                d = (length(e) - 1.0 - crown - edgeNoise) * min(a, b);
+                // Beyond the farthest crown spike and noise, and beyond any rain halo, the plain
+                // ellipse distance is a lower bound of the edge distance that changes nothing
+                // drawn there: skip the crown and the noise (most of the box).
+                d = (length(e) - SplatOutline(s)) * min(a, b);
+                if (!(d > HaloMargin(s)))
+                {
+                    float angle = atan2(e.y, e.x);
+                    float crown = Crown(s, angle)
+                        * (0.06 + 0.45 * saturate(s.volume))
+                        * lerp(1.0, saturate(0.15 + 0.85 * cos(angle)), directional);
+                    float edgeNoise = (Fbm(p / radius * 3.0 + seedOffset) - 0.5) * 0.35;
+                    d = (length(e) - 1.0 - crown - edgeNoise) * min(a, b);
+                }
                 h = saturate(-d / (0.4 * b + 0.002)) * (0.45 + 0.55 * saturate(s.volume * 2.0));
 
                 uint satellites = min(10u, (uint)(2.0 + Rand(s.seed, 3u) * 4.0 + saturate(s.volume) * 3.0 + min(stretch - 1.0, 3.0)));
+                // Every drop sits at its reach from the centre and is drawn out by at most
+                // 1 + 1.2 directional: a drop whose ring misses q (with the rain halo) is skipped
+                // before its heading and trigonometry, which is most drops for most pixels.
+                float rho = length(q), haloMargin = HaloMargin(s), elongation = 1.0 + directional * 1.2;
                 [loop] for (uint k = 0u; k < satellites; k++)
                 {
-                    float r1 = Rand(s.seed, 100u + k), r2 = Rand(s.seed, 200u + k), r3 = Rand(s.seed, 300u + k);
-                    float heading = lerp(r1 * TAU, (r1 - 0.5) * 1.1, directional);
+                    float r2 = Rand(s.seed, 200u + k), r3 = Rand(s.seed, 300u + k);
                     float reach = lerp(radius * (1.3 + 1.4 * r2), a * (1.05 + 0.6 * r2) + radius * 0.25, directional) * spread;
-                    float2 c = float2(cos(heading), sin(heading)) * reach;
                     float drop = radius * (0.05 + 0.14 * r3 * r3);
+                    if (abs(rho - reach) > (drop + haloMargin) * elongation) continue;
+                    float r1 = Rand(s.seed, 100u + k);
+                    float heading = lerp(r1 * TAU, (r1 - 0.5) * 1.1, directional);
+                    float2 c = float2(cos(heading), sin(heading)) * reach;
                     float2 dir = normalize(c + 1e-5);
                     float2 lq = q - c;
                     float2 along = float2(dot(lq, dir), dot(lq, float2(-dir.y, dir.x)));
-                    float ds = length(along / float2(1.0 + directional * 1.2, 1.0)) - drop;
+                    float ds = length(along / float2(elongation, 1.0)) - drop;
                     d = min(d, ds);
                     h = max(h, saturate(-ds / (drop * 0.7)) * 0.5);
                 }
                 AddRuns(s, f, p, age, radius, d, h);
                 edge = d;
+                haloEdge = d;
                 return h;
             }
 
@@ -488,7 +757,15 @@ Shader "Rupture/ProceduralBlood"
             GBufferOutput Fragment(Varyings i)
             {
                 BloodSplat s = _RuptureBloodSplats[i.id];
-                SplatFrame f = BuildFrame(s);
+                SplatFrame f;
+                f.x = i.frameX;
+                f.n = i.frameN;
+                f.z = cross(f.x, f.n);
+                f.center = i.centerSteep.xyz;
+                f.steep = i.centerSteep.w;
+                f.extent = i.extentRun.xyz;
+                f.runLength = i.extentRun.w;
+                f.flow = i.flow;
                 float age = _RuptureBloodTime - s.spawnTime;
 
                 float2 uv = i.screen.xy / i.screen.w;
@@ -515,16 +792,50 @@ Shader "Rupture/ProceduralBlood"
 
                 float2 p = float2(dot(world - s.position, f.x), dot(world - s.position, f.z));
                 float pixel = max(length(ddx(p)), length(ddy(p)));
-                float edge, haze;
-                float h = EvaluateStain(s, f, p, age, pixel, edge, haze);
+                // Faces the stain does not lie on (walls inside a floor box, characters) end here.
+                clip(fade - 1e-3);
+                float edge, haze, cut, haloEdge, sprayWash;
+                float h = EvaluateStain(s, f, p, age, pixel, edge, haze, cut, haloEdge, sprayWash);
+                // Nothing here and beyond the widest rain halo: done before the rain lookups.
+                float haloMargin = HaloMargin(s);
+                bool rained = haloMargin > 0.0101;
+                clip(cut > 0.0 && (h > 0.0 || haze > 0.0 || haloEdge < haloMargin || (rained && sprayWash > 0.003)) ? 1.0 : -1.0);
+
+                // Rain: under open sky a stain thins, bleeds a diluted halo and washes away
+                // with the rain that fell since it landed; a surface that is wet right now
+                // rewets even dried blood. Sheltered stains are untouched.
+                float exposure = RainExposure(world);
+                float wash = exposure * saturate(max(_RuptureBloodRainTime - s.rainAtSpawn, 0.0) / WASH_RAIN_SECONDS);
+                float wetNow = exposure * saturate(_SurfaceWetIntensity);
+                // Rain dissolves thin, small blood first: within about a centimetre of an edge
+                // (fine droplets whole, the rims of everything else) blood washes up to 2.2 times
+                // as fast as deep inside a large stain, so drops shrink and the specks go first.
+                // Unresolved specks (haze) take the fast rate, halos the stain's own.
+                float washLocal = saturate(wash * lerp(2.2, 1.0, saturate(-edge / 0.012)));
+                float washFast = saturate(wash * 2.2);
+                // Dilution shows early (the first minute of rain), removal comes last.
+                float dilute = saturate(wash * 1.8);
+                h *= 1.0 - 0.6 * saturate(washLocal * 1.8);
+                float haloWidth = 0.01 + 0.5 * s.radius * dilute;
+                float halo = haloEdge > 0.0 ? dilute * 0.35 * (1.0 - smoothstep(0.0, haloWidth, haloEdge)) : 0.0;
+                // Dissolved spray droplets: a broad diluted film over the spray.
+                halo = max(halo, dilute * 0.45 * sprayWash);
+                // Guard for stain parts that reach the box (spray droplets far out): the halo
+                // fades out before a box face instead of ending in a straight line.
+                float2 inset = f.extent.xz - abs(local.xz);
+                halo *= saturate(min(inset.x, inset.y) / max(0.5 * haloWidth, 0.002));
+
                 // One-pixel antialiased outline; the interior keeps its thickness-driven look.
-                // Unresolved spray (haze) adds translucent coverage on its own.
-                float coverage = max(saturate(h / max(fwidth(h), 1e-4)), saturate(haze)) * fade;
+                // Unresolved spray (haze) and diluted rain halos add translucent coverage on their own.
+                float coverage = max(max(
+                    saturate(h / max(fwidth(h), 1e-4)) * (1.0 - smoothstep(0.6, 1.0, washLocal)),
+                    saturate(haze) * (1.0 - smoothstep(0.6, 1.0, washFast))),
+                    saturate(halo) * (1.0 - smoothstep(0.6, 1.0, wash))) * fade;
                 clip(coverage - 1e-3);
 
                 float thick = saturate(h * 1.4);
                 float dryTime = max(_RuptureBloodDryTime, 1.0);
-                float dry = smoothstep(0.0, 1.0, saturate(age / (dryTime * (0.2 + 1.3 * thick))));
+                float dry = smoothstep(0.0, 1.0, saturate(age / (dryTime * (0.2 + 1.3 * thick)))) * (1.0 - 0.8 * wetNow);
                 float rim = saturate(1.0 - (-edge) / (0.004 + 0.06 * s.radius));
                 float rimDark = rim * smoothstep(0.1, 0.6, dry);
                 float variation = 0.9 + 0.2 * ValueNoise(p * 60.0 + float2(Rand(s.seed, 13u), Rand(s.seed, 14u)) * 31.0);
@@ -533,15 +844,18 @@ Shader "Rupture/ProceduralBlood"
                 float3 fresh = lerp(float3(0.22, 0.012, 0.01), float3(0.12, 0.004, 0.003), thick);
                 float3 dried = lerp(float3(0.13, 0.04, 0.028), float3(0.06, 0.015, 0.01), thick);
                 float3 albedo = lerp(fresh, dried, dry) * (1.0 - 0.55 * rimDark) * variation;
+                // Rain-diluted blood turns a lighter, watery red.
+                albedo = lerp(albedo, float3(0.3, 0.05, 0.045) * variation, 0.65 * dilute);
                 // Fresh thin films let the floor show through; dried films are an opaque crust.
-                float albedoCoverage = coverage * lerp(lerp(0.7, 1.0, thick), lerp(0.85, 1.0, thick), dry);
+                float albedoCoverage = coverage * lerp(lerp(0.7, 1.0, thick), lerp(0.85, 1.0, thick), dry) * lerp(1.0, 0.6, dilute);
 
                 // RT1 alpha is both the blend factor and the stored smoothness, so the
                 // result is c^2 + dst * (1 - c). Writing sqrt(smoothness) keeps a fully
                 // covered pixel close to the target smoothness for any floor value.
                 float f0 = lerp(0.17, 0.09, dry);
-                float smoothness = lerp(lerp(0.8, 0.95, thick), lerp(0.1, 0.22, thick), dry);
-                float specularCoverage = coverage * sqrt(smoothness);
+                float smoothness = lerp(lerp(lerp(0.8, 0.95, thick), lerp(0.1, 0.22, thick), dry), 0.9, wetNow);
+                // A diluted halo is mostly tinted water: keep its sheen as faint as its colour.
+                float specularCoverage = coverage * sqrt(smoothness) * (h > 0.0 ? 1.0 : 0.5);
 
                 // Liquid surface: the decal normal, tilted by the thickness gradient
                 // (meniscus, domed droplets). Thin and dried films keep the floor detail.
@@ -551,8 +865,8 @@ Shader "Rupture/ProceduralBlood"
                 float2 gradient = abs(det) > 1e-12
                     ? float2(dpy.y * dhx - dpx.y * dhy, dpx.x * dhy - dpy.x * dhx) / det
                     : float2(0, 0);
-                // Pools and drips are domed liquid; spray specks dry almost flat.
-                float liquidHeight = s.kind == KIND_SPATTER ? 0.0008 : 0.0025;
+                // Pools and drips are domed liquid; spray specks, prints and smears are thin films.
+                float liquidHeight = s.kind == KIND_SPLAT || s.kind == KIND_POOL ? 0.0025 : 0.0008;
                 float2 tilt = gradient * liquidHeight * (1.0 - 0.6 * dry);
                 float tiltLength = length(tilt);
                 if (tiltLength > 0.8) tilt *= 0.8 / tiltLength;

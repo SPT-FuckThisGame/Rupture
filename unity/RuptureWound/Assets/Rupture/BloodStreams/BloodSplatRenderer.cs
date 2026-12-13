@@ -7,7 +7,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
 {
 /// <summary>
 /// One environment blood stain as stored on the GPU. Layout matches <c>BloodSplat</c>
-/// in <c>Rupture/ProceduralBlood</c> (64 bytes). The shader derives the whole look
+/// in <c>Rupture/ProceduralBlood</c> (80 bytes). The shader derives the whole look
 /// from these fields, the stain's age and its seed; nothing is updated per frame.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -16,30 +16,55 @@ internal struct BloodSplat
     internal const uint KindSplat = 0;
     internal const uint KindPool = 1;
     internal const uint KindSpatter = 2;
+    internal const uint KindFootprint = 3;
+    internal const uint KindSmear = 4;
+    /// <summary>Smear cut angle of an end with no joined neighbour: drawn ragged and thinning out.</summary>
+    internal const float FreeEnd = 8f;
 
-    /// <summary>Hit point on the surface, world space.</summary>
+    /// <summary>Hit point on the surface, world space; the newest end of a smear.</summary>
     internal Vector3 Position;
-    /// <summary>Impact radius for splats; final radius for pools (metres).</summary>
+    /// <summary>
+    /// Impact radius for splats, final radius for pools, spray extent for spatter, half the
+    /// foot length for footprints, half the width for smears (metres).
+    /// </summary>
     internal float Radius;
     /// <summary>Surface normal at the hit.</summary>
     internal Vector3 Normal;
     /// <summary>Spawn time on the <see cref="BloodSplatRenderer.TimeId"/> clock (seconds).</summary>
     internal float SpawnTime;
-    /// <summary>Travel direction of the impacting blood; projected onto the surface by the shader.</summary>
+    /// <summary>
+    /// Travel direction of the impacting blood, the walking direction of a footprint or the
+    /// drag direction of a smear; projected onto the surface by the shader.
+    /// </summary>
     internal Vector3 Flow;
-    /// <summary>Relative amount of blood, 0..1. Drives thickness, crown, satellites and runs.</summary>
+    /// <summary>Relative amount of blood, 0..1. Drives thickness, crown, satellites, runs and print fill.</summary>
     internal float Volume;
     /// <summary>Per-stain random seed for shape, satellites and runs.</summary>
     internal uint Seed;
     /// <summary>
-    /// <see cref="KindSplat"/> (drop or drip), <see cref="KindPool"/> (growing pool) or
-    /// <see cref="KindSpatter"/> (high-velocity spray; <see cref="Radius"/> is the spray extent).
+    /// <see cref="KindSplat"/> (drop or drip), <see cref="KindPool"/> (growing pool),
+    /// <see cref="KindSpatter"/> (high-velocity spray), <see cref="KindFootprint"/> or <see cref="KindSmear"/>.
     /// </summary>
     internal uint Kind;
-    /// <summary>Elongation of an impact splat, 1 / sin(impact angle); 1 for a perpendicular hit.</summary>
+    /// <summary>
+    /// Elongation of an impact splat, 1 / sin(impact angle), 1 for a perpendicular hit;
+    /// for footprints, 1 plus the toe-off slip (fast steps smear forward).
+    /// </summary>
     internal float Stretch;
-    /// <summary>Pool growth time constant (seconds); unused for splats.</summary>
+    /// <summary>Pool growth time constant (seconds); unused for other kinds.</summary>
     internal float Growth;
+    /// <summary>The rain clock (<see cref="BloodSplatRenderer.RainTimeId"/>) at spawn; rain washes off what fell since.</summary>
+    internal float RainAtSpawn;
+    /// <summary>Smear length back from <see cref="Position"/> (metres); unused for other kinds.</summary>
+    internal float Length;
+    /// <summary>
+    /// Footprint side: -1 left (mirrored), +1 right. For smears, the angle (radians, in the decal
+    /// plane) of the tail end's cut against the square cut, so it meets the previous segment, or
+    /// <see cref="FreeEnd"/> where the drag began.
+    /// </summary>
+    internal float Side;
+    /// <summary>For smears, the angle of the head end's cut once the next segment joins, else <see cref="FreeEnd"/>.</summary>
+    internal float HeadCut;
 }
 
 /// <summary>
@@ -52,12 +77,14 @@ internal struct BloodSplat
 internal sealed class BloodSplatRenderer : IDisposable
 {
     internal const string ShaderName = "Rupture/ProceduralBlood";
-    internal const int Stride = 64;
+    internal const int Stride = 80;
     private const int VerticesPerSplat = 36;
 
     internal static readonly int TimeId = Shader.PropertyToID("_RuptureBloodTime");
     internal static readonly int DryTimeId = Shader.PropertyToID("_RuptureBloodDryTime");
     internal static readonly int CullDistanceId = Shader.PropertyToID("_RuptureBloodCullDistance");
+    /// <summary>Rain clock: rain-wetness seconds accumulated so far; stains wash with the rain since their spawn.</summary>
+    internal static readonly int RainTimeId = Shader.PropertyToID("_RuptureBloodRainTime");
     private static readonly int SplatsId = Shader.PropertyToID("_RuptureBloodSplats");
 
     private readonly BloodSplat[] _splats;

@@ -697,6 +697,7 @@ internal static partial class LimbDismembermentSystem
 	{
 		if (request.RegistrationStarted) return;
 		request.RegistrationStarted = true;
+		BloodTracks.TrackGib(request.GibRoot);
 		if (request.Living)
 		{
 			if (!ShadowRagdollWorld.RegisterLivingGib(request.GibRoot, cutPoint, request.Direction, request.PendingExternalShapes,

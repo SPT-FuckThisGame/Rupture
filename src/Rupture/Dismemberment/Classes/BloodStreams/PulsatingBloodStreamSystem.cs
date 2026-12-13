@@ -245,6 +245,17 @@ internal static partial class PulsatingBloodStreamSystem
 		return LivingWounds.ContainsKey((player.ProfileId, part, kind));
 	}
 
+	/// <summary>Whether one of the player's streams is rendered this frame, and so drops its own blood.</summary>
+	internal static bool HasRenderedStream(Player player)
+	{
+		for (int index = 0; index < Emitters.Length; index++)
+		{
+			StreamEmitter emitter = Emitters[index];
+			if (emitter.Active && emitter.Visible && ReferenceEquals(emitter.Player, player)) return true;
+		}
+		return false;
+	}
+
 	internal static void PublishKillStream(Player player, EFT.Ballistics.DamageInfo damageInfo, EBodyPart bodyPart,
 		uint deathSequence, bool waitForHeadExit)
 	{
@@ -629,6 +640,8 @@ internal static partial class PulsatingBloodStreamSystem
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.ClothingSoak)) ClothingSoakingSystem.Update(now);
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecals))
 		using (BloodDecalBatch.Begin()) UpdateDecals(now);
+		if (EnvironmentBlood.TryGetWriter(out BloodStainWriter trackWriter))
+			using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecalEmit)) BloodTracks.Update(trackWriter, now);
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodDecalUpload)) EnvironmentBlood.Update(now);
 		using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.BloodMesh)) StreamRendering.RebuildMesh(now);
 	}
@@ -661,6 +674,7 @@ internal static partial class PulsatingBloodStreamSystem
 		_decalSecondStarted = 0f;
 		_decalsThisSecond = 0;
 		ResetExitSpatter();
+		BloodTracks.Reset();
 		EnvironmentBlood.Reset();
 		_warnedMissingEffects = false;
 		StreamRendering.DestroyMesh();
@@ -1272,7 +1286,7 @@ internal static partial class PulsatingBloodStreamSystem
 		if (impact.Exit)
 		{
 			if (impact.Burst)
-				writer.AddSpatter(impact.Point, impact.Normal, impact.Velocity, ExitSpatterExtent(strength, impact.Travel),
+				writer.AddSpatter(impact.Point, impact.Normal, impact.Velocity, ExitSpatterExtent(impact.Strength, impact.Travel),
 					ExitSpatterVolume(strength, impact.Travel), impact.Seed, now);
 			else
 				writer.AddSplat(impact.Point, impact.Normal, impact.Velocity, Mathf.Lerp(0.008f, 0.02f, strength),

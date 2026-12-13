@@ -84,6 +84,8 @@ public sealed class ProceduralBloodWindow : EditorWindow
         }
         preview.DryTime = EditorGUILayout.Slider("Dry time (s)", preview.DryTime, 10f, 900f);
         preview.ThermalVision = EditorGUILayout.Toggle("Thermal vision", preview.ThermalVision);
+        preview.RainTime = EditorGUILayout.Slider("Rain since spawn (s)", preview.RainTime, 0f, 300f);
+        preview.SurfaceWetness = EditorGUILayout.Slider("Surface wetness", preview.SurfaceWetness, 0f, 1f);
         if (EditorGUI.EndChangeCheck()) RepaintViews();
 
         EditorGUILayout.Space();

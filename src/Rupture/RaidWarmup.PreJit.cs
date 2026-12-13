@@ -78,6 +78,7 @@ internal static partial class RaidWarmup
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodDecalBatch"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.EnvironmentBlood"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodStainWriter"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodTracks"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodSplatRenderer"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodStreamMaterialProvider"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BleedEmissionPolicy"),

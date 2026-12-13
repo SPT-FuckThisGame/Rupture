@@ -7,7 +7,9 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
 /// Turns landed blood into <see cref="BloodSplat"/> records. Drops and drips become
 /// splats, exit sprays become spatter, and blood that keeps landing on the same patch of
 /// floor turns into a pool that absorbs later drops and grows instead of piling up
-/// records. Pure CPU bookkeeping on bounded arrays: no allocation after construction.
+/// records. Footprints and drag smears are written directly; pools stay known after they
+/// stop absorbing, so callers can ask whether a foot stepped into wet blood.
+/// Pure CPU bookkeeping on bounded arrays: no allocation after construction.
 /// </summary>
 internal sealed class BloodStainWriter
 {
@@ -58,6 +60,12 @@ internal sealed class BloodStainWriter
     internal BloodSplatRenderer Renderer => _renderer;
 
     /// <summary>
+    /// The rain clock now (<see cref="BloodSplatRenderer.RainTimeId"/>); the owner sets it every frame.
+    /// New stains record it, so only rain that falls after a stain landed washes it.
+    /// </summary>
+    internal float RainTime { get; set; }
+
+    /// <summary>
     /// A drop or drip that landed at <paramref name="point"/>. With a positive
     /// <paramref name="poolFeed"/> on a floor-like surface, a drop inside an open pool is
     /// absorbed by it (no new record), and repeated feed on one spot starts a pool.
@@ -73,7 +81,7 @@ internal sealed class BloodStainWriter
         _renderer.Add(new BloodSplat
         {
             Position = point, Normal = normal, Flow = velocity, Radius = radius, Volume = Mathf.Clamp01(volume),
-            Stretch = Stretch(velocity, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSplat
+            Stretch = Stretch(velocity, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSplat, RainAtSpawn = RainTime
         });
         if (feeds) Accumulate(point, normal, poolFeed, seed, now);
     }
@@ -85,8 +93,94 @@ internal sealed class BloodStainWriter
         _renderer.Add(new BloodSplat
         {
             Position = point, Normal = normal, Flow = direction, Radius = extent, Volume = Mathf.Clamp01(volume),
-            Stretch = Stretch(direction, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSpatter
+            Stretch = Stretch(direction, normal), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSpatter, RainAtSpawn = RainTime
         });
+    }
+
+    /// <summary>
+    /// One shoe print. <paramref name="blood"/> (0..1) is how much blood the sole still carries:
+    /// a full print near 1, only the tread lugs and pressure points as it runs out.
+    /// </summary>
+    /// <param name="walk">The direction the foot points (the body's facing, not its movement).</param>
+    /// <param name="footLength">Sole length in metres.</param>
+    /// <param name="left">Mirrors the print for a left foot.</param>
+    /// <param name="slip">0..1 toe-off smear for running steps.</param>
+    internal void AddFootprint(Vector3 point, Vector3 normal, Vector3 walk, float footLength, bool left, float blood, float slip, uint seed,
+        float now)
+    {
+        _renderer.Add(new BloodSplat
+        {
+            Position = point, Normal = SafeNormal(normal), Flow = walk, Radius = footLength * 0.5f, Volume = Mathf.Clamp01(blood),
+            Stretch = 1f + Mathf.Clamp01(slip), SpawnTime = now, Seed = seed, Kind = BloodSplat.KindFootprint,
+            Side = left ? -1f : 1f, RainAtSpawn = RainTime
+        });
+    }
+
+    /// <summary>
+    /// A drag smear from <paramref name="from"/> to <paramref name="to"/>, <paramref name="width"/> wide.
+    /// Pass the handle of the previous segment of the same drag as <paramref name="joinTo"/> (when
+    /// it ended at <paramref name="from"/>): both ends are then cut along the bend's bisector, so the
+    /// segments meet without a gap or an overlap.
+    /// </summary>
+    /// <returns>This segment's handle for the next <paramref name="joinTo"/>; 0 if nothing was written.</returns>
+    internal long AddSmear(Vector3 from, Vector3 to, Vector3 normal, float width, float blood, uint seed, float now, long joinTo = 0)
+    {
+        Vector3 stroke = to - from;
+        float length = stroke.magnitude;
+        if (length < 0.01f) return 0;
+        normal = SafeNormal(normal);
+        Vector3 direction = stroke / length;
+        float tailCut = BloodSplat.FreeEnd;
+        if (joinTo > 0 && joinTo <= _renderer.TotalAdded && _renderer.TotalAdded - joinTo < _renderer.Capacity)
+        {
+            int previousSlot = (int)((joinTo - 1) % _renderer.Capacity);
+            BloodSplat previous = _renderer.Get(previousSlot);
+            if (previous.Kind == BloodSplat.KindSmear && (previous.Position - from).sqrMagnitude < 1e-4f)
+            {
+                Vector3 bisector = previous.Flow + direction;
+                previous.HeadCut = CutAngle(bisector, previous.Flow, previous.Normal);
+                _renderer.Set(previousSlot, previous);
+                tailCut = CutAngle(bisector, direction, normal);
+            }
+        }
+        _renderer.Add(new BloodSplat
+        {
+            Position = to, Normal = normal, Flow = direction, Radius = width * 0.5f, Volume = Mathf.Clamp01(blood),
+            Length = length, Side = tailCut, HeadCut = BloodSplat.FreeEnd, Stretch = 1f, SpawnTime = now, Seed = seed, Kind = BloodSplat.KindSmear, RainAtSpawn = RainTime
+        });
+        return _renderer.TotalAdded;
+    }
+
+    /// <summary>
+    /// Angle of <paramref name="cut"/> (the joint's forward normal) against the segment direction, in
+    /// the shader's decal frame (x along the projected direction, z = x × normal), capped at ±0.6 rad.
+    /// </summary>
+    private static float CutAngle(Vector3 cut, Vector3 direction, Vector3 normal)
+    {
+        Vector3 x = Vector3.ProjectOnPlane(direction, normal);
+        if (x.sqrMagnitude < 1e-8f) return 0f;
+        x.Normalize();
+        Vector3 z = Vector3.Cross(x, normal);
+        return Mathf.Clamp(Mathf.Atan2(Vector3.Dot(cut, z), Vector3.Dot(cut, x)), -0.6f, 0.6f);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="point"/> lies in a pool that is still wet enough to pick up:
+    /// fed or started within <paramref name="wetSeconds"/>.
+    /// </summary>
+    internal bool InWetPool(Vector3 point, float now, float wetSeconds)
+    {
+        for (int index = 0; index < _pools.Length; index++)
+        {
+            Pool pool = _pools[index];
+            if (!pool.Active || now - pool.LastFed > wetSeconds || _renderer.TotalAdded - pool.Serial >= _renderer.Capacity) continue;
+            Vector3 offset = point - pool.Center;
+            float height = Vector3.Dot(offset, pool.Normal);
+            if (Mathf.Abs(height) > 0.15f) continue;
+            float radius = _renderer.Get(pool.Slot).Radius;
+            if ((offset - pool.Normal * height).sqrMagnitude <= radius * radius) return true;
+        }
+        return false;
     }
 
     internal void Clear()
@@ -117,11 +211,13 @@ internal sealed class BloodStainWriter
         {
             ref Pool pool = ref _pools[index];
             if (!pool.Active) continue;
-            if (_renderer.TotalAdded - pool.Serial >= _renderer.Capacity || now - pool.LastFed > PoolOpenSeconds)
+            if (_renderer.TotalAdded - pool.Serial >= _renderer.Capacity)
             {
                 pool.Active = false;
                 continue;
             }
+            // A pool not fed for a while stops absorbing but stays known, so feet can still step in it.
+            if (now - pool.LastFed > PoolOpenSeconds) continue;
             if (!SamePatch(point, normal, pool.Center, pool.Normal, out float distance)) continue;
             BloodSplat record = _renderer.Get(pool.Slot);
             if (distance > record.Radius + PoolCatchMargin) continue;
@@ -190,7 +286,8 @@ internal sealed class BloodStainWriter
         int recordSlot = _renderer.Add(new BloodSplat
         {
             Position = center, Normal = normal, Radius = radius, Volume = 1f, Stretch = 1f,
-            Growth = PoolGrowth(radius), SpawnTime = now, Seed = seed ^ 0x5F0D2A61u, Kind = BloodSplat.KindPool
+            Growth = PoolGrowth(radius), SpawnTime = now, Seed = seed ^ 0x5F0D2A61u, Kind = BloodSplat.KindPool,
+            RainAtSpawn = RainTime
         });
         int poolSlot = 0;
         float stalest = float.MaxValue;

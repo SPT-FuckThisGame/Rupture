@@ -20,9 +20,11 @@ internal static class EnvironmentBlood
 {
     private const CameraEvent DrawEvent = CameraEvent.BeforeLighting;
     private const string OpticCameraTag = "OpticCamera";
-    /// <summary>Seconds until a thin film is dry; thick blood takes up to 1.5 times longer.</summary>
-    private const float DryTime = 300f;
     private const float CullDistance = 150f;
+    /// <summary>Frame gaps longer than this (loading, pauses) do not count as rain.</summary>
+    private const float MaximumRainStep = 0.5f;
+    /// <summary>EFT's instantaneous rain amount, 0..1 (<c>RainController.Intensity</c>, set every frame).</summary>
+    private static readonly int RainIntensityId = Shader.PropertyToID("_RainIntensity");
     private static readonly int NormalsCopyId = Shader.PropertyToID("_NormalsCopy");
 
     private readonly struct Attached
@@ -44,6 +46,8 @@ internal static class EnvironmentBlood
     private static BloodStainWriter _writer;
     private static bool _subscribed;
     private static bool _failed;
+    private static float _lastUpdate = float.NaN;
+    private static float _rainTime;
 
     /// <summary>
     /// Whether Rupture's own blood replaces EFT's timer-driven heavy-bleeding stamps: the renderer
@@ -81,8 +85,7 @@ internal static class EnvironmentBlood
             Disable(exception.Message);
             return false;
         }
-        _writer = new BloodStainWriter(_renderer);
-        Shader.SetGlobalFloat(BloodSplatRenderer.DryTimeId, DryTime);
+        _writer = new BloodStainWriter(_renderer) { RainTime = _rainTime };
         Shader.SetGlobalFloat(BloodSplatRenderer.CullDistanceId, CullDistance);
         Camera.onPreCull += PreCull;
         _subscribed = true;
@@ -90,7 +93,7 @@ internal static class EnvironmentBlood
         return true;
     }
 
-    /// <summary>Pushes the blood clock and uploads changed records. Once per frame, after painting.</summary>
+    /// <summary>Pushes the blood and rain clocks and uploads changed records. Once per frame, after painting.</summary>
     /// <param name="now">The clock record spawn times use (<see cref="Time.realtimeSinceStartup"/>).</param>
     internal static void Update(float now)
     {
@@ -100,6 +103,13 @@ internal static class EnvironmentBlood
             Shutdown();
             return;
         }
+        // The rain clock integrates EFT's rain amount; a stain washes with the rain since it landed.
+        float step = float.IsNaN(_lastUpdate) ? 0f : Mathf.Clamp(now - _lastUpdate, 0f, MaximumRainStep);
+        _lastUpdate = now;
+        _rainTime += step * Mathf.Clamp01(Shader.GetGlobalFloat(RainIntensityId));
+        _writer.RainTime = _rainTime;
+        Shader.SetGlobalFloat(BloodSplatRenderer.RainTimeId, _rainTime);
+        Shader.SetGlobalFloat(BloodSplatRenderer.DryTimeId, RuptureConfiguration.EnvironmentBloodDryTime.Value);
         Shader.SetGlobalFloat(BloodSplatRenderer.TimeId, now);
         _renderer.Upload();
     }
@@ -117,6 +127,15 @@ internal static class EnvironmentBlood
         }
         _writer.Clear();
         _renderer.Upload();
+    }
+
+    /// <summary>Removes every stain mid-raid but keeps the renderer and its camera buffers. False when inactive.</summary>
+    internal static bool ClearStains()
+    {
+        if (_writer == null) return false;
+        _writer.Clear();
+        _renderer.Upload();
+        return true;
     }
 
     /// <summary>Releases everything, including the GPU buffers.</summary>

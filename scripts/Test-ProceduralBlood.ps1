@@ -2,7 +2,9 @@
 param(
     [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
     # After a passing verification, build rupture-blood.bundle from the same project into assets/bundles.
-    [switch]$BuildBundle
+    [switch]$BuildBundle,
+    # Also measure the blood draw's GPU cost at 1920x1080 (BloodBenchmark/benchmark.json).
+    [switch]$Benchmark
 )
 # Assembles the isolated procedural-blood fixture project under artifacts/ProceduralBloodUnity,
 # runs its batch verification (captures + checks) and prints the report. Open the same
@@ -19,7 +21,7 @@ Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"depend
 $sources = Join-Path $repo 'unity/RuptureWound/Assets'
 Copy-Item -LiteralPath (Join-Path $sources 'Rupture/ProceduralBlood.shader') -Destination (Join-Path $project 'Assets/Rupture') -Force
 Copy-Item -LiteralPath (Join-Path $sources 'Editor/BuildRuptureBloodBundle.cs') -Destination (Join-Path $project 'Assets/Editor') -Force
-foreach ($file in @('BloodSplatRenderer.cs','BloodStainWriter.cs','ProceduralBloodPreview.cs','ProceduralBloodScene.cs','ProceduralBloodWindow.cs','ProceduralBloodVerification.cs')) {
+foreach ($file in @('BloodSplatRenderer.cs','BloodStainWriter.cs','ProceduralBloodPreview.cs','ProceduralBloodScene.cs','ProceduralBloodWindow.cs','ProceduralBloodVerification.cs','ProceduralBloodBenchmark.cs')) {
     Copy-Item -LiteralPath (Join-Path $sources "Rupture/BloodStreams/$file") -Destination (Join-Path $project 'Assets/Rupture/BloodStreams') -Force
 }
 
@@ -36,6 +38,13 @@ $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
 $report.checks | Format-Table -AutoSize | Out-String | Write-Output
 if (!$report.passed) { throw 'Procedural blood verification failed.' }
 Write-Output "PASS: $($report.checks.Count) checks; captures in $(Split-Path $reportPath -Parent)"
+
+if ($Benchmark) {
+    Invoke-Unity 'Rupture.UnityPreview.BloodStreams.ProceduralBloodBenchmark.RunBatch' (Join-Path $repo 'artifacts/procedural-blood-benchmark.log')
+    $benchmarkPath = Join-Path $project 'BloodBenchmark/benchmark.json'
+    if (!(Test-Path -LiteralPath $benchmarkPath) -or (Get-Item -LiteralPath $benchmarkPath).LastWriteTimeUtc -lt $started) { throw "Fresh procedural blood benchmark missing: $benchmarkPath" }
+    (Get-Content -LiteralPath $benchmarkPath -Raw | ConvertFrom-Json).results | Format-Table -AutoSize | Out-String | Write-Output
+}
 
 if ($BuildBundle) {
     Invoke-Unity 'BuildRuptureBloodBundle.Build' (Join-Path $repo 'artifacts/procedural-blood-bundle.log')

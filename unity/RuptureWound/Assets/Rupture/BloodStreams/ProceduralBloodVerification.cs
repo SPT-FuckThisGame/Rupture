@@ -169,6 +169,49 @@ public static class ProceduralBloodVerification
                 + " covered pixels at 10/25/45/70/300 ms; " + keptFraction.ToString("P1", CultureInfo.InvariantCulture) + " of the 25 ms coverage still covered at 300 ms");
             ExpectDripsPool(report, shader);
 
+            // Rain: the open-sky half of the fixture washes, the covered half does not.
+            Capture RainCapture(string viewName, float time, float rain, float wetness, string variant)
+            {
+                ProceduralBloodScene.Frame(camera, Array.Find(ProceduralBloodScene.Views, view => view.Name == viewName));
+                preview.BloodTime = time;
+                preview.RainTime = rain;
+                preview.SurfaceWetness = wetness;
+                Color32[] pixels = Render(camera, readback);
+                Capture capture = Measure(baselines[viewName], pixels);
+                capture.view = viewName;
+                capture.time = time;
+                capture.variant = variant;
+                report.captures.Add(capture);
+                Save(readback, pixels, Path.Combine(output, viewName + "-" + variant + ".jpg"));
+                return capture;
+            }
+            Capture splats45 = results[Key("splats", 45f, "hdr")];
+            Capture diluted = RainCapture("splats", 45f, 100f, 1f, "rain100");
+            Capture washed = RainCapture("splats", 45f, 300f, 1f, "rain300");
+            Capture sheltered = RainCapture("pool", 45f, 300f, 1f, "rain300");
+            Capture rewet = RainCapture("splats", 900f, 0f, 1f, "wet-t900");
+            // Spray and smear halos under open-sky rain, for inspection: halos must not end in
+            // box faces or droplet grid cells.
+            preview.OpenSky = true;
+            RainCapture("smear", 45f, 100f, 1f, "rain100");
+            RainCapture("spatter", 45f, 100f, 1f, "rain100");
+            RainCapture("wall", 45f, 100f, 1f, "rain100");
+            preview.OpenSky = false;
+            preview.RainTime = 0f;
+            preview.SurfaceWetness = 0f;
+            Capture dried = results[Key("splats", 900f, "hdr")];
+            Expect(report, "rain-dilutes", diluted.changedPixels > 400 && diluted.meanLuminance > splats45.meanLuminance,
+                "luminance " + splats45.meanLuminance.ToString("F3", CultureInfo.InvariantCulture) + " dry, "
+                + diluted.meanLuminance.ToString("F3", CultureInfo.InvariantCulture) + " after 100 s of rain (" + diluted.changedPixels + " pixels)");
+            Expect(report, "rain-washes-away", washed.changedPixels < splats45.changedPixels / 10,
+                washed.changedPixels + " changed pixels after 300 s of rain, " + splats45.changedPixels + " without");
+            Capture pool45Dry = results[Key("pool", 45f, "hdr")];
+            Expect(report, "rain-spares-sheltered", sheltered.changedPixels > pool45Dry.changedPixels * 0.95f,
+                sheltered.changedPixels + " changed pixels under cover after 300 s of rain, " + pool45Dry.changedPixels + " without");
+            Expect(report, "wet-surface-rewets", rewet.meanRedness > dried.meanRedness * 1.05f,
+                "redness " + dried.meanRedness.ToString("F3", CultureInfo.InvariantCulture) + " dried, "
+                + rewet.meanRedness.ToString("F3", CultureInfo.InvariantCulture) + " on a wet surface");
+
             foreach (ProceduralBloodScene.View view in ProceduralBloodScene.Views)
             {
                 Capture capture = results[Key(view.Name, 45f, "hdr")];

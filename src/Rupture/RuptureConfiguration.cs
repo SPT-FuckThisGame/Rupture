@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using BepInEx.Configuration;
+using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Impacts;
 using Rupture.Ragdolls.Classes;
 using Rupture.Ragdolls.External;
@@ -29,6 +30,10 @@ public static class RuptureConfiguration
 	public static ConfigEntry<int> MaxDecals { get; private set; }
 	public static ConfigEntry<bool> ProceduralEnvironmentBlood { get; private set; }
 	public static ConfigEntry<int> EnvironmentBloodCapacity { get; private set; }
+	public static ConfigEntry<float> EnvironmentBloodDryTime { get; private set; }
+	public static ConfigEntry<int> BloodStressTestCount { get; private set; }
+	public static ConfigEntry<float> BloodStressTestRadius { get; private set; }
+	public static ConfigEntry<string> BloodStressTestActions { get; private set; }
 	public static ConfigEntry<float> ShotIntensity { get; private set; }
 	public static ConfigEntry<float> GrenadeExplIntensity { get; private set; }
 	public static ConfigEntry<int> RagdollSleepTime { get; private set; }
@@ -115,6 +120,23 @@ public static class RuptureConfiguration
 			"Number of procedural blood stains kept per raid (64 bytes of GPU memory each; 32768 is 2 MiB). The oldest stain is replaced once it is full. Every stain slot in use costs a little GPU vertex work per camera each frame, even when it is far away. Applies from the next raid.",
 			new AcceptableValueRange<int>(256, 131072),
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
+		EnvironmentBloodDryTime = config.Bind("Blood | Performance", "Procedural Blood Drying Time (Seconds)", 300f, new ConfigDescription(
+			"Seconds until a thin film of procedural blood has dried from wet red to a dark brown crust. Thick blood and pools take up to 1.5 times longer. Applies immediately, also to existing stains. Local cosmetic setting.",
+			new AcceptableValueRange<float>(30f, 3600f),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0 }));
+
+		BloodStressTestCount = config.Bind("Blood | Debug", "Stress Test Stain Count", 4096, new ConfigDescription(
+			"Number of stains the stress test buttons paint. EFT keeps at most Maximum Ground Decals of its own (shared with bullet holes); Rupture keeps at most Procedural Environment Blood Capacity.",
+			new AcceptableValueRange<int>(1, 131072),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 2 }));
+		BloodStressTestRadius = config.Bind("Blood | Debug", "Stress Test Radius (m)", 10f, new ConfigDescription(
+			"Radius of the sphere around the camera whose surfaces the stress test paints.",
+			new AcceptableValueRange<float>(1f, 50f),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
+		BloodStressTestActions = config.Bind("Blood | Debug", "Stress Test", "", new ConfigDescription(
+			"GPU cost comparison in raid. Paints Stress Test Stain Count stains spread evenly over every world surface within Stress Test Radius of the camera, as EFT blood decals or as Rupture procedural blood, at the same seeded points when painted from the same spot. A quarter are body-hit splashes, the rest bleeding drops, at EFT's decal sizes. Clear removes all Rupture stains and EFT blood decals (bullet holes stay). Local only.",
+			null,
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0, HideDefaultButton = true, CustomDrawer = DrawBloodStressTest }));
 
 		CorrectedLethalImpulse = config.Bind("Ragdolls | Death Reactions", "Corrected Lethal Impulse", true, new ConfigDescription(
 			"Both presets inherit movement velocity. New behavior uses one correlated lethal bullet impulse at projectile momentum (times Bullet Momentum Multiplier) and briefly resists joint rotation. Old behavior restores the amplified lethal impulse and passive joints. Applies to new deaths; other settings are preserved. Host synchronized.", null,
@@ -215,6 +237,17 @@ public static class RuptureConfiguration
 			UnityEngine.GUILayout.Label((_hostValues != null ? "Host controlled: " : "") + (modern ? "New behavior" : old ? "Old behavior" : "Custom") + " (new deaths)");
 		}
 		finally { UnityEngine.GUI.enabled = enabled; }
+	}
+	private static void DrawBloodStressTest(ConfigEntryBase entry)
+	{
+		UnityEngine.GUILayout.BeginVertical();
+		UnityEngine.GUILayout.BeginHorizontal();
+		if (UnityEngine.GUILayout.Button("Paint EFT blood")) BloodStressTest.PaintVanilla(BloodStressTestCount.Value, BloodStressTestRadius.Value);
+		if (UnityEngine.GUILayout.Button("Paint Rupture blood")) BloodStressTest.PaintProcedural(BloodStressTestCount.Value, BloodStressTestRadius.Value);
+		if (UnityEngine.GUILayout.Button("Clear all blood")) BloodStressTest.ClearAll();
+		UnityEngine.GUILayout.EndHorizontal();
+		if (BloodStressTest.LastResult.Length != 0) UnityEngine.GUILayout.Label(BloodStressTest.LastResult);
+		UnityEngine.GUILayout.EndVertical();
 	}
 	private static ConfigFile _config;
 	private static ConfigEntryBase[] _synced = Array.Empty<ConfigEntryBase>();

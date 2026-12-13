@@ -18,9 +18,12 @@ public class GrenadeDeadBodiesPatch : ModulePatch
 	}
 
 	[PatchPrefix]
-	private static void Prefix(Vector3 grenadePosition, Vector3 shift, out ExplosionEventScope __state)
+	private static void Prefix(IExplosiveItem grenadeItem, Vector3 grenadePosition, Vector3 shift, out ExplosionEventScope __state)
 	{
 		__state = ExplosionEventScope.Enter(grenadePosition + shift);
+		// Every peer runs this for thrown grenades; the blast hook dedupes the host's second report.
+		if (grenadeItem != null && grenadeItem.GetStrength > 0f)
+			Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.Blast(grenadePosition + shift, grenadeItem.MaxExplosionDistance);
 	}
 
 	[PatchFinalizer]

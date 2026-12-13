@@ -61,7 +61,8 @@ internal static class ImpactHooks
     /// </summary>
     private static bool BackSpatterPrefix() => !Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.ExitSpatterActive();
     /// <summary>Skipping prefix. Vanilla runs unchanged whenever procedural environment blood is not drawing.</summary>
-    private static bool BleedingStampsPrefix() => !Rupture.Dismemberment.Classes.BloodStreams.EnvironmentBlood.ReplacesStockBleeding;
+    private static bool BleedingStampsPrefix(System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<IPlayer, float>> ____playerBleedingDecalTimes) =>
+        Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.ReplaceStockBleeding(____playerBleedingDecalTimes);
     internal static Exception ShotFinally(Exception __exception, ShotScope __state)
     {
         ImpactStateService.Current = __state.Impact;
@@ -80,6 +81,8 @@ internal static class ImpactHooks
     {
         __state = ExplosionEventScope.EnterBlast(explosionPosition, grenadeItem?.IsDummy == false ? grenadeItem.MaxExplosionDistance : 0f);
         LivingExplosionEvents.Register(originalWeaponItem?.Id);
+        if (grenadeItem?.IsDummy == false && grenadeItem.GetStrength > 0f)
+            Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.Blast(explosionPosition, grenadeItem.MaxExplosionDistance);
     }
     private static Exception BlastFinally(Exception __exception, ExplosionEventScope __state)
     { ExplosionEventScope.Restore(__state); return __exception; }
@@ -92,6 +95,7 @@ internal static class ImpactHooks
         if (damageType == EDamageType.Bullet)
             Rupture.Ragdolls.Classes.LethalImpulseExperiment.Death(__instance, ___LastDamageInfo, ImpactStateService.Current);
         Health.BotSeverStateService.Death(__instance);
+        Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.TrackCorpse(__instance);
         ImpactStateService.QueueDeath(__instance, damageType);
     }
 }

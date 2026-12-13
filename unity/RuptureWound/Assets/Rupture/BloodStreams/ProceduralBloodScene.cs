@@ -47,6 +47,8 @@ internal static class ProceduralBloodScene
         new View("spatter", new Vector3(0.6f, 1.4f, -0.5f), new Vector3(0.6f, 0f, 1.1f), 45f),
         new View("ramp", new Vector3(1.0f, 1.8f, -2.4f), new Vector3(2.6f, 0.75f, -0.5f), 45f),
         new View("curb", new Vector3(-2.6f, 1.1f, -2.3f), new Vector3(-2.6f, 0.1f, -3.6f), 45f),
+        new View("tracks", new Vector3(1.2f, 1.8f, -1.3f), new Vector3(2.1f, 0f, -3.2f), 45f),
+        new View("smear", new Vector3(-2.9f, 1.6f, -1.7f), new Vector3(-2.9f, 0f, 0.2f), 45f),
     };
 
     /// <summary>Creates the fixture root (not saved with the scene) and sets deferred, gamma-space rendering.</summary>
@@ -201,6 +203,34 @@ internal static class ProceduralBloodScene
 
         // G: a splat at the crate's foot: the crate's vertical side must stay clean.
         AddOnFloor(renderer, new Vector3(2.35f, 0f, 1.6f), new Vector3(1f, 0f, 0.3f), 0.07f, 1.8f, 0.8f, 2f, seed++);
+
+        // I: someone walks out of pool C: alternating prints, each sole running out of blood on its own.
+        Vector3 walk = new Vector3(1f, 0f, -0.35f).normalized;
+        Vector3 across = Vector3.Cross(Vector3.up, walk);
+        float bloodLeft = 1f, bloodRight = 1f;
+        for (int step = 0; step < 6; step++)
+        {
+            bool left = (step & 1) == 0;
+            Vector3 foot = poolCenter + walk * (0.55f + 0.6f * step) + across * (left ? 0.09f : -0.09f);
+            Vector3 hit = Cast(foot + Vector3.up * 2f, Vector3.down, out Vector3 normal);
+            float blood = left ? bloodLeft : bloodRight;
+            Add(renderer, Footprint(hit, normal, walk, 0.29f, left, blood, step == 3 ? 0.8f : 0.1f, 30f + step * 0.5f, seed++));
+            if (left) bloodLeft *= 0.7f;
+            else bloodRight *= 0.7f;
+        }
+
+        // J: a body dragged about 2 m along a bending path: joined smear segments written by the
+        // in-game writer, heavy at first, thinning out.
+        var smears = new BloodStainWriter(renderer);
+        Vector3 dragFrom = Cast(new Vector3(-3.6f, 2f, -0.6f), Vector3.down, out _);
+        long joint = 0;
+        for (int segment = 0; segment < 5; segment++)
+        {
+            float heading = 0.9f - 0.22f * segment;
+            Vector3 to = Cast(dragFrom + new Vector3(Mathf.Cos(heading), 0f, Mathf.Sin(heading)) * 0.45f + Vector3.up * 2f, Vector3.down, out Vector3 normal);
+            joint = smears.AddSmear(dragFrom, to, normal, 0.34f, 1f - segment * 0.15f, Mix(seed++), 12f + segment * 0.6f, joint);
+            dragFrom = to;
+        }
     }
 
     private static Vector3 TrailPoint(float t)
@@ -257,6 +287,27 @@ internal static class ProceduralBloodScene
         {
             Position = point, Normal = normal, Flow = travel, Radius = extent, Stretch = stretch, Volume = volume,
             SpawnTime = spawn, Seed = Mix(seed), Kind = BloodSplat.KindSpatter
+        };
+    }
+
+    internal static BloodSplat Footprint(Vector3 point, Vector3 normal, Vector3 walk, float footLength, bool left, float blood, float slip,
+        float spawn, uint seed)
+    {
+        return new BloodSplat
+        {
+            Position = point, Normal = normal, Flow = walk, Radius = footLength * 0.5f, Volume = blood, Stretch = 1f + slip,
+            Side = left ? -1f : 1f, SpawnTime = spawn, Seed = Mix(seed), Kind = BloodSplat.KindFootprint
+        };
+    }
+
+    internal static BloodSplat Smear(Vector3 from, Vector3 to, Vector3 normal, float width, float blood, float spawn, uint seed)
+    {
+        Vector3 stroke = to - from;
+        return new BloodSplat
+        {
+            Position = to, Normal = normal, Flow = stroke.normalized, Radius = width * 0.5f, Length = stroke.magnitude, Volume = blood,
+            Side = BloodSplat.FreeEnd, HeadCut = BloodSplat.FreeEnd,
+            Stretch = 1f, SpawnTime = spawn, Seed = Mix(seed), Kind = BloodSplat.KindSmear
         };
     }
 

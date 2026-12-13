@@ -19,10 +19,15 @@ namespace Rupture.UnityPreview.BloodStreams
 [ExecuteAlways]
 public sealed class ProceduralBloodPreview : MonoBehaviour
 {
-    private const int Capacity = 16384;
+    private const int Capacity = 32768;
     private const CameraEvent DrawEvent = CameraEvent.BeforeReflections;
     private static readonly int NormalsCopyId = Shader.PropertyToID("_NormalsCopy");
     private static readonly int ThermalVisionId = Shader.PropertyToID("_ThermalVisionOn");
+    private static readonly int WeatherDepthMapId = Shader.PropertyToID("_WeatherDepthMap");
+    private static readonly int MapStartId = Shader.PropertyToID("_MapStart");
+    private static readonly int MapScaleId = Shader.PropertyToID("_MapScale");
+    private static readonly int SurfaceWetBiasId = Shader.PropertyToID("_SurfaceWetBias");
+    private static readonly int SurfaceWetIntensityId = Shader.PropertyToID("_SurfaceWetIntensity");
 
     /// <summary>Blood clock in seconds; record spawn times use the same clock.</summary>
     public float BloodTime;
@@ -30,9 +35,14 @@ public sealed class ProceduralBloodPreview : MonoBehaviour
     public float DryTime = 300f;
     public bool ThermalVision;
     public float CullDistance = 100f;
+    /// <summary>Rain clock (rain-wetness seconds); records spawn at 0, so this is the rain they have seen.</summary>
+    public float RainTime;
+    /// <summary>EFT's current surface wetness, 0..1.</summary>
+    public float SurfaceWetness;
 
     private readonly Dictionary<Camera, Recorded> _cameras = new Dictionary<Camera, Recorded>();
     private BloodSplatRenderer _renderer;
+    private Texture2D _coverMap;
     private bool _suppressed;
 
     private readonly struct Recorded
@@ -48,6 +58,16 @@ public sealed class ProceduralBloodPreview : MonoBehaviour
     }
 
     internal BloodSplatRenderer Renderer => _renderer;
+
+    /// <summary>When set, the whole fixture lies under open sky (no rain cover).</summary>
+    internal bool OpenSky
+    {
+        set
+        {
+            _coverMap.SetPixels(new[] { new Color(0f, 0f, 0f), new Color(value ? 0f : 1f, 0f, 0f) });
+            _coverMap.Apply(false, false);
+        }
+    }
 
     /// <summary>When set, no camera draws blood (baseline renders).</summary>
     internal bool Suppressed
@@ -68,6 +88,18 @@ public sealed class ProceduralBloodPreview : MonoBehaviour
         // The fixture has no light-probe group; the decal still gets the ambient probe
         // through ShadeSH9, matching EFT's LIGHTPROBE_SH variant.
         _renderer.Material.EnableKeyword("LIGHTPROBE_SH");
+        // Stand-in for EFT's rain cover map over a 100 m square: the half with x < -1 is open
+        // sky, the half with x > -1 lies under cover (a height of 1 is above every surface).
+        _coverMap = new Texture2D(2, 1, TextureFormat.RFloat, false, true)
+        {
+            filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.DontSave
+        };
+        _coverMap.SetPixels(new[] { new Color(0f, 0f, 0f), new Color(1f, 0f, 0f) });
+        _coverMap.Apply(false, false);
+        Shader.SetGlobalTexture(WeatherDepthMapId, _coverMap);
+        Shader.SetGlobalVector(MapStartId, new Vector4(-51f, -10f, -50f, 0f));
+        Shader.SetGlobalVector(MapScaleId, new Vector4(0.01f, 0.01f, 0.01f, 0f));
+        Shader.SetGlobalFloat(SurfaceWetBiasId, 0.0016f);
         Camera.onPreCull += Attach;
     }
 
@@ -78,6 +110,9 @@ public sealed class ProceduralBloodPreview : MonoBehaviour
         _renderer?.Dispose();
         _renderer = null;
         Shader.SetGlobalFloat(ThermalVisionId, 0f);
+        Shader.SetGlobalVector(MapScaleId, Vector4.zero);
+        DestroyImmediate(_coverMap);
+        _coverMap = null;
     }
 
     /// <summary>Pushes the clock and settings and uploads changed records.</summary>
@@ -88,6 +123,8 @@ public sealed class ProceduralBloodPreview : MonoBehaviour
         Shader.SetGlobalFloat(BloodSplatRenderer.DryTimeId, DryTime);
         Shader.SetGlobalFloat(BloodSplatRenderer.CullDistanceId, CullDistance);
         Shader.SetGlobalFloat(ThermalVisionId, ThermalVision ? 1f : 0f);
+        Shader.SetGlobalFloat(BloodSplatRenderer.RainTimeId, RainTime);
+        Shader.SetGlobalFloat(SurfaceWetIntensityId, SurfaceWetness);
         _renderer.Upload();
     }
 
