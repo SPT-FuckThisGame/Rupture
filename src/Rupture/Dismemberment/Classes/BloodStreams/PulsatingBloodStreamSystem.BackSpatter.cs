@@ -9,8 +9,9 @@ namespace Rupture.Dismemberment.Classes.BloodStreams;
 /// <summary>
 /// Entry back spatter: a hit that reaches flesh throws a short burst of fine droplets back toward the shooter.
 /// They fall within about a metre, mostly on the floor in front of the target. Far less blood than an exit
-/// spray, nothing when worn armor covers the hit zone, half on corpses. Only procedural environment blood
-/// draws it (one EFT decal per droplet would be far too big). Purely local and cosmetic, like exit spatter.
+/// spray, a third and no mist through penetrated armor (rounds the armor stopped never get here), half on
+/// corpses. Only procedural environment blood draws it (one EFT decal per droplet would be far too big).
+/// Purely local and cosmetic, like exit spatter.
 /// </summary>
 internal static partial class PulsatingBloodStreamSystem
 {
@@ -19,6 +20,8 @@ internal static partial class PulsatingBloodStreamSystem
 	private const int BackDropletCap = 20;
 	private const float BackHeadDropletFactor = 1.6f;
 	private const float BackCorpseDropletFactor = 0.5f;
+	// Penetrated armor and the clothing under it catch most of the blowback.
+	private const float BackArmorDropletFactor = 0.35f;
 	// A round that stops in the body dumps all its energy there and blows more blood back out of the entry.
 	private const float BackStoppedFactor = 1.5f;
 	private const float BackMistMinimumSpeed = 1.2f;
@@ -72,13 +75,19 @@ internal static partial class PulsatingBloodStreamSystem
 		if (!IsFinite(hitPoint) || !TryResolveBodyHit(shot, out BodyPartCollider bodyPart, out Corpse corpse, out EBodyPart part)) return;
 
 		float amount = 1f;
+		bool armored = false;
 		int targetId;
 		if (bodyPart != null)
 		{
 			if (!(bodyPart.Player is EFT.Player player)) return;
 			targetId = player.GetInstanceID();
 			if (player.HealthController == null || !player.HealthController.IsAlive) amount = BackCorpseDropletFactor;
-			else if (ArmorCovers(player, bodyPart.BodyPartColliderType)) return;
+			// The armor roll already ran (BlockedBy is set before the ShotDelegate): a covered zone here was penetrated.
+			else if (ArmorCovers(player, bodyPart.BodyPartColliderType))
+			{
+				amount = BackArmorDropletFactor;
+				armored = true;
+			}
 		}
 		else
 		{
@@ -112,8 +121,8 @@ internal static partial class PulsatingBloodStreamSystem
 		uint seed = Hash(shot.PlayerProfileID, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
 			BackSeedSalt ^ (uint)shot.RandomSeed ^ HashPoint(hitPoint));
 		int queued = CountQueuedExitImpacts();
-		// The visible mark: a small fine spray where the bulk of the blowback comes down.
-		if (queued < ExitQueueCapacity)
+		// The visible mark: a small fine spray where the bulk of the blowback comes down. Armor holds the mist back.
+		if (!armored && queued < ExitQueueCapacity)
 		{
 			Vector3 launch = back * (Mathf.Lerp(BackMistMinimumSpeed, BackMistMaximumSpeed, energy) * speedScale);
 			PredictImpact(origin, launch, gravity, BackDropletFlightSeconds, BackTrajectorySegments,
@@ -137,7 +146,7 @@ internal static partial class PulsatingBloodStreamSystem
 		}
 	}
 
-	/// <summary>Worn, intact armor covering the hit zone catches the blowback (the round may still go through).</summary>
+	/// <summary>Worn, intact armor covering the hit zone; with no <c>BlockedBy</c> on the shot, the round went through it.</summary>
 	private static bool ArmorCovers(EFT.Player player, EBodyPartColliderType colliderType)
 	{
 		Inventory inventory = player.Inventory;

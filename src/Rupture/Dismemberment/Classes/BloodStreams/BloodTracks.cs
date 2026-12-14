@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Comfort.Common;
 using EFT;
+using Rupture.Dismemberment.Classes.Packets;
 using UnityEngine;
 
 namespace Rupture.Dismemberment.Classes.BloodStreams;
@@ -8,9 +9,10 @@ namespace Rupture.Dismemberment.Classes.BloodStreams;
 /// <summary>
 /// Procedural blood left by things moving through or out of blood: shoe prints after stepping in a
 /// wet pool, drag smears under moving corpses, gib landings and slides, blast sprays around bodies,
-/// and the periodic drops under heavy bleeders that have no rendered stream (EFT's own stamp timer).
-/// Everything is local cosmetics on each graphical peer: every peer sees the same players move and
-/// paints its own stains. Bounded arrays only; nothing allocates per frame.
+/// drips under fresh hits, pools seeping out under corpses, and the periodic drops under bleeders
+/// that have no rendered stream. Everything is local cosmetics on each graphical peer: every peer
+/// sees the same players move and shots land, and paints its own stains. Bounded arrays only;
+/// nothing allocates per frame.
 /// </summary>
 /// <remarks>Main thread only. Inactive unless procedural environment blood is.</remarks>
 internal static class BloodTracks
@@ -38,6 +40,45 @@ internal static class BloodTracks
     private const float SmearBloodPerMetre = 0.22f;
     private const float CorpseGroundClearance = 0.4f;
 
+    private const int MaximumWounded = 64;
+    /// <summary>Hits older than this no longer count toward a corpse's pool (healed or long since dried).</summary>
+    private const float WoundMemorySeconds = 120f;
+    private const int MaximumDrops = 96;
+    private const int MaximumLightBleeders = 32;
+    private const float LightBleedScanInterval = 0.5f;
+    private const float SeepInterval = 1f;
+    /// <summary>Pool volume (radius 0.16 * sqrt(volume)): 14 is about 0.6 m, a body riddled with rounds.</summary>
+    private const float MaximumSeepVolume = 14f;
+    private const float SeepPerDamage = 0.035f;
+    private const float SeepFirstFeed = 1.2f;
+
+    private struct Wounded
+    {
+        internal Player Player;
+        internal float Damage;
+        internal float Worst;
+        internal Transform Wound;
+        internal float At;
+    }
+
+    private struct Drop
+    {
+        internal float At;
+        internal Vector3 From;
+        internal Vector3 Velocity;
+        internal float Radius;
+        internal float Volume;
+        internal float Feed;
+        internal uint Seed;
+    }
+
+    private struct LightBleeder
+    {
+        internal Player Player;
+        internal float NextAt;
+        internal int Scan;
+    }
+
     private const float GibSeconds = 10f;
     private const float GibLandingSpeed = 2f;
     private const float GibSmearSegment = 0.25f;
@@ -64,6 +105,11 @@ internal static class BloodTracks
         internal Vector3 LastGround;
         internal float Blood;
         internal long Smear;
+        internal Transform Wound;
+        internal float SeepLeft;
+        internal float NextSeep;
+        internal bool Seeping;
+        internal Vector3 SeepFrom;
     }
 
     private struct Gib
@@ -82,6 +128,9 @@ internal static class BloodTracks
     private static readonly Walker[] Walkers = new Walker[MaximumWalkers];
     private static readonly CorpseTrack[] Corpses = new CorpseTrack[MaximumCorpses];
     private static readonly Gib[] Gibs = new Gib[MaximumGibs];
+    private static readonly Wounded[] WoundedPlayers = new Wounded[MaximumWounded];
+    private static readonly Drop[] Drops = new Drop[MaximumDrops];
+    private static readonly LightBleeder[] LightBleeders = new LightBleeder[MaximumLightBleeders];
     private static readonly Collider[] BlastColliders = new Collider[256];
     private static readonly Transform[] BlastRoots = new Transform[MaximumBlastBodies];
     private static readonly Vector3[] BlastSums = new Vector3[MaximumBlastBodies];
@@ -92,6 +141,9 @@ internal static class BloodTracks
     private static readonly float[] BlastBodyTimes = new float[RecentBlastBodies];
     private static int _blastBodyWrite;
     private static float _nextPoolScan;
+    private static float _nextLightScan;
+    private static int _lightScan;
+    private static bool _hitsFaulted;
     private static uint _seed = 0x2545F491u;
     private static int _groundMask;
     private static int _bodyMask;
@@ -114,6 +166,12 @@ internal static class BloodTracks
         UpdateWalkers(writer, now, deltaTime);
         UpdateCorpses(writer, now);
         UpdateGibs(writer, now, deltaTime);
+        UpdateDrops(writer, now);
+        if (now >= _nextLightScan)
+        {
+            _nextLightScan = now + LightBleedScanInterval;
+            UpdateLightBleeders(writer, now);
+        }
     }
 
     internal static void Reset()
@@ -121,11 +179,16 @@ internal static class BloodTracks
         System.Array.Clear(Walkers, 0, Walkers.Length);
         System.Array.Clear(Corpses, 0, Corpses.Length);
         System.Array.Clear(Gibs, 0, Gibs.Length);
+        System.Array.Clear(WoundedPlayers, 0, WoundedPlayers.Length);
+        System.Array.Clear(Drops, 0, Drops.Length);
+        System.Array.Clear(LightBleeders, 0, LightBleeders.Length);
         System.Array.Clear(Blasts, 0, Blasts.Length);
         System.Array.Clear(BlastBodyIds, 0, BlastBodyIds.Length);
         System.Array.Clear(BlastBodyTimes, 0, BlastBodyTimes.Length);
         _blastBodyWrite = 0;
         _nextPoolScan = 0f;
+        _nextLightScan = 0f;
+        _lightScan = 0;
     }
 
     #region Footprints
@@ -220,13 +283,15 @@ internal static class BloodTracks
 
     #endregion
 
-    #region Corpse drag smears
+    #region Corpse drag smears and seep pools
 
     /// <summary>
-    /// Follows a fresh corpse so that dragging, sliding or blasting it along the floor smears blood.
-    /// Works for any mover (Rupture physics, drag mods, explosions): it only watches the pelvis.
+    /// Follows a fresh corpse so that dragging, sliding or blasting it along the floor smears blood, and
+    /// so that blood seeps out under it into a pool once it lies still. Works for any mover (Rupture physics,
+    /// drag mods, explosions): it only watches the pelvis. The pool grows with the damage the body took
+    /// (<see cref="BodyHit"/>) and how it died, and seeps from under its worst wound.
     /// </summary>
-    internal static void TrackCorpse(Player player)
+    internal static void TrackCorpse(Player player, EDamageType damageType)
     {
         Transform pelvis = player?.PlayerBones?.Pelvis?.Original;
         if (pelvis == null) return;
@@ -238,8 +303,44 @@ internal static class BloodTracks
             if (Corpses[i].Pelvis == null) { slot = i; break; }
             if (Corpses[i].DiedAt < Corpses[slot].DiedAt) slot = i;
         }
+        float seep = SeepVolume(player, damageType, now, out Transform wound);
         // The fall after death is not a drag: start watching once the body has settled.
-        Corpses[slot] = new CorpseTrack { Pelvis = pelvis, DiedAt = now, NextCheck = now + CorpseSettleSeconds, Blood = 1f };
+        Corpses[slot] = new CorpseTrack
+        {
+            Pelvis = pelvis, DiedAt = now, NextCheck = now + CorpseSettleSeconds, Blood = 1f, Wound = wound, SeepLeft = seep
+        };
+    }
+
+    /// <summary>Pool volume for a fresh corpse: its recent hits plus how it died. Takes its hit record.</summary>
+    private static float SeepVolume(Player player, EDamageType damageType, float now, out Transform wound)
+    {
+        wound = null;
+        float damage = 0f;
+        for (int i = 0; i < WoundedPlayers.Length; i++)
+        {
+            if (!ReferenceEquals(WoundedPlayers[i].Player, player)) continue;
+            if (now - WoundedPlayers[i].At <= WoundMemorySeconds)
+            {
+                damage = WoundedPlayers[i].Damage;
+                wound = WoundedPlayers[i].Wound;
+            }
+            WoundedPlayers[i] = default;
+            break;
+        }
+        float volume = damage > 0f ? 0.8f + SeepPerDamage * damage : 0f;
+        switch (damageType)
+        {
+            case EDamageType.LightBleeding:
+            case EDamageType.HeavyBleeding:
+            case EDamageType.Explosion:
+            case EDamageType.Landmine:
+                volume += 3f;
+                break;
+            case EDamageType.Melee:
+                volume += 1f;
+                break;
+        }
+        return Mathf.Min(volume, MaximumSeepVolume);
     }
 
     private static void UpdateCorpses(BloodStainWriter writer, float now)
@@ -266,6 +367,7 @@ internal static class BloodTracks
                 corpse.OnGround = GroundBelow(position, out corpse.LastGround, out _);
                 continue;
             }
+            if (corpse.SeepLeft > 0f && now >= corpse.NextSeep) Seep(writer, ref corpse, position, now);
             Vector3 moved = position - corpse.Last;
             moved.y = 0f;
             float distance = moved.magnitude;
@@ -284,6 +386,26 @@ internal static class BloodTracks
             corpse.OnGround = onGround;
             corpse.LastGround = ground;
         }
+    }
+
+    /// <summary>
+    /// One second's seep under a still corpse: a first feed that starts the pool right away, then shrinking
+    /// feeds that let it spread for a while. A moving body smears instead; the seep waits until it lies still.
+    /// </summary>
+    private static void Seep(BloodStainWriter writer, ref CorpseTrack corpse, Vector3 pelvis, float now)
+    {
+        corpse.NextSeep = now + SeepInterval;
+        Vector3 moved = pelvis - corpse.SeepFrom;
+        corpse.SeepFrom = pelvis;
+        if (moved.sqrMagnitude > 0.01f) return;
+        Transform source = corpse.Wound != null ? corpse.Wound : corpse.Pelvis;
+        if (!GroundHit(source.position + Vector3.up * 0.3f, 1.3f, GroundMask, out RaycastHit hit)) return;
+        float amount = corpse.Seeping
+            ? Mathf.Min(corpse.SeepLeft, Mathf.Max(0.3f, corpse.SeepLeft * 0.15f))
+            : Mathf.Min(corpse.SeepLeft, SeepFirstFeed);
+        corpse.Seeping = true;
+        corpse.SeepLeft -= amount;
+        writer.Seep(hit.point, hit.normal, amount, Next(), now);
     }
 
     private static bool GroundBelow(Vector3 point, out Vector3 ground, out Vector3 normal)
@@ -465,6 +587,171 @@ internal static class BloodTracks
             writer.AddSpatter(hit.point, hit.normal, direction * 10f, Mathf.Lerp(0.3f, 0.7f, strength) * Mathf.Lerp(0.8f, 1.3f, reach),
                 Mathf.Lerp(0.5f, 1f, strength) * Mathf.Lerp(1f, 0.6f, reach), Next(), now);
         }
+    }
+
+    #endregion
+
+    #region Wound drips
+
+    /// <summary>
+    /// A shot that reached flesh (rounds stopped or deflected by armor never get here): a few drops fall
+    /// straight down from the wound over the next second or two, drifting with a moving victim, and a living
+    /// victim's hit counts toward the pool its corpse will seep. Called from the ShotDelegate prefix.
+    /// </summary>
+    /// <remarks>This is the Harmony boundary: failures disable the feature for the session.</remarks>
+    internal static void BodyHit(EFT.Ballistics.Shot shot)
+    {
+        if (_hitsFaulted || shot == null || !EnvironmentBlood.TryGetWriter(out _)) return;
+        try
+        {
+            BodyHitCore(shot);
+        }
+        catch (System.Exception exception)
+        {
+            _hitsFaulted = true;
+            RupturePlugin.Log.LogError("Wound drips failed and were disabled for this session: " + exception);
+        }
+    }
+
+    private static void BodyHitCore(EFT.Ballistics.Shot shot)
+    {
+        if (shot.IsFlyingOutOfTime || !shot.IsForwardHit || shot.BlockedBy.HasValue || shot.DeflectedBy.HasValue ||
+            shot.AvoidAdditionalDamage || !(shot.Damage > 0f)) return;
+        Vector3 point = shot.HitPoint;
+        if (!(Mathf.Abs(point.x) + Mathf.Abs(point.y) + Mathf.Abs(point.z) < 1e6f) ||
+            !PulsatingBloodStreamSystem.TryResolveBodyHit(shot, out BodyPartCollider bodyPart, out _, out _)) return;
+        float now = Time.realtimeSinceStartup;
+        float damage = Mathf.Min(shot.Damage, 150f);
+        // A corpse has little flow left.
+        float amount = 0.5f;
+        Vector3 drift = Vector3.zero;
+        if (bodyPart != null && bodyPart.Player is Player player && player.HealthController != null && player.HealthController.IsAlive)
+        {
+            amount = 1f;
+            RecordWound(player, bodyPart.Collider != null ? bodyPart.Collider.transform : bodyPart.transform, damage, now);
+            Vector3 velocity = player.Velocity;
+            drift = new Vector3(velocity.x, 0f, velocity.z);
+        }
+        int drops = Mathf.Clamp(Mathf.RoundToInt((2f + damage / 30f) * amount), 1, 5);
+        for (int i = 0; i < drops; i++)
+        {
+            float delay = i == 0 ? Random.Range(0.1f, 0.3f) : Random.Range(0.25f, 1.8f);
+            Vector2 offset = Random.insideUnitCircle * 0.05f;
+            QueueDrop(new Drop
+            {
+                At = now + delay, From = point + drift * delay + new Vector3(offset.x, 0f, offset.y),
+                Velocity = drift + Vector3.down * 3f,
+                Radius = i == 0 ? Random.Range(0.018f, 0.028f) : Random.Range(0.008f, 0.018f),
+                Volume = Random.Range(0.55f, 0.85f), Feed = 0.06f * amount, Seed = Next()
+            });
+        }
+    }
+
+    private static void RecordWound(Player player, Transform wound, float damage, float now)
+    {
+        int slot = -1, oldest = 0;
+        for (int i = 0; i < WoundedPlayers.Length; i++)
+        {
+            if (ReferenceEquals(WoundedPlayers[i].Player, player)) { slot = i; break; }
+            if (slot < 0 && WoundedPlayers[i].Player == null) slot = i;
+            if (WoundedPlayers[i].At < WoundedPlayers[oldest].At) oldest = i;
+        }
+        if (slot < 0) slot = oldest;
+        ref Wounded wounded = ref WoundedPlayers[slot];
+        if (!ReferenceEquals(wounded.Player, player) || now - wounded.At > WoundMemorySeconds)
+            wounded = new Wounded { Player = player };
+        wounded.Damage += damage;
+        wounded.At = now;
+        // The pool seeps from under the worst wound.
+        if (damage >= wounded.Worst)
+        {
+            wounded.Worst = damage;
+            wounded.Wound = wound;
+        }
+    }
+
+    private static void QueueDrop(in Drop drop)
+    {
+        for (int i = 0; i < Drops.Length; i++)
+        {
+            if (Drops[i].At > 0f) continue;
+            Drops[i] = drop;
+            return;
+        }
+    }
+
+    private static void UpdateDrops(BloodStainWriter writer, float now)
+    {
+        for (int i = 0; i < Drops.Length; i++)
+        {
+            ref Drop drop = ref Drops[i];
+            if (drop.At <= 0f || now < drop.At) continue;
+            if (GroundHit(drop.From, 2.5f, GroundMask, out RaycastHit hit))
+                writer.AddSplat(hit.point, hit.normal, drop.Velocity, drop.Radius, drop.Volume, drop.Seed, now, drop.Feed);
+            drop = default;
+        }
+    }
+
+    #endregion
+
+    #region Light bleeding drops
+
+    /// <summary>
+    /// A sparse drop every 3-6 s under light bleeders whose stream is not rendered (rendered streams drop
+    /// their own blood). Heavy bleeders are left to the heavy-bleeding stamp timer below.
+    /// </summary>
+    private static void UpdateLightBleeders(BloodStainWriter writer, float now)
+    {
+        if (!Singleton<GameWorld>.Instantiated) return;
+        int scan = ++_lightScan;
+        List<Player> players = Singleton<GameWorld>.Instance.AllAlivePlayersList;
+        for (int i = 0; i < players.Count; i++)
+        {
+            Player player = players[i];
+            if (player == null || !LightBleeding(player)) continue;
+            int slot = FindLightBleeder(player);
+            if (slot < 0)
+            {
+                slot = FreeLightBleeder();
+                if (slot < 0) continue;
+                LightBleeders[slot] = new LightBleeder { Player = player, NextAt = now + Random.Range(0.5f, 3f) };
+            }
+            ref LightBleeder bleeder = ref LightBleeders[slot];
+            bleeder.Scan = scan;
+            if (now < bleeder.NextAt) continue;
+            bleeder.NextAt = now + Random.Range(3f, 6f);
+            if (PulsatingBloodStreamSystem.HasRenderedStream(player) ||
+                !GroundHit(player.Position + Vector3.up * 0.3f, 1.5f, GroundMask, out RaycastHit hit)) continue;
+            Vector3 velocity = player.Velocity;
+            Vector2 offset = Random.insideUnitCircle * 0.12f;
+            writer.AddSplat(hit.point + new Vector3(offset.x, 0f, offset.y), hit.normal,
+                new Vector3(velocity.x, 0f, velocity.z) + Vector3.down * 2.5f, Random.Range(0.012f, 0.022f), 0.5f, Next(), now, 0.05f);
+        }
+        for (int i = 0; i < LightBleeders.Length; i++)
+            if (LightBleeders[i].Player != null && LightBleeders[i].Scan != scan) LightBleeders[i] = default;
+    }
+
+    private static bool LightBleeding(Player player)
+    {
+        bool light = false;
+        for (int part = 0; part < 7; part++)
+        {
+            if (PulsatingBloodStreamSystem.HasLivingWound(player, (EBodyPart)part, BloodStreamTriggerKind.HeavyWound)) return false;
+            light |= PulsatingBloodStreamSystem.HasLivingWound(player, (EBodyPart)part, BloodStreamTriggerKind.LightWound);
+        }
+        return light;
+    }
+
+    private static int FindLightBleeder(Player player)
+    {
+        for (int i = 0; i < LightBleeders.Length; i++) if (ReferenceEquals(LightBleeders[i].Player, player)) return i;
+        return -1;
+    }
+
+    private static int FreeLightBleeder()
+    {
+        for (int i = 0; i < LightBleeders.Length; i++) if (LightBleeders[i].Player == null) return i;
+        return -1;
     }
 
     #endregion

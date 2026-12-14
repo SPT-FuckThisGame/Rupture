@@ -56,6 +56,7 @@ internal static class ImpactHooks
         ImpactStateService.RecordObservedHit(shotResult, ImpactStateService.Current);
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitExitSpatter(shotResult);
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitBackSpatter(shotResult);
+        Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.BodyHit(shotResult);
     }
     /// <summary>
     /// Skipping prefix. ExitSpatterActive is false whenever the feature is off, headless or faulted, so vanilla then runs unchanged.
@@ -96,7 +97,7 @@ internal static class ImpactHooks
         if (damageType == EDamageType.Bullet)
             Rupture.Ragdolls.Classes.LethalImpulseExperiment.Death(__instance, ___LastDamageInfo, ImpactStateService.Current);
         Health.BotSeverStateService.Death(__instance);
-        Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.TrackCorpse(__instance);
+        Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.TrackCorpse(__instance, damageType);
         ImpactStateService.QueueDeath(__instance, damageType);
     }
 }

@@ -221,7 +221,7 @@ internal static partial class PulsatingBloodStreamSystem
 	/// ImpactStateService.CorpseImpact, so corpse gear colliders and the independent weapon body never spatter.
 	/// Exactly one of <paramref name="bodyPart"/> and <paramref name="corpse"/> is set on success.
 	/// </summary>
-	private static bool TryResolveBodyHit(EFT.Ballistics.Shot shot, out BodyPartCollider bodyPart, out Corpse corpse, out EBodyPart part)
+	internal static bool TryResolveBodyHit(EFT.Ballistics.Shot shot, out BodyPartCollider bodyPart, out Corpse corpse, out EBodyPart part)
 	{
 		bodyPart = null;
 		corpse = null;

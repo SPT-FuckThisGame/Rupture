@@ -112,6 +112,17 @@ internal sealed class BloodStainWriter
         if (feeds) Accumulate(point, normal, poolFeed, seed, now);
     }
 
+    /// <summary>
+    /// Blood seeping out under a body: feeds an open pool at <paramref name="point"/> or collects
+    /// toward a new one there, without a drop of its own. Ignored on surfaces too steep to pool.
+    /// </summary>
+    internal void Seep(Vector3 point, Vector3 normal, float amount, uint seed, float now)
+    {
+        normal = SafeNormal(normal);
+        if (!(amount > 0f) || normal.y < UpFacing || FeedPool(point, normal, amount, now)) return;
+        Accumulate(point, normal, amount, seed, now);
+    }
+
     /// <summary>A high-velocity spray thrown along <paramref name="direction"/>; <paramref name="extent"/> is its size.</summary>
     internal void AddSpatter(Vector3 point, Vector3 normal, Vector3 direction, float extent, float volume, uint seed, float now)
     {

@@ -115,7 +115,7 @@ public static class RuptureConfiguration
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		EntryBackSpatter = config.Bind("Blood | Trails & Flows", "Entry Back Spatter Enabled", true, new ConfigDescription(
-			"When a bullet enters flesh, blows blood back out of the entry toward the shooter: a small fine spray and scattered droplets that land within about a metre, mostly on the floor in front of the target. More when the round stops inside the body, for head hits and for high-energy rounds; half on corpses; none when worn armor covers the hit zone. Requires Blood Effects Enabled and Procedural Environment Blood. Local cosmetic setting: not synchronized, no network traffic, ignored on headless.",
+			"When a bullet enters flesh, blows blood back out of the entry toward the shooter: a small fine spray and scattered droplets that land within about a metre, mostly on the floor in front of the target. More when the round stops inside the body, for head hits and for high-energy rounds; half on corpses; only a few droplets when the round goes through worn armor, none when the armor stops it. Requires Blood Effects Enabled and Procedural Environment Blood. Local cosmetic setting: not synchronized, no network traffic, ignored on headless.",
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		MaxDecals = config.Bind("Blood | Performance", "Maximum Ground Decals", 2048, new ConfigDescription(
