@@ -93,7 +93,7 @@ public class RupturePlugin : BaseUnityPlugin
 		ConsoleScreen.Processor.RegisterCommand("RPTAngularDump", AngularDriveExperiment.Dump);
 		ConsoleScreen.Processor.RegisterCommand("RPTShadowStatus", ShadowRagdollWorld.LogStatus);
 		ConsoleScreen.Processor.RegisterCommand("RPTHeadWoundStatus", HeadWoundSystem.LogStatus);
-		Log.Initialization("Rupture 1.6.3 initialized. Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
+		Log.Initialization($"Rupture 1.6.3 initialized (build {typeof(RupturePlugin).Assembly.ManifestModule.ModuleVersionId:N}). Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
 	}
 
 	private static void EnableNativeRagdollIntegration()
