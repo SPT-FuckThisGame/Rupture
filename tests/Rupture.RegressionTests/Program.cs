@@ -34,6 +34,7 @@ internal static class Program
         Bridge = Assembly.LoadFrom(Path.GetFullPath(args[1]));
         PacketCompatibilityTests.Run(Bridge);
 		PoseAssemblyTests.Run(assembly);
+		AuthorityPlaybackClockTests.Run();
 		CorpseDragAbiTests.Run(assembly);
 		CorpseHandoffAbiTests.Run(assembly);
 		BotSeverTests.Run(assembly, Bridge);

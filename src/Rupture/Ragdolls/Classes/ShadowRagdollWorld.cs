@@ -2533,13 +2533,13 @@ internal static partial class ShadowRagdollWorld
 			out int snapshotChunksReceived, out int incompleteSnapshotsDiscarded, out int snapshotSendFailures);
 		RagdollCoordinator.GetAuthorityPlaybackDiagnosticCounts(out int playbackQueued, out int playbackActive,
 			out int playbackFrames, out int predictedEchoes, out int playbackBacklogFramesDiscarded,
-			out int playbackTimelineFastForwards, out int playbackWaitingForCorpse, out int playbackWaitingForLifecycle);
+			out int playbackClockResyncs, out int playbackWaitingForCorpse, out int playbackWaitingForLifecycle);
 		RupturePlugin.Log.LogInfo($"RPT shadow physics: enabled={Enabled}, backend=ExternalPhysX, meshExtraction=UnityPhysXExtraction, continuousDebug={ContinuousSimulationEnabled}, statusLogDebug={StatusLoggingEnabled}, performanceLogDebug={PerformanceLoggingEnabled}, sceneValid={(_externalRuntime?.IsRaidReady == true)}, pending={PendingBuilds.Count}, " +
 			$"simulationCadence={(MultiplayerRuntime.Current.IsHeadless ? "headless-variable<=30Hz" : "local-LateUpdate")}, completedSimulationTime={_completedExternalSimulationTime:F3}s, completedStepDelta={_completedExternalSimulationDelta:F4}s, " +
 			$"activeRigs={activeRigs}, activeBodies={dynamicBodies}, clientPrediction={RagdollCoordinator.IsRemoteClient}, dormantRigs={dormantRigs}, retainedSettledRigs={settledRigs}, retainedBodies={retainedBodies}, detachedBodies={detachedBodies}/dynamic:{dynamicDetachedBodies}, independentWeapons={independentWeapons}/dynamic:{dynamicIndependentWeapons}/awake:{awakeIndependentWeapons}, " +
 			$"independentWeaponLifecycle=slept:{_independentWeaponSleepCount}/woke:{_independentWeaponWakeCount}/environmentReacquired:{_independentWeaponEnvironmentReacquireCount}, " +
 			$"poseSnapshots=sent:{snapshotsSent}/received:{snapshotsReceived}/rejected:{snapshotsRejected}/applied:{snapshotsApplied}/chunks:{snapshotChunksSent}:{snapshotChunksReceived}/incompleteDiscarded:{incompleteSnapshotsDiscarded}/sendFailures:{snapshotSendFailures}, " +
-			$"authorityPlayback=queued:{playbackQueued}/active:{playbackActive}/frames:{playbackFrames}/predictedEchoes:{predictedEchoes}/backlogDiscarded:{playbackBacklogFramesDiscarded}/fastForwards:{playbackTimelineFastForwards}/waitingForCorpse:{playbackWaitingForCorpse}/waitingForLifecycle:{playbackWaitingForLifecycle}, " +
+			$"authorityPlayback=queued:{playbackQueued}/active:{playbackActive}/frames:{playbackFrames}/predictedEchoes:{predictedEchoes}/backlogDiscarded:{playbackBacklogFramesDiscarded}/clockResyncs:{playbackClockResyncs}/waitingForCorpse:{playbackWaitingForCorpse}/waitingForLifecycle:{playbackWaitingForLifecycle}, " +
 			$"environmentWakes={_environmentWakeCount}, deferredProximityRefreshes={_deferredProximityRefreshes}, environmentAcquisition=async:{_environmentAsyncAcquisitions}/syncFallbacks:{_environmentSyncFallbacks}/syncDirect:{_environmentSyncDirect}, " +
 			$"corpseCollisionLayer={DescribeCorpseCollisionLayer()}, corpseCollisionColliders={_corpseCollisionColliderCount}, " +
 			$"builds={_successfulBuilds}, failures={_buildFailures}, " +

@@ -2,7 +2,7 @@
 
 Rupture adds procedural gore, injury effects and reactive corpse physics to **SPT 4.1**, with optional **Fika** support.
 
-Current version: **1.6.2**.
+Current version: **1.6.3**.
 
 > [!NOTE]
 > Rupture was written with OpenAI Codex under human direction, review and testing. Live-game validation remains necessary; automated checks do not establish compatibility with every setup.
@@ -51,7 +51,7 @@ In Fika, a graphical host controls shared settings. A headless host normally ado
 
 - Complex clothing, many simultaneous injuries and dense casing piles can cause substantial frame spikes. Historical fixture measurements are collected in the [performance guide](docs/PERFORMANCE.md); they are not a promise of raid FPS improvements.
 - Unsupported meshes may skip a wound or cut. Failed limb reconstruction retains the intact limb and its hit collider. Head wounds are limited to four successful wounds per corpse.
-- Fika synchronizes injury decisions and corpse/weapon motion; wound geometry, blood, stains and detached limb motion are generated locally. Appearance can differ between clients, and initial corpse synchronization can take a few frames. Other historical injuries are not generally replayed for late joins; living severed-bot state is refreshed periodically.
+- Fika synchronizes injury decisions and corpse/weapon motion; wound geometry, blood, stains and detached limb motion are generated locally. Appearance can differ between clients, and initial corpse synchronization can take a few frames. On clients, host-simulated corpse motion plays back slightly behind the host (about 50–250 ms, depending on connection jitter) so it stays smooth. Other historical injuries are not generally replayed for late joins; living severed-bot state is refreshed periodically.
 - Other gore, corpse or physics mods may conflict. Rupture requests HollywoodFX's existing exclusions for overlapping effects, but compatibility with every version or mod combination is unverified.
 - BodyDragging requires a compatible consumer adapter to use Rupture's corpse control; installing Rupture alone does not integrate it.
 - Mixed Rupture releases do not disconnect Fika players. A peer without a compatible release is treated as having no Rupture for synchronized features, as described under Fika above. If Fika is present and Rupture's adapter cannot initialize, Rupture stops initialization and logs the failure.

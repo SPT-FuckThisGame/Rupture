@@ -4,7 +4,7 @@ Use this checklist with a known build and matched EFT/SPT/Fika installation. It 
 
 ## Establish the run
 
-Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.6.2, impact protocol 17, native physics ABI 10 and nineteen synchronized settings. The canonical package has ten runtime/license files; `rupture-wound.bundle` has four shaders and one compute shader, `rupture-blood.bundle` the procedural blood shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
+Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.6.3, impact protocol 17, native physics ABI 10 and nineteen synchronized settings. The canonical package has ten runtime/license files; `rupture-wound.bundle` has four shaders and one compute shader, `rupture-blood.bundle` the procedural blood shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
 
 Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysicsStatus`, `RPTPhysicsBodies`, `RPTPhysicsScene`, `RPTPhysicsSample`, `RPTShadowStatus` and `RPTHeadWoundStatus` with logs and the profiler. Keep overlays, captures and performance logging explicit in measurements; a visible corpse alone does not prove which solver owns it.
 
@@ -145,7 +145,7 @@ Run solo, graphical host/client and headless host/client cases:
 - New impacts predict immediately; matching authority echoes do not double the force.
 - Out-of-order pose chunks apply atomically. Missing chunks must not move only part of a corpse.
 - Complete bindable motion is usable before delayed reliable start metadata.
-- Playback buffers one observed authority interval, drops obsolete backlog and resumes after prediction.
+- Playback runs behind an adaptive delay (largest recent frame spacing plus arrival jitter, 50-250 ms), bridges a late frame by up to 50 ms of velocity extrapolation, fades the takeover error out over 0.25 s and resumes after prediction. The `RPT ragdoll settle received` line reports `playback=takeovers/maxTakeoverError/snapped/resyncs/starved/delay/jitter`: large takeover errors mean prediction diverged, nonzero `starved` or `resyncs` mean the stream arrived later than the delay covered.
 - Reliable settle reaches the exact authority pose; clients do not settle from a local timeout.
 - Core and weapon motion synchronize. Procedural limb-gib trajectories remain local.
 - Reactivation actually publishes and applies fresh snapshots. Use sent/received/applied/discarded counters, not only final position.

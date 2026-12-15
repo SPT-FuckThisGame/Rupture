@@ -19,8 +19,10 @@ internal static partial class RagdollCoordinator
 	private const int MaximumPoseSnapshotBodies = 64;
 	private const int MaximumUnreliablePoseSnapshotChunkBodies = 14;
 	private const float PoseSnapshotFailureLogIntervalSeconds = 5f;
-	private const int MaximumAuthorityPlaybackFrames = 8;
-	private const float MinimumAuthorityPlaybackLagSeconds = PoseSnapshotIntervalSeconds;
+	private const int MaximumAuthorityPlaybackFrames = 16;
+	private const float MaximumAuthorityExtrapolationSeconds = 0.05f;
+	private const float AuthorityCorrectionSeconds = 0.25f;
+	private const float AuthorityCorrectionSnapDistance = 1.5f;
 	private const float PredictedEventEchoLifetimeSeconds = 2f;
 
 	private sealed class BodyBinding
@@ -81,6 +83,19 @@ internal static partial class RagdollCoordinator
 		internal float SimulationDeltaTime;
 		internal RagdollPose[] Poses;
 		internal bool Terminal;
+		/// <summary>Local receive time (realtimeSinceStartup) of the completed frame; feeds the playout clock.</summary>
+		internal float ReceivedAt;
+	}
+
+	/// <summary>
+	/// Visible-pose offset of one body, captured when authority playback takes over or jumps, and faded out over
+	/// <see cref="AuthorityCorrectionSeconds"/> on top of the moving authority stream.
+	/// </summary>
+	private struct AuthorityCorrection
+	{
+		internal RagdollPose Key;
+		internal Vector3 Position;
+		internal Quaternion Rotation;
 	}
 
 	private sealed class PredictedPointImpulse
@@ -161,9 +176,17 @@ internal static partial class RagdollCoordinator
 		internal PendingPoseSnapshotAssembly PendingPoseSnapshotAssembly;
 		internal readonly List<AuthorityPoseFrame> AuthorityPlaybackFrames = new List<AuthorityPoseFrame>();
 		internal bool AuthorityPlaybackActive;
-		internal float AuthorityPlaybackTime;
-		internal float AuthorityPlaybackUpdatedAt;
+		internal readonly AuthorityPlaybackClock AuthorityPlaybackClock = new AuthorityPlaybackClock();
 		internal float AuthorityPlaybackLastAppliedTime = float.MinValue;
+		internal RagdollPose[] AuthorityLastAppliedPoses;
+		internal AuthorityCorrection[] AuthorityCorrections;
+		internal float AuthorityCorrectionStartedAt;
+		internal int AuthorityTakeovers;
+		internal int AuthorityCorrectionsSnapped;
+		internal int AuthorityClockResyncs;
+		internal float AuthorityStarvedSeconds;
+		internal float AuthorityMaxTakeoverError;
+		internal float AuthorityMaxTakeoverAngle;
 		internal uint AuthorityPlaybackSequenceBarrier;
 		internal uint LastAppliedAuthoritySnapshotSequence;
 		internal int PoseSnapshotsSent;
@@ -238,7 +261,7 @@ internal static partial class RagdollCoordinator
 	private static int _poseSnapshotAssembliesDiscarded;
 	private static int _poseSnapshotSendFailures;
 	private static int _authorityPlaybackBacklogFramesDiscarded;
-	private static int _authorityPlaybackTimelineFastForwards;
+	private static int _authorityPlaybackClockResyncs;
 	private static int _poseAssemblyUpdateCycle;
 	/// <summary>The remote-client role as of the previous <see cref="Update"/>; its true-to-false edge (the session resolved to local-only) promotes states still waiting for authority data.</summary>
 	private static bool _wasRemoteClient;
@@ -277,14 +300,14 @@ internal static partial class RagdollCoordinator
 
 	internal static void GetAuthorityPlaybackDiagnosticCounts(out int queuedStates, out int activeStates,
 		out int bufferedFrames, out int predictedEchoes, out int backlogFramesDiscarded,
-		out int timelineFastForwards, out int waitingForCorpse, out int waitingForLifecycle)
+		out int clockResyncs, out int waitingForCorpse, out int waitingForLifecycle)
 	{
 		queuedStates = PendingPoseSnapshotStates.Count;
 		activeStates = 0;
 		bufferedFrames = 0;
 		predictedEchoes = 0;
 		backlogFramesDiscarded = _authorityPlaybackBacklogFramesDiscarded;
-		timelineFastForwards = _authorityPlaybackTimelineFastForwards;
+		clockResyncs = _authorityPlaybackClockResyncs;
 		waitingForCorpse = 0;
 		waitingForLifecycle = 0;
 		foreach (RagdollState state in StatesByProfile.Values)
@@ -358,7 +381,7 @@ internal static partial class RagdollCoordinator
 		_poseSnapshotAssembliesDiscarded = 0;
 		_poseSnapshotSendFailures = 0;
 		_authorityPlaybackBacklogFramesDiscarded = 0;
-		_authorityPlaybackTimelineFastForwards = 0;
+		_authorityPlaybackClockResyncs = 0;
 		_poseAssemblyUpdateCycle = 0;
 	}
 
@@ -1714,7 +1737,10 @@ internal static partial class RagdollCoordinator
 		RupturePlugin.Log.LogInfo($"RPT ragdoll settle received: profile={state.ProfileId}, sequence={state.DeathSequence}, " +
 			$"snapshotsReceived={state.PoseSnapshotsReceived}, snapshotsApplied={state.PoseSnapshotsApplied}, " +
 			$"snapshotChunksReceived={state.PoseSnapshotChunksReceived}, incompleteSnapshotsDiscarded={state.PoseSnapshotAssembliesDiscarded}, " +
-			$"lastSnapshot={state.LastReceivedPoseSnapshotSequence}, terminalBodies={state.PendingPose.Length}.");
+			$"lastSnapshot={state.LastReceivedPoseSnapshotSequence}, terminalBodies={state.PendingPose.Length}, " +
+			$"playback=takeovers:{state.AuthorityTakeovers}/maxTakeoverError:{state.AuthorityMaxTakeoverError:F2}m:{state.AuthorityMaxTakeoverAngle:F0}deg/" +
+			$"snapped:{state.AuthorityCorrectionsSnapped}/resyncs:{state.AuthorityClockResyncs}/starved:{state.AuthorityStarvedSeconds:F2}s/" +
+			$"delay:{state.AuthorityPlaybackClock.DelaySeconds:F3}s/jitter:{state.AuthorityPlaybackClock.JitterSeconds:F3}s.");
 		if (ShadowRagdollWorld.RequiresAuthorityStateBoundary)
 		{
 			if (replay || (IsNewerSnapshotSequence(state.LastReceivedPoseSnapshotSequence, packet.SnapshotSequence) &&
@@ -1730,7 +1756,8 @@ internal static partial class RagdollCoordinator
 					AuthorityTime = packet.AuthorityTime,
 					SimulationDeltaTime = packet.SimulationDeltaTime,
 					Poses = state.PendingPose,
-					Terminal = true
+					Terminal = true,
+					ReceivedAt = Time.realtimeSinceStartup
 				});
 			}
 			return;
@@ -1858,7 +1885,8 @@ internal static partial class RagdollCoordinator
 			AuthorityTime = assembly.AuthorityTime,
 			SimulationDeltaTime = assembly.SimulationDeltaTime,
 			Poses = completePoses,
-			Terminal = false
+			Terminal = false,
+			ReceivedAt = Time.realtimeSinceStartup
 		};
 		if (epochAction == EpochAction.Retain)
 		{
@@ -2488,7 +2516,7 @@ internal static partial class RagdollCoordinator
 			if (!IsNewerSnapshotSequence(last.SnapshotSequence, frame.SnapshotSequence)) return;
 			if (frame.AuthorityTime <= last.AuthorityTime)
 			{
-				frame.AuthorityTime = last.AuthorityTime + Mathf.Max(MinimumAuthorityPlaybackLagSeconds, frame.SimulationDeltaTime);
+				frame.AuthorityTime = last.AuthorityTime + Mathf.Max(PoseSnapshotIntervalSeconds, frame.SimulationDeltaTime);
 			}
 		}
 		state.AuthorityPlaybackFrames.Add(frame);
@@ -2497,147 +2525,202 @@ internal static partial class RagdollCoordinator
 			state.AuthorityPlaybackFrames.RemoveAt(0);
 			_authorityPlaybackBacklogFramesDiscarded++;
 		}
-		if (state.AuthorityPlaybackActive)
-		{
-			AuthorityPoseFrame latest = state.AuthorityPlaybackFrames[state.AuthorityPlaybackFrames.Count - 1];
-			float minimumPlaybackTime = latest.AuthorityTime - GetAuthorityPlaybackLagSeconds(state);
-			if (state.AuthorityPlaybackTime < minimumPlaybackTime - 0.001f)
-			{
-				state.AuthorityPlaybackTime = minimumPlaybackTime;
-				state.AuthorityPlaybackLastAppliedTime = float.MinValue;
-				_authorityPlaybackTimelineFastForwards++;
-			}
-		}
+		state.AuthorityPlaybackClock.Observe(frame.ReceivedAt, frame.AuthorityTime, frame.SimulationDeltaTime);
 		PendingPoseSnapshotStates.Add(state);
 	}
 
-	private static float GetAuthorityPlaybackLagSeconds(RagdollState state)
-	{
-		if (state?.AuthorityPlaybackFrames == null || state.AuthorityPlaybackFrames.Count == 0)
-		{
-			return MinimumAuthorityPlaybackLagSeconds;
-		}
-		int latestIndex = state.AuthorityPlaybackFrames.Count - 1;
-		AuthorityPoseFrame latest = state.AuthorityPlaybackFrames[latestIndex];
-		float observedInterval = latest.SimulationDeltaTime;
-		if (latestIndex > 0)
-		{
-			float timestampInterval = latest.AuthorityTime - state.AuthorityPlaybackFrames[latestIndex - 1].AuthorityTime;
-			if (IsFinite(timestampInterval) && timestampInterval > 0f)
-			{
-				observedInterval = timestampInterval;
-			}
-		}
-		if (!IsFinite(observedInterval) || observedInterval <= 0f)
-		{
-			observedInterval = MinimumAuthorityPlaybackLagSeconds;
-		}
-		return Mathf.Max(MinimumAuthorityPlaybackLagSeconds, observedInterval);
-	}
-
+	/// <summary>
+	/// Presents one corpse's buffered authority stream at its playout-clock time. Local prediction keeps running until the
+	/// clock's target reaches buffered state, so takeover never holds a frame. The visible error at takeover, and at a clock
+	/// jump, fades out over <see cref="AuthorityCorrectionSeconds"/> on top of the moving stream instead of snapping.
+	/// </summary>
 	private static void ApplyAuthorityPlayback(RagdollState state)
 	{
 		if (state == null || !IsRemoteClient || state.Corpse == null ||
 			state.AuthorityPlaybackFrames.Count == 0 || IsHeld(state)) return;
 
 		float now = Time.realtimeSinceStartup;
+		List<AuthorityPoseFrame> frames = state.AuthorityPlaybackFrames;
+		AuthorityPlaybackClock clock = state.AuthorityPlaybackClock;
+		AuthorityPoseFrame latest = frames[frames.Count - 1];
+		// Never extrapolate past the terminal frame: settle parks exactly there.
+		float latestPlayableTime = latest.Terminal ? latest.AuthorityTime : latest.AuthorityTime + MaximumAuthorityExtrapolationSeconds;
+		RagdollPose[] correctFrom = null;
 		bool justActivated = false;
 		if (!state.AuthorityPlaybackActive)
 		{
-			if (!ShadowRagdollWorld.TryCaptureMotionSnapshot(state.Corpse, out RagdollPose[] predicted) || predicted.Length == 0) return;
-			int latestIndex = state.AuthorityPlaybackFrames.Count - 1;
-			AuthorityPoseFrame first = state.AuthorityPlaybackFrames[latestIndex];
-			if (latestIndex != 0)
-			{
-				state.AuthorityPlaybackFrames.RemoveRange(0, latestIndex);
-				_authorityPlaybackBacklogFramesDiscarded += latestIndex;
-			}
-			state.AuthorityPlaybackFrames.Insert(0, new AuthorityPoseFrame
-			{
-				SnapshotSequence = 0,
-				AuthorityTime = first.AuthorityTime - Mathf.Max(MinimumAuthorityPlaybackLagSeconds, first.SimulationDeltaTime),
-				SimulationDeltaTime = Mathf.Max(MinimumAuthorityPlaybackLagSeconds, first.SimulationDeltaTime),
-				Poses = SeedPredictionAnchorWithAuthorityMotion(predicted, first.Poses),
-				Terminal = false
-			});
+			if (!clock.CanStart(now, frames[0].AuthorityTime) ||
+				!ShadowRagdollWorld.TryCaptureMotionSnapshot(state.Corpse, out RagdollPose[] predicted) || predicted.Length == 0) return;
+			clock.Start(now, frames[0].AuthorityTime, latestPlayableTime);
 			state.AuthorityPlaybackActive = true;
-			state.AuthorityPlaybackTime = state.AuthorityPlaybackFrames[0].AuthorityTime;
-			state.AuthorityPlaybackUpdatedAt = now;
 			state.AuthorityPlaybackLastAppliedTime = float.MinValue;
-			justActivated = true;
 			state.LocalPredictionStartedAt = 0f;
+			state.AuthorityTakeovers++;
+			correctFrom = predicted;
+			justActivated = true;
+		}
+		else if (clock.Advance(now, latestPlayableTime))
+		{
+			state.AuthorityClockResyncs++;
+			_authorityPlaybackClockResyncs++;
+			correctFrom = state.AuthorityLastAppliedPoses;
+		}
+
+		float playbackTime = clock.PlaybackTime;
+		while (frames.Count >= 2 && playbackTime >= frames[1].AuthorityTime)
+		{
+			frames.RemoveAt(0);
+		}
+		AuthorityPoseFrame reached = frames.Count >= 2 ? frames[1] : frames[0];
+		bool terminalReached = false;
+		RagdollPose[] sampled;
+		if (frames.Count >= 2)
+		{
+			AuthorityPoseFrame older = frames[0];
+			float duration = Mathf.Max(0.001f, reached.AuthorityTime - older.AuthorityTime);
+			float progress = Mathf.Clamp01((playbackTime - older.AuthorityTime) / duration);
+			sampled = InterpolateAuthorityPoses(older.Poses, reached.Poses, progress, duration);
 		}
 		else
 		{
-			float elapsed = Mathf.Clamp(now - state.AuthorityPlaybackUpdatedAt, 0f, 0.1f);
-			state.AuthorityPlaybackUpdatedAt = now;
-			state.AuthorityPlaybackTime += elapsed;
+			float ahead = playbackTime - reached.AuthorityTime;
+			terminalReached = reached.Terminal && ahead >= 0f;
+			if (ahead > 0f && !reached.Terminal)
+			{
+				state.AuthorityStarvedSeconds += clock.LastStepSeconds;
+				sampled = ExtrapolateAuthorityPoses(reached.Poses, Mathf.Min(ahead, MaximumAuthorityExtrapolationSeconds));
+			}
+			else
+			{
+				sampled = reached.Poses;
+			}
 		}
 
-		while (state.AuthorityPlaybackFrames.Count >= 3 &&
-			state.AuthorityPlaybackTime >= state.AuthorityPlaybackFrames[1].AuthorityTime)
+		if (correctFrom != null)
 		{
-			state.AuthorityPlaybackFrames.RemoveAt(0);
+			BeginAuthorityCorrection(state, correctFrom, sampled, now, takeover: justActivated);
 		}
-		if (state.AuthorityPlaybackFrames.Count < 2) return;
+		bool correcting = TryApplyAuthorityCorrection(state, sampled, now, out RagdollPose[] presented);
+		if (!justActivated && !correcting && !terminalReached &&
+			Mathf.Abs(playbackTime - state.AuthorityPlaybackLastAppliedTime) <= 0.00001f) return;
 
-		AuthorityPoseFrame older = state.AuthorityPlaybackFrames[0];
-		AuthorityPoseFrame newer = state.AuthorityPlaybackFrames[1];
-		float duration = Mathf.Max(0.001f, newer.AuthorityTime - older.AuthorityTime);
-		float progress = Mathf.Clamp01((state.AuthorityPlaybackTime - older.AuthorityTime) / duration);
-		state.AuthorityPlaybackTime = Mathf.Min(state.AuthorityPlaybackTime, newer.AuthorityTime);
-		if (!justActivated && Mathf.Abs(state.AuthorityPlaybackTime - state.AuthorityPlaybackLastAppliedTime) <= 0.00001f) return;
-
-		RagdollPose[] interpolated = InterpolateAuthorityPoses(older.Poses, newer.Poses, progress);
-		if (!ShadowRagdollWorld.ApplyAuthorityPose(state.Corpse, interpolated, terminal: false)) return;
-		state.AuthorityPlaybackLastAppliedTime = state.AuthorityPlaybackTime;
-		if (newer.SnapshotSequence != 0 && state.LastAppliedAuthoritySnapshotSequence != newer.SnapshotSequence)
+		if (!ShadowRagdollWorld.ApplyAuthorityPose(state.Corpse, presented, terminal: false)) return;
+		state.AuthorityPlaybackLastAppliedTime = playbackTime;
+		state.AuthorityLastAppliedPoses = presented;
+		if (reached.SnapshotSequence != 0 && state.LastAppliedAuthoritySnapshotSequence != reached.SnapshotSequence)
 		{
-			state.LastAppliedAuthoritySnapshotSequence = newer.SnapshotSequence;
+			state.LastAppliedAuthoritySnapshotSequence = reached.SnapshotSequence;
 			_poseSnapshotsApplied++;
 			state.PoseSnapshotsApplied++;
 		}
 
-		if (!newer.Terminal || progress < 1f) return;
-		if (!ShadowRagdollWorld.ApplyAuthorityPose(state.Corpse, newer.Poses, terminal: true)) return;
+		// Parking waits for the correction to fade so the terminal pose does not pop by the remaining offset.
+		if (!terminalReached || correcting) return;
+		if (!ShadowRagdollWorld.ApplyAuthorityPose(state.Corpse, reached.Poses, terminal: true)) return;
 		CompleteAuthoritySettle(state);
 	}
 
-	private static RagdollPose[] SeedPredictionAnchorWithAuthorityMotion(RagdollPose[] predicted, RagdollPose[] authority)
+	/// <summary>
+	/// Captures the per-body offset between the visible pose (<paramref name="from"/>) and the newly sampled authority pose
+	/// so it can fade out. A core offset beyond <see cref="AuthorityCorrectionSnapDistance"/> snaps instead: blending across
+	/// that distance would drag the corpse through geometry.
+	/// </summary>
+	private static void BeginAuthorityCorrection(RagdollState state, RagdollPose[] from, RagdollPose[] to, float now, bool takeover)
 	{
-		RagdollPose[] anchor = (RagdollPose[])predicted.Clone();
-		if (authority == null)
+		AuthorityCorrection[] corrections = new AuthorityCorrection[to.Length];
+		float maximumError = 0f;
+		float maximumAngle = 0f;
+		for (int index = 0; index < to.Length; index++)
 		{
-			return anchor;
-		}
-
-		// The synthetic first frame exists only to avoid an initial pose warp. Its
-		// momentum must come from the real authority frame: carrying local predicted
-		// velocity into kinematic playback feeds the previous shot back into the next
-		// local prediction bootstrap.
-		for (int anchorIndex = 0; anchorIndex < anchor.Length; anchorIndex++)
-		{
-			if (anchor[anchorIndex].IsValid == 0)
+			RagdollPose target = to[index];
+			if (target.IsValid == 0) continue;
+			for (int fromIndex = 0; fromIndex < from.Length; fromIndex++)
 			{
-				continue;
-			}
-			for (int authorityIndex = 0; authorityIndex < authority.Length; authorityIndex++)
-			{
-				RagdollPose authorityPose = authority[authorityIndex];
-				if (!SameMotionBody(anchor[anchorIndex], authorityPose))
+				RagdollPose source = from[fromIndex];
+				if (!SameMotionBody(source, target)) continue;
+				corrections[index].Key = target;
+				corrections[index].Position = source.Position - target.Position;
+				corrections[index].Rotation = source.Rotation * Quaternion.Inverse(target.Rotation);
+				if (target.Kind == RagdollMotionKind.CoreBody)
 				{
-					continue;
+					maximumError = Mathf.Max(maximumError, corrections[index].Position.magnitude);
+					maximumAngle = Mathf.Max(maximumAngle, Quaternion.Angle(source.Rotation, target.Rotation));
 				}
-				anchor[anchorIndex].Velocity = authorityPose.Velocity;
-				anchor[anchorIndex].AngularVelocity = authorityPose.AngularVelocity;
-				anchor[anchorIndex].IsSleeping = authorityPose.IsSleeping;
 				break;
 			}
 		}
-		return anchor;
+		if (takeover)
+		{
+			state.AuthorityMaxTakeoverError = Mathf.Max(state.AuthorityMaxTakeoverError, maximumError);
+			state.AuthorityMaxTakeoverAngle = Mathf.Max(state.AuthorityMaxTakeoverAngle, maximumAngle);
+		}
+		if (maximumError > AuthorityCorrectionSnapDistance)
+		{
+			state.AuthorityCorrections = null;
+			state.AuthorityCorrectionsSnapped++;
+			return;
+		}
+		state.AuthorityCorrections = corrections;
+		state.AuthorityCorrectionStartedAt = now;
 	}
 
-	private static RagdollPose[] InterpolateAuthorityPoses(RagdollPose[] older, RagdollPose[] newer, float progress)
+	/// <summary>
+	/// Adds the fading correction to <paramref name="sampled"/> (smoothstep weight from one to zero). Returns false, and drops
+	/// the correction, once it has fully faded; <paramref name="presented"/> is then <paramref name="sampled"/> itself.
+	/// </summary>
+	private static bool TryApplyAuthorityCorrection(RagdollState state, RagdollPose[] sampled, float now, out RagdollPose[] presented)
+	{
+		presented = sampled;
+		AuthorityCorrection[] corrections = state.AuthorityCorrections;
+		if (corrections == null) return false;
+		float fade = Mathf.Max(0f, (now - state.AuthorityCorrectionStartedAt) / AuthorityCorrectionSeconds);
+		if (fade >= 1f)
+		{
+			state.AuthorityCorrections = null;
+			return false;
+		}
+		float weight = 1f - fade * fade * (3f - 2f * fade);
+		presented = (RagdollPose[])sampled.Clone();
+		for (int index = 0; index < presented.Length; index++)
+		{
+			if (presented[index].IsValid == 0) continue;
+			for (int correctionIndex = 0; correctionIndex < corrections.Length; correctionIndex++)
+			{
+				AuthorityCorrection correction = corrections[correctionIndex];
+				if (!SameMotionBody(correction.Key, presented[index])) continue;
+				presented[index].Position += correction.Position * weight;
+				presented[index].Rotation = Quaternion.Slerp(Quaternion.identity, correction.Rotation, weight) * presented[index].Rotation;
+				break;
+			}
+		}
+		return true;
+	}
+
+	/// <summary>Carries each awake body forward along its last authority velocity; bridges a late frame instead of freezing.</summary>
+	private static RagdollPose[] ExtrapolateAuthorityPoses(RagdollPose[] poses, float seconds)
+	{
+		RagdollPose[] result = (RagdollPose[])poses.Clone();
+		for (int index = 0; index < result.Length; index++)
+		{
+			if (result[index].IsValid == 0 || result[index].IsSleeping != 0) continue;
+			result[index].Position += result[index].Velocity * seconds;
+			Vector3 angularVelocity = result[index].AngularVelocity;
+			float angularSpeed = angularVelocity.magnitude;
+			if (angularSpeed > 0.0001f)
+			{
+				// PhysX angular velocity is world-space, so the increment premultiplies.
+				result[index].Rotation = Quaternion.AngleAxis(angularSpeed * seconds * Mathf.Rad2Deg, angularVelocity / angularSpeed) *
+					result[index].Rotation;
+			}
+		}
+		return result;
+	}
+
+	/// <summary>
+	/// Interpolates matched bodies between two complete authority frames: positions on a cubic Hermite curve through the
+	/// sampled velocities (continuous velocity across frames, so 30 Hz arcs do not read as polylines), rotations by slerp.
+	/// </summary>
+	private static RagdollPose[] InterpolateAuthorityPoses(RagdollPose[] older, RagdollPose[] newer, float progress, float duration)
 	{
 		RagdollPose[] result = new RagdollPose[newer.Length];
 		for (int index = 0; index < newer.Length; index++)
@@ -2649,7 +2732,7 @@ internal static partial class RagdollCoordinator
 			{
 				RagdollPose source = older[oldIndex];
 				if (!SameMotionBody(source, target)) continue;
-				result[index].Position = Vector3.LerpUnclamped(source.Position, target.Position, progress);
+				result[index].Position = HermitePosition(source, target, progress, duration);
 				result[index].Rotation = Quaternion.SlerpUnclamped(source.Rotation, target.Rotation, progress);
 				result[index].Velocity = Vector3.LerpUnclamped(source.Velocity, target.Velocity, progress);
 				result[index].AngularVelocity = Vector3.LerpUnclamped(source.AngularVelocity, target.AngularVelocity, progress);
@@ -2657,6 +2740,26 @@ internal static partial class RagdollCoordinator
 			}
 		}
 		return result;
+	}
+
+	private static Vector3 HermitePosition(RagdollPose source, RagdollPose target, float progress, float duration)
+	{
+		Vector3 chord = target.Position - source.Position;
+		Vector3 startTangent = HermiteTangent(source.Velocity * duration, chord);
+		Vector3 endTangent = HermiteTangent(target.Velocity * duration, chord);
+		float squared = progress * progress;
+		float cubed = squared * progress;
+		return (2f * cubed - 3f * squared + 1f) * source.Position + (cubed - 2f * squared + progress) * startTangent +
+			(3f * squared - 2f * cubed) * target.Position + (cubed - squared) * endTangent;
+	}
+
+	/// <summary>
+	/// A sampled velocity that opposes the travelled chord, or is far longer than it, means a contact inside the interval
+	/// (landing, bounce). A cubic through it would swing through the contact, so that end falls back to the chord.
+	/// </summary>
+	private static Vector3 HermiteTangent(Vector3 tangent, Vector3 chord)
+	{
+		return Vector3.Dot(tangent, chord) <= 0f || tangent.sqrMagnitude > 9f * chord.sqrMagnitude ? chord : tangent;
 	}
 
 	private static bool SameMotionBody(RagdollPose left, RagdollPose right)
@@ -2689,9 +2792,9 @@ internal static partial class RagdollCoordinator
 		if (advanceBarrier) state.AuthorityPlaybackSequenceBarrier = state.LastReceivedPoseSnapshotSequence;
 		state.AuthorityPlaybackFrames.Clear();
 		state.AuthorityPlaybackActive = false;
-		state.AuthorityPlaybackTime = 0f;
-		state.AuthorityPlaybackUpdatedAt = 0f;
 		state.AuthorityPlaybackLastAppliedTime = float.MinValue;
+		state.AuthorityLastAppliedPoses = null;
+		state.AuthorityCorrections = null;
 		PendingPoseSnapshotStates.Remove(state);
 	}
 
@@ -3268,6 +3371,12 @@ internal static partial class RagdollCoordinator
 		state.PoseSnapshotAssembliesDiscarded = 0;
 		state.PoseSnapshotSendFailures = 0;
 		state.PoseSnapshotsAtMotionEpochStart = 0;
+		state.AuthorityTakeovers = 0;
+		state.AuthorityCorrectionsSnapped = 0;
+		state.AuthorityClockResyncs = 0;
+		state.AuthorityStarvedSeconds = 0f;
+		state.AuthorityMaxTakeoverError = 0f;
+		state.AuthorityMaxTakeoverAngle = 0f;
 		state.NextPoseSnapshotFailureLogAt = 0f;
 		state.InitialVelocityPending = false;
 		state.InitialVelocityApplied = false;
