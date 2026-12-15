@@ -105,7 +105,6 @@ internal static partial class RagdollCoordinator
 	private sealed class PredictedPointImpulse
 	{
 		internal string BodyPath;
-		internal Vector3 LocalPoint;
 		internal Vector3 Impulse;
 		internal float ExpiresAt;
 	}
@@ -851,8 +850,7 @@ internal static partial class RagdollCoordinator
 		}
 		if (IsRemoteClient)
 		{
-			RecordPredictedPointImpulse(binding.State, binding.Path,
-				rigidbody.transform.InverseTransformPoint(worldPoint), impulse);
+			RecordPredictedPointImpulse(binding.State, binding.Path, impulse);
 		}
 		if (IsNetworkAuthority && binding.State.PlayerId >= 0 && !IsHeld(binding.State))
 		{
@@ -894,7 +892,7 @@ internal static partial class RagdollCoordinator
 		{
 			return false;
 		}
-		if (IsRemoteClient) RecordPredictedPointImpulse(state, bodyPath, localPoint, impulse);
+		if (IsRemoteClient) RecordPredictedPointImpulse(state, bodyPath, impulse);
 		if (IsNetworkAuthority && state.PlayerId >= 0 && !IsHeld(state))
 		{
 			RagdollPointImpulseData packet = new RagdollPointImpulseData
@@ -930,7 +928,7 @@ internal static partial class RagdollCoordinator
 		{
 			return false;
 		}
-		if (IsRemoteClient) RecordPredictedPointImpulse(state, bodyPath, localPoint, impulse);
+		if (IsRemoteClient) RecordPredictedPointImpulse(state, bodyPath, impulse);
 		if (state != null && IsNetworkAuthority && state.PlayerId >= 0 && !IsHeld(state))
 		{
 			RagdollPointImpulseData packet = new RagdollPointImpulseData
@@ -984,7 +982,7 @@ internal static partial class RagdollCoordinator
 		return true;
 	}
 
-	private static void RecordPredictedPointImpulse(RagdollState state, string bodyPath, Vector3 localPoint, Vector3 impulse)
+	private static void RecordPredictedPointImpulse(RagdollState state, string bodyPath, Vector3 impulse)
 	{
 		if (state == null) return;
 		PrunePredictedEventEchoes(state, Time.realtimeSinceStartup);
@@ -992,16 +990,22 @@ internal static partial class RagdollCoordinator
 		state.PredictedPointImpulses.Add(new PredictedPointImpulse
 		{
 			BodyPath = bodyPath ?? string.Empty,
-			LocalPoint = localPoint,
 			Impulse = impulse,
 			ExpiresAt = Time.realtimeSinceStartup + PredictedEventEchoLifetimeSeconds
 		});
 	}
 
+	/// <summary>
+	/// Consumes the client's own prediction that an authority impulse echoes. The authority replays the shot against its own
+	/// pose, so the same bullet can land on another body or point; the impulse vector (bullet direction and momentum) still
+	/// identifies it. The oldest unexpired prediction with the same impulse on the same kind of body (core or weapon) matches.
+	/// </summary>
 	private static bool ConsumePredictedPointImpulse(RagdollState state, RagdollPointImpulseData packet)
 	{
 		if (state == null) return false;
 		float now = Time.realtimeSinceStartup;
+		bool weapon = ShadowRagdollWorld.IsIndependentWeaponPath(packet.BodyPath);
+		int match = -1;
 		for (int index = state.PredictedPointImpulses.Count - 1; index >= 0; index--)
 		{
 			PredictedPointImpulse predicted = state.PredictedPointImpulses[index];
@@ -1009,15 +1013,16 @@ internal static partial class RagdollCoordinator
 			{
 				state.PredictedEchoesExpired++;
 				state.PredictedPointImpulses.RemoveAt(index);
+				if (match > index) match--;
 				continue;
 			}
-			if (!string.Equals(predicted.BodyPath, packet.BodyPath ?? string.Empty, StringComparison.Ordinal) ||
-				(predicted.LocalPoint - packet.LocalPoint).sqrMagnitude > 0.0625f ||
+			if (ShadowRagdollWorld.IsIndependentWeaponPath(predicted.BodyPath) != weapon ||
 				(predicted.Impulse - packet.Impulse).sqrMagnitude > Mathf.Max(0.0001f, packet.Impulse.sqrMagnitude * 0.01f)) continue;
-			state.PredictedPointImpulses.RemoveAt(index);
-			return true;
+			match = index;
 		}
-		return false;
+		if (match < 0) return false;
+		state.PredictedPointImpulses.RemoveAt(match);
+		return true;
 	}
 
 	internal static bool BeginLocalForcePrediction(Corpse corpse, string bodyPath)

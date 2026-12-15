@@ -334,6 +334,8 @@ internal static partial class ShadowRagdollWorld
 	private static readonly List<Vector3> ActiveRigCenters = new List<Vector3>();
 	private static readonly List<ShadowRig> ImpactWakeQueue = new List<ShadowRig>();
 	private static readonly HashSet<ShadowRig> ImpactWakeVisited = new HashSet<ShadowRig>();
+	private static readonly Dictionary<ShadowBody, Pose> RelaxOriginalPoses = new Dictionary<ShadowBody, Pose>();
+	private static readonly HashSet<ShadowBody> RelaxPlacedBodies = new HashSet<ShadowBody>();
 	/// <summary>Source bounds of the rig whose settled neighbors <see cref="QueueTouchingSettledNeighbors"/> is scanning.</summary>
 	private static readonly List<Bounds> NeighborWakeSourceBounds = new List<Bounds>(32);
 	/// <summary>Neighbors whose rig centers are farther apart than this cannot touch: a humanoid rig spans under 2.5 m from any of its bones, so two reach 5 m plus the contact margin.</summary>
@@ -2304,6 +2306,7 @@ internal static partial class ShadowRagdollWorld
 	{
 		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig)) return false;
 		if (independentWeaponOnly) return TryWakeIndependentWeapon(rig, out _);
+		bool fromAuthorityPose = HasKinematicCoreBody(rig);
 		if (IsHandoffHeld(corpse) || !TryWakeFromImpact(rig)) return false;
 		StartLaunchProbe(rig, authority: false);
 
@@ -2311,6 +2314,7 @@ internal static partial class ShadowRagdollWorld
 		// event must undo that ownership immediately, before its force is queued.
 		rig.Root.SetActive(true);
 		SetRigCollisionEnabled(rig, true);
+		if (fromAuthorityPose) RelaxJointError(rig);
 		foreach (ShadowBody body in rig.CoreBodies)
 		{
 			if (body?.Proxy == null || rig.PermanentlyDisabledBodies.Contains(body)) continue;
@@ -2326,6 +2330,66 @@ internal static partial class ShadowRagdollWorld
 		rig.SleepingSteps = 0;
 		rig.StartedAt = Time.realtimeSinceStartup;
 		return true;
+	}
+
+	private static bool HasKinematicCoreBody(ShadowRig rig)
+	{
+		foreach (ShadowBody body in rig.CoreBodies)
+		{
+			if (body?.Proxy != null && !rig.PermanentlyDisabledBodies.Contains(body) && body.Proxy.isKinematic) return true;
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// Puts a client corpse into a joint state its own solver accepts before local prediction simulates it. The authority
+	/// rests corpses under coarse steps, which leave anchor gaps and limit overshoot its solver tolerates; the client's fine
+	/// steps would correct that error within a step or two at unbounded speed and launch the limbs. Walking out from the
+	/// root bodies, each child keeps its original rotation relative to its parent, clamped into the joint limits, and is
+	/// placed so its anchor meets the parent's. Velocities are left as they are.
+	/// </summary>
+	private static void RelaxJointError(ShadowRig rig)
+	{
+		RelaxOriginalPoses.Clear();
+		RelaxPlacedBodies.Clear();
+		foreach (ShadowBody body in rig.CoreBodies)
+		{
+			if (body?.Proxy == null) continue;
+			RelaxOriginalPoses[body] = new Pose(body.Proxy.position, body.Proxy.rotation);
+			if (!HasParentJoint(rig, body)) RelaxPlacedBodies.Add(body);
+		}
+		bool placedAny = true;
+		while (placedAny)
+		{
+			placedAny = false;
+			foreach (ExternalJointBinding binding in rig.ExternalJoints)
+			{
+				ShadowBody child = binding.Body;
+				ShadowBody parent = binding.ConnectedBody;
+				if (child == null || parent == null || RelaxPlacedBodies.Contains(child) || !RelaxPlacedBodies.Contains(parent)) continue;
+				RelaxPlacedBodies.Add(child);
+				placedAny = true;
+				CharacterJoint joint = binding.NativeJoint;
+				if (joint == null || child.Proxy == null || parent.Proxy == null || rig.PermanentlyDisabledBodies.Contains(child) ||
+					!RelaxOriginalPoses.TryGetValue(child, out Pose childPose) || !RelaxOriginalPoses.TryGetValue(parent, out Pose parentPose)) continue;
+				System.Numerics.Quaternion relative = D6JointLimits.Clamp(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
+					ToNumerics(binding.AdmissionRelativeRotation), ToNumerics(Quaternion.Inverse(parentPose.rotation) * childPose.rotation),
+					joint.lowTwistLimit.limit, joint.highTwistLimit.limit, joint.swing1Limit.limit, joint.swing2Limit.limit);
+				Quaternion parentRotation = parent.Proxy.rotation;
+				Quaternion rotation = parentRotation * new Quaternion(relative.X, relative.Y, relative.Z, relative.W);
+				child.Proxy.rotation = rotation;
+				child.Proxy.position = parent.Proxy.position + parentRotation * joint.connectedAnchor - rotation * joint.anchor;
+			}
+		}
+	}
+
+	private static bool HasParentJoint(ShadowRig rig, ShadowBody body)
+	{
+		foreach (ExternalJointBinding binding in rig.ExternalJoints)
+		{
+			if (ReferenceEquals(binding.Body, body) && binding.ConnectedBody != null) return true;
+		}
+		return false;
 	}
 
 	internal static bool TryGetCorpse(string profileId, out Corpse corpse)
@@ -4032,7 +4096,7 @@ internal static partial class ShadowRagdollWorld
 			IShadowBodyProxy parent = binding.ConnectedBody?.Proxy;
 			if (joint == null || child == null || parent == null || rig.PermanentlyDisabledBodies.Contains(binding.Body)) continue;
 			binding.WakeGap = Vector3.Distance(child.position + child.rotation * joint.anchor, parent.position + parent.rotation * joint.connectedAnchor);
-			JointLimitViolation.Measure(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
+			D6JointLimits.Measure(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
 				ToNumerics(binding.AdmissionRelativeRotation), ToNumerics(Quaternion.Inverse(parent.rotation) * child.rotation),
 				joint.lowTwistLimit.limit, joint.highTwistLimit.limit, joint.swing1Limit.limit, joint.swing2Limit.limit,
 				out binding.WakeTwistOver, out binding.WakeSwingOver);

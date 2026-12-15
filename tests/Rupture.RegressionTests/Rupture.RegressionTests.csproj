@@ -8,7 +8,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\Rupture\Ragdolls\Classes\HeadgearThrowSequence.cs" Link="Linked\HeadgearThrowSequence.cs" />
     <Compile Include="..\..\src\Rupture\Ragdolls\Classes\AuthorityPlaybackClock.cs" Link="Linked\AuthorityPlaybackClock.cs" />
-    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\JointLimitViolation.cs" Link="Linked\JointLimitViolation.cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\D6JointLimits.cs" Link="Linked\D6JointLimits.cs" />
   </ItemGroup>
 
 	<ItemGroup>
