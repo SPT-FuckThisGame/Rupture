@@ -285,11 +285,11 @@ internal static partial class RagdollCoordinator
 	/// <summary>Live role flag: this client's authority runs no compatible Rupture, so only local presentation is allowed (see <see cref="IMultiplayerRuntime.IsLocalOnlyClient"/>).</summary>
 	internal static bool IsLocalOnlyClient => MultiplayerRuntime.Current.IsLocalOnlyClient;
 	/// <summary>
-	/// Remote clients simulate their own hits on corpses until authority motion takes over (the default). When off, a client
+	/// Remote clients may simulate their own hits on corpses until authority motion takes over. Off (the default), a client
 	/// never simulates a hit on a corpse: its own and the authority's impacts are not applied locally, and network wakes hold
 	/// the corpse kinematic until playback arrives, so every reaction after the death fall is the authority's.
 	/// </summary>
-	private static bool CorpsePredictionEnabled => RuptureConfiguration.CorpsePrediction?.Value ?? true;
+	private static bool CorpsePredictionEnabled => RuptureConfiguration.CorpsePrediction?.Value ?? false;
 
 	internal static bool IsNetworkAuthority => MultiplayerRuntime.Current.IsNetworkAuthority;
 	internal static bool HasAuthorityPlayback => IsRemoteClient && PendingPoseSnapshotStates.Count != 0;
