@@ -57,11 +57,12 @@ internal static class ConfigurationTests
                 var entry = (ConfigEntryBase)property.GetValue(null);
                 var tags = entry.Description.Tags.Single(t => t.GetType().Name == "ConfigurationManagerAttributes");
                 bool advanced = (bool)tags.GetType().GetField("IsAdvanced").GetValue(tags);
-                Check(advanced == (property.Name != "EnableDebugLogging" && property.Name != "ForceHeadlessConfiguration" && property.Name != "CorrectedLethalImpulse"), "configuration visibility: " + property.Name);
+                Check(advanced == (property.Name != "EnableDebugLogging" && property.Name != "ForceHeadlessConfiguration" && property.Name != "CorpsePrediction" && property.Name != "CorrectedLethalImpulse"), "configuration visibility: " + property.Name);
             }
             Check(!(bool)Entry("EnableDebugLogging").BoxedValue, "debug logging is off by default");
 			Check(!(bool)Entry("WeaponColliderWireframe").BoxedValue, "weapon collider wireframes are off by default");
             Check(!(bool)Entry("ForceHeadlessConfiguration").BoxedValue, "headless requester settings remain the default policy");
+            Check((bool)Entry("CorpsePrediction").BoxedValue, "corpse prediction stays on by default");
             var source = new ManualLogSource("Rupture regression");
             int messages = 0; source.LogEvent += (_, _) => messages++;
             Type logType = assembly.GetType("Rupture.RuptureLog", true);

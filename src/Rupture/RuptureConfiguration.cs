@@ -16,6 +16,7 @@ public static class RuptureConfiguration
 	public static ConfigEntry<bool> CasingImpactScatter { get; private set; }
 	public static ConfigEntry<bool> EnableDebugLogging { get; private set; }
 	public static ConfigEntry<bool> ForceHeadlessConfiguration { get; private set; }
+	public static ConfigEntry<bool> CorpsePrediction { get; private set; }
 	public static ConfigEntry<bool> EnableDismemberment { get; private set; }
 	public static ConfigEntry<bool> LivingBotLegSevering { get; private set; }
 	public static ConfigEntry<bool> LivingLegSeveringExplosionsOnly { get; private set; }
@@ -69,6 +70,9 @@ public static class RuptureConfiguration
 			null, new ConfigurationManagerAttributes { IsAdvanced = false, Order = 100 }));
 		ForceHeadlessConfiguration = config.Bind("Multiplayer", "Force Headless Configuration", false, new ConfigDescription(
 			"Headless hosts use their own Rupture settings and ignore requester settings. Clients receive the headless settings instead. Only affects headless hosts; this option remains local. Changes take effect on the next raid.",
+			null, new ConfigurationManagerAttributes { IsAdvanced = false }));
+		CorpsePrediction = config.Bind("Multiplayer", "Enable Corpse Prediction", true, new ConfigDescription(
+			"Fika clients: when you shoot or blow up a corpse, simulate its reaction here at once until the host's corpse motion arrives. The reaction is immediate, but with a headless host a corpse lying at rest can jump or fold before the host's motion pulls it back: the headless steps corpse physics at about 30 Hz and this client every frame, and the client's finer steps release the error the coarse steps leave in a resting corpse. Off: corpses move only with the host's motion, about 0.15-0.2 s after the hit; blood, wounds and dismemberment stay immediate. Local setting, not synchronized; no effect on hosts or in single player.",
 			null, new ConfigurationManagerAttributes { IsAdvanced = false }));
 		EnableDismemberment = config.Bind("Dismemberment", "Dismemberment Enabled", true, new ConfigDescription(
 			"Enables Rupture dismemberment.",

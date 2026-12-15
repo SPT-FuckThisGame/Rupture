@@ -25,44 +25,12 @@ internal static class D6JointLimits
 		float twistLowerDegrees, float twistUpperDegrees, float swingYDegrees, float swingZDegrees,
 		out float twistViolationDegrees, out float swingViolationDegrees)
 	{
-		Split(JointSpace(childFrame, referenceRelative, currentRelative), out float twistDegrees, out _, out float tanY, out float tanZ);
+		Split(JointSpace(childFrame, referenceRelative, currentRelative), out float twistDegrees, out float tanY, out float tanZ);
 		twistViolationDegrees = MathF.Max(0f, MathF.Max(twistDegrees - MathF.Max(twistLowerDegrees, twistUpperDegrees),
 			MathF.Min(twistLowerDegrees, twistUpperDegrees) - twistDegrees));
 		float radius = MathF.Sqrt(tanY * tanY + tanZ * tanZ);
 		swingViolationDegrees = radius < 1e-7f ? 0f
 			: MathF.Max(0f, 4f * (MathF.Atan(radius) - MathF.Atan(LimitRadius(tanY, tanZ, radius, swingYDegrees, swingZDegrees))) * RadiansToDegrees);
-	}
-
-	/// <summary>
-	/// The child rotation in the connected body's frame nearest to <paramref name="currentRelative"/> that the limits allow:
-	/// twist clamped into its range and swing pulled back onto the cone along its own direction. A rotation already inside
-	/// the limits is returned unchanged.
-	/// </summary>
-	internal static Quaternion Clamp(Quaternion childFrame, Quaternion referenceRelative, Quaternion currentRelative,
-		float twistLowerDegrees, float twistUpperDegrees, float swingYDegrees, float swingZDegrees)
-	{
-		Quaternion q = JointSpace(childFrame, referenceRelative, currentRelative);
-		Split(q, out float twistDegrees, out Quaternion twist, out float tanY, out float tanZ);
-		float clampedTwist = MathF.Min(MathF.Max(twistDegrees, MathF.Min(twistLowerDegrees, twistUpperDegrees)), MathF.Max(twistLowerDegrees, twistUpperDegrees));
-		float radius = MathF.Sqrt(tanY * tanY + tanZ * tanZ);
-		float limitRadius = radius < 1e-7f ? radius : LimitRadius(tanY, tanZ, radius, swingYDegrees, swingZDegrees);
-		if (clampedTwist == twistDegrees && radius <= limitRadius) return currentRelative;
-
-		if (clampedTwist != twistDegrees)
-		{
-			float half = clampedTwist * DegreesToRadians * 0.5f;
-			twist = new Quaternion(MathF.Sin(half), 0f, 0f, MathF.Cos(half));
-		}
-		if (radius > limitRadius)
-		{
-			tanY *= limitRadius / radius;
-			tanZ *= limitRadius / radius;
-		}
-		// A tan-quarter vector t is the swing (0, 2t, 1 - |t|^2) / (1 + |t|^2).
-		float squared = tanY * tanY + tanZ * tanZ;
-		var swing = new Quaternion(0f, 2f * tanY / (1f + squared), 2f * tanZ / (1f + squared), (1f - squared) / (1f + squared));
-		Quaternion clamped = swing * twist;
-		return Quaternion.Normalize(referenceRelative * childFrame * Quaternion.Conjugate(clamped) * Quaternion.Conjugate(childFrame));
 	}
 
 	/// <summary>PhysX's qB2qA with cA2w = child * frame and cB2w = connected * reference * frame, on the w &gt;= 0 hemisphere.</summary>
@@ -73,10 +41,10 @@ internal static class D6JointLimits
 	}
 
 	/// <summary>Ps::separateSwingTwist: twist about X, then the swing's tan-quarter-angle components about Y and Z.</summary>
-	private static void Split(Quaternion q, out float twistDegrees, out Quaternion twist, out float tanY, out float tanZ)
+	private static void Split(Quaternion q, out float twistDegrees, out float tanY, out float tanZ)
 	{
 		float twistLength = MathF.Sqrt(q.X * q.X + q.W * q.W);
-		twist = twistLength > 1e-6f ? new Quaternion(q.X / twistLength, 0f, 0f, q.W / twistLength) : Quaternion.Identity;
+		Quaternion twist = twistLength > 1e-6f ? new Quaternion(q.X / twistLength, 0f, 0f, q.W / twistLength) : Quaternion.Identity;
 		twistDegrees = 2f * MathF.Atan2(twist.X, twist.W) * RadiansToDegrees;
 		Quaternion swing = q * Quaternion.Conjugate(twist);
 		if (swing.W < 0f) swing = Quaternion.Negate(swing);

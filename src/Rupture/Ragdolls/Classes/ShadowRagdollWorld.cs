@@ -109,8 +109,6 @@ internal static partial class ShadowRagdollWorld
 	private const float MaximumWeaponBoxDimension = 3f;
 	private const float DetachedEffectPendingLifetime = 3f;
 	private const float LaunchProbeSeconds = 0.1f;
-	private const int SettleInStepCount = 3;
-	private const float SettleInMinimumSpeed = 1f;
 	private const float PredictedWeaponWakeDistance = 1.5f;
 	private const float LocalGibPendingLifetime = 10f;
 	private const float DetachedEffectMaximumDynamicDuration = 5f;
@@ -311,20 +309,8 @@ internal static partial class ShadowRagdollWorld
 		internal int LaunchPeakStep;
 		internal string LaunchWakeJoints;
 		internal string LaunchWakeSurroundings;
-		/// <summary>Debug launch probe: joint state and environment penetration when its simulation starts, the steps the
-		/// settle-in cap ran and the largest speed it removed.</summary>
-		internal string LaunchStartState;
-		internal int LaunchSettleInSteps;
-		internal float LaunchSettleInRemoved;
-		internal ShadowBody LaunchSettleInBody;
-		/// <summary>Steps left in which a client corpse taken over from the authority's pose has its body speeds capped.</summary>
-		internal int SettleInSteps;
-		/// <summary>Speed (m/s) the point impulses since the settle-in began can give the bodies they hit.</summary>
-		internal float SettleInImpulseSpeed;
 		internal HashSet<Transform> RebuildSeveredBones; // set only while a handoff adoption rebuilds the core rig
 	}
-
-	private static readonly Collider[] PenetrationProbeHits = new Collider[32];
 
 	private sealed class PendingColliderDisable
 	{
@@ -349,8 +335,6 @@ internal static partial class ShadowRagdollWorld
 	private static readonly List<Vector3> ActiveRigCenters = new List<Vector3>();
 	private static readonly List<ShadowRig> ImpactWakeQueue = new List<ShadowRig>();
 	private static readonly HashSet<ShadowRig> ImpactWakeVisited = new HashSet<ShadowRig>();
-	private static readonly Dictionary<ShadowBody, Pose> RelaxOriginalPoses = new Dictionary<ShadowBody, Pose>();
-	private static readonly HashSet<ShadowBody> RelaxPlacedBodies = new HashSet<ShadowBody>();
 	/// <summary>Source bounds of the rig whose settled neighbors <see cref="QueueTouchingSettledNeighbors"/> is scanning.</summary>
 	private static readonly List<Bounds> NeighborWakeSourceBounds = new List<Bounds>(32);
 	/// <summary>Neighbors whose rig centers are farther apart than this cannot touch: a humanoid rig spans under 2.5 m from any of its bones, so two reach 5 m plus the contact margin.</summary>
@@ -868,14 +852,7 @@ internal static partial class ShadowRagdollWorld
 			{
 				bool authorityPlayback = RagdollCoordinator.IsAuthorityPlaybackActive(rig.Corpse);
 				using (TraceMainThread(MainThreadStage.PoseSync))
-				{
-					if (rig.SettleInSteps > 0)
-					{
-						if (authorityPlayback) rig.SettleInSteps = 0;
-						else ApplySettleIn(rig);
-					}
 					if (!authorityPlayback) SyncNativeFromProxy(rig);
-				}
 				using (TraceMainThread(MainThreadStage.SleepAndWeaponState))
 				{
 					if (!authorityPlayback) UpdateIndependentWeaponState(rig);
@@ -1200,7 +1177,6 @@ internal static partial class ShadowRagdollWorld
 			if (binding.Proxy.isKinematic) return false;
 			binding.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
 			RecordLaunchImpulse(binding, impulse, authorityEvent);
-			NoteSettleInImpulse(binding, impulse);
 			return true;
 		}
 		if (nativeBody == null || nativeBody.isKinematic) return false;
@@ -1815,7 +1791,6 @@ internal static partial class ShadowRagdollWorld
 
 		body.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
 		RecordLaunchImpulse(body, impulse, authorityEvent: false);
-		NoteSettleInImpulse(body, impulse);
 		bodyPath = body.Path;
 		bodyName = body.NativeTransform != null ? body.NativeTransform.name : body.Path;
 		localPoint = body.Proxy.transform.InverseTransformPoint(worldPoint);
@@ -1841,7 +1816,6 @@ internal static partial class ShadowRagdollWorld
 			return false;
 		}
 		weapon.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
-		NoteSettleInImpulse(weapon, impulse);
 		bodyPath = WeaponPath;
 		bodyName = weapon.NativeTransform != null ? weapon.NativeTransform.name : WeaponPath;
 		localPoint = weapon.NativeTransform != null ? weapon.NativeTransform.InverseTransformPoint(worldPoint) : Vector3.zero;
@@ -2101,8 +2075,6 @@ internal static partial class ShadowRagdollWorld
 			return false;
 		}
 
-		// The settle-in cap only knows point impulses; it must not throttle an explosion.
-		rig.SettleInSteps = 0;
 		bool independentWeaponOnly = !rig.Active || IsHandoffHeld(corpse);
 		foreach (ShadowBody body in rig.Bodies)
 		{
@@ -2247,7 +2219,6 @@ internal static partial class ShadowRagdollWorld
 		ImpactWakeQueue.Add(primary);
 		ImpactWakeVisited.Add(primary);
 		StartLaunchProbe(primary, authority: true);
-		MeasureLaunchStart(primary);
 		for (int queueIndex = 0; queueIndex < ImpactWakeQueue.Count; queueIndex++)
 		{
 			ShadowRig rig = ImpactWakeQueue[queueIndex];
@@ -2330,11 +2301,31 @@ internal static partial class ShadowRagdollWorld
 		return corpse != null && !IsHandoffHeld(corpse) && RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) && TryWakeFromImpact(rig);
 	}
 
+	/// <summary>
+	/// Activates a client corpse the authority woke without simulating it: its bodies stay kinematic in their settled pose
+	/// until authority playback takes them over. Used when local corpse prediction is off, because local dynamics starting
+	/// from the authority's resting pose would release the error the authority's coarser steps left in it.
+	/// </summary>
+	internal static bool HoldForPlayback(Corpse corpse)
+	{
+		if (corpse == null || IsHandoffHeld(corpse) || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) || rig.Root == null) return false;
+		if (rig.Active) return true;
+		if (!rig.Settled && !rig.Dormant) return false;
+		rig.Root.SetActive(true);
+		SetRigCollisionEnabled(rig, true);
+		rig.Settled = false;
+		rig.Dormant = false;
+		rig.Active = true;
+		rig.IgnoreNativeStopped = true;
+		rig.SleepingSteps = 0;
+		rig.StartedAt = Time.realtimeSinceStartup;
+		return true;
+	}
+
 	internal static bool BeginLocalPrediction(Corpse corpse, bool independentWeaponOnly)
 	{
 		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig)) return false;
 		if (independentWeaponOnly) return TryWakeIndependentWeapon(rig, out _);
-		bool fromAuthorityPose = HasKinematicCoreBody(rig);
 		if (IsHandoffHeld(corpse) || !TryWakeFromImpact(rig)) return false;
 		StartLaunchProbe(rig, authority: false);
 
@@ -2342,13 +2333,6 @@ internal static partial class ShadowRagdollWorld
 		// event must undo that ownership immediately, before its force is queued.
 		rig.Root.SetActive(true);
 		SetRigCollisionEnabled(rig, true);
-		if (fromAuthorityPose)
-		{
-			RelaxJointError(rig);
-			rig.SettleInSteps = SettleInStepCount;
-			rig.SettleInImpulseSpeed = 0f;
-		}
-		MeasureLaunchStart(rig);
 		foreach (ShadowBody body in rig.CoreBodies)
 		{
 			if (body?.Proxy == null || rig.PermanentlyDisabledBodies.Contains(body)) continue;
@@ -2369,66 +2353,6 @@ internal static partial class ShadowRagdollWorld
 		rig.SleepingSteps = 0;
 		rig.StartedAt = Time.realtimeSinceStartup;
 		return true;
-	}
-
-	private static bool HasKinematicCoreBody(ShadowRig rig)
-	{
-		foreach (ShadowBody body in rig.CoreBodies)
-		{
-			if (body?.Proxy != null && !rig.PermanentlyDisabledBodies.Contains(body) && body.Proxy.isKinematic) return true;
-		}
-		return false;
-	}
-
-	/// <summary>
-	/// Puts a client corpse into a joint state its own solver accepts before local prediction simulates it. The authority
-	/// rests corpses under coarse steps, which leave anchor gaps and limit overshoot its solver tolerates; the client's fine
-	/// steps would correct that error within a step or two at unbounded speed and launch the limbs. Walking out from the
-	/// root bodies, each child keeps its original rotation relative to its parent, clamped into the joint limits, and is
-	/// placed so its anchor meets the parent's. Velocities are left as they are.
-	/// </summary>
-	private static void RelaxJointError(ShadowRig rig)
-	{
-		RelaxOriginalPoses.Clear();
-		RelaxPlacedBodies.Clear();
-		foreach (ShadowBody body in rig.CoreBodies)
-		{
-			if (body?.Proxy == null) continue;
-			RelaxOriginalPoses[body] = new Pose(body.Proxy.position, body.Proxy.rotation);
-			if (!HasParentJoint(rig, body)) RelaxPlacedBodies.Add(body);
-		}
-		bool placedAny = true;
-		while (placedAny)
-		{
-			placedAny = false;
-			foreach (ExternalJointBinding binding in rig.ExternalJoints)
-			{
-				ShadowBody child = binding.Body;
-				ShadowBody parent = binding.ConnectedBody;
-				if (child == null || parent == null || RelaxPlacedBodies.Contains(child) || !RelaxPlacedBodies.Contains(parent)) continue;
-				RelaxPlacedBodies.Add(child);
-				placedAny = true;
-				CharacterJoint joint = binding.NativeJoint;
-				if (joint == null || child.Proxy == null || parent.Proxy == null || rig.PermanentlyDisabledBodies.Contains(child) ||
-					!RelaxOriginalPoses.TryGetValue(child, out Pose childPose) || !RelaxOriginalPoses.TryGetValue(parent, out Pose parentPose)) continue;
-				System.Numerics.Quaternion relative = D6JointLimits.Clamp(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
-					ToNumerics(binding.AdmissionRelativeRotation), ToNumerics(Quaternion.Inverse(parentPose.rotation) * childPose.rotation),
-					joint.lowTwistLimit.limit, joint.highTwistLimit.limit, joint.swing1Limit.limit, joint.swing2Limit.limit);
-				Quaternion parentRotation = parent.Proxy.rotation;
-				Quaternion rotation = parentRotation * new Quaternion(relative.X, relative.Y, relative.Z, relative.W);
-				child.Proxy.rotation = rotation;
-				child.Proxy.position = parent.Proxy.position + parentRotation * joint.connectedAnchor - rotation * joint.anchor;
-			}
-		}
-	}
-
-	private static bool HasParentJoint(ShadowRig rig, ShadowBody body)
-	{
-		foreach (ExternalJointBinding binding in rig.ExternalJoints)
-		{
-			if (ReferenceEquals(binding.Body, body) && binding.ConnectedBody != null) return true;
-		}
-		return false;
 	}
 
 	internal static bool TryGetCorpse(string profileId, out Corpse corpse)
@@ -2588,7 +2512,6 @@ internal static partial class ShadowRagdollWorld
 			return true;
 		}
 
-		binding.Rig.SettleInSteps = 0;
 		ApplyForce(binding.Proxy, operation, force, point, scalar, radius, upwardsModifier, mode);
 		RagdollCoordinator.RecordLocalForcePrediction(binding.Rig.Corpse, binding.Path, operation,
 			force, point, scalar, radius, upwardsModifier, mode);
@@ -2610,7 +2533,6 @@ internal static partial class ShadowRagdollWorld
 			}
 			else if (!binding.Rig.Active) return false;
 			if (binding.Proxy.isKinematic) return false;
-			binding.Rig.SettleInSteps = 0;
 			ApplyForce(binding.Proxy, operation, force, point, scalar, radius, upwardsModifier, mode);
 			return true;
 		}
@@ -4118,83 +4040,8 @@ internal static partial class ShadowRagdollWorld
 		rig.LaunchPeakBody = null;
 		rig.LaunchSteps = 0;
 		rig.LaunchPeakStep = 0;
-		rig.LaunchStartState = null;
-		rig.LaunchSettleInSteps = 0;
-		rig.LaunchSettleInRemoved = 0f;
-		rig.LaunchSettleInBody = null;
 		rig.LaunchWakeJoints = MeasureWakeJoints(rig);
 		rig.LaunchWakeSurroundings = DescribeWakeSurroundings(rig);
-	}
-
-	/// <summary>Debug: the joint state and environment penetration a probe's simulation starts from (after any relaxation).</summary>
-	private static void MeasureLaunchStart(ShadowRig rig)
-	{
-		if (rig == null || rig.LaunchProbeUntil <= 0f || rig.LaunchStartState != null) return;
-		rig.LaunchStartState = $"joints:{DescribeJointState(rig)}/{DescribeEnvironmentPenetration(rig)}";
-	}
-
-	/// <summary>Debug: the deepest overlap of a core body's colliders, placed at the proxy pose, with local environment colliders.</summary>
-	private static string DescribeEnvironmentPenetration(ShadowRig rig)
-	{
-		float deepest = 0f;
-		string deepestBody = "none";
-		int measured = 0;
-		foreach (ShadowBody body in rig.CoreBodies)
-		{
-			if (body?.Proxy == null || body.NativeTransform == null || rig.PermanentlyDisabledBodies.Contains(body)) continue;
-			Quaternion toProxy = body.Proxy.rotation * Quaternion.Inverse(body.NativeTransform.rotation);
-			foreach (Collider collider in body.NativeColliders)
-			{
-				if (collider == null) continue;
-				Vector3 position = body.Proxy.position + toProxy * (collider.transform.position - body.NativeTransform.position);
-				Quaternion rotation = toProxy * collider.transform.rotation;
-				int count = Physics.OverlapSphereNonAlloc(position, 0.6f, PenetrationProbeHits, _localEnvironmentMask, QueryTriggerInteraction.Ignore);
-				measured++;
-				for (int index = 0; index < count; index++)
-				{
-					Collider other = PenetrationProbeHits[index];
-					if (other == null || other.attachedRigidbody != null && BodiesByNative.ContainsKey(other.attachedRigidbody)) continue;
-					if (!Physics.ComputePenetration(collider, position, rotation, other, other.transform.position, other.transform.rotation, out _, out float distance) ||
-						distance <= deepest) continue;
-					deepest = distance;
-					deepestBody = DescribeBody(body);
-				}
-			}
-		}
-		return $"environmentPenMm:{deepest * 1000f:F1}@{deepestBody}/colliders:{measured}";
-	}
-
-	/// <summary>Speed the settle-in cap allows for a point impulse on <paramref name="body"/>.</summary>
-	private static void NoteSettleInImpulse(ShadowBody body, Vector3 impulse)
-	{
-		ShadowRig rig = body?.Rig;
-		if (rig == null || rig.SettleInSteps <= 0 || body.Native == null || body.Native.mass <= 0f) return;
-		rig.SettleInImpulseSpeed += impulse.magnitude / body.Native.mass;
-	}
-
-	/// <summary>
-	/// Caps body speeds in a client corpse's first steps after taking it over from the authority's pose at what its point
-	/// impulses can explain (at least 1 m/s). Error the authority's coarse steps left in that pose (anchor gaps, limit
-	/// overshoot, contact penetration) is then corrected as a small position change instead of a launch. Radial impulses and
-	/// forces end the window, since the cap cannot account for them.
-	/// </summary>
-	private static void ApplySettleIn(ShadowRig rig)
-	{
-		rig.SettleInSteps--;
-		float cap = Mathf.Max(SettleInMinimumSpeed, rig.SettleInImpulseSpeed);
-		bool probing = rig.LaunchProbeUntil > 0f;
-		foreach (ShadowBody body in rig.Bodies)
-		{
-			if (body?.Proxy == null || body.Proxy.isKinematic || rig.PermanentlyDisabledBodies.Contains(body)) continue;
-			Vector3 velocity = body.Proxy.velocity;
-			float speed = velocity.magnitude;
-			if (speed <= cap) continue;
-			body.Proxy.velocity = velocity * (cap / speed);
-			if (!probing || speed - cap <= rig.LaunchSettleInRemoved) continue;
-			rig.LaunchSettleInRemoved = speed - cap;
-			rig.LaunchSettleInBody = body;
-		}
-		if (probing) rig.LaunchSettleInSteps++;
 	}
 
 	/// <summary>Debug: records each joint's anchor gap and limit excess at a probe's wake and returns the rig's worst.</summary>
@@ -4323,8 +4170,7 @@ internal static partial class ShadowRagdollWorld
 			$"firstBody={rig.LaunchFirstBody ?? "none"}, massKg={rig.LaunchFirstMass:F1}, impulseSpeedMs={impulseSpeed:F2}, " +
 			$"peakSpeedMs={rig.LaunchPeakSpeed:F2}, peakBody={(rig.LaunchPeakBody != null ? DescribeBody(rig.LaunchPeakBody) : "none")}, " +
 			$"peakUpMs={rig.LaunchPeakUp:F2}, peakStep={rig.LaunchPeakStep}/{rig.LaunchSteps}, peakJoint={DescribePeakJoint(rig)}, " +
-			$"wakeJoints={rig.LaunchWakeJoints}, start={rig.LaunchStartState ?? "none"}, settleIn=steps:{rig.LaunchSettleInSteps}/removedMs:{rig.LaunchSettleInRemoved:F2}@" +
-			$"{(rig.LaunchSettleInBody != null ? DescribeBody(rig.LaunchSettleInBody) : "none")}, {rig.LaunchWakeSurroundings}, authorityPlayback={authorityPlayback}, windowMs={LaunchProbeSeconds * 1000f:F0}.");
+			$"wakeJoints={rig.LaunchWakeJoints}, {rig.LaunchWakeSurroundings}, authorityPlayback={authorityPlayback}, windowMs={LaunchProbeSeconds * 1000f:F0}.");
 		rig.LaunchProbeUntil = 0f;
 		rig.LaunchPeakBody = null;
 	}

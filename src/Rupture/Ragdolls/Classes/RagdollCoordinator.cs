@@ -284,6 +284,12 @@ internal static partial class RagdollCoordinator
 	internal static bool IsRemoteClient => MultiplayerRuntime.Current.IsRemoteClient;
 	/// <summary>Live role flag: this client's authority runs no compatible Rupture, so only local presentation is allowed (see <see cref="IMultiplayerRuntime.IsLocalOnlyClient"/>).</summary>
 	internal static bool IsLocalOnlyClient => MultiplayerRuntime.Current.IsLocalOnlyClient;
+	/// <summary>
+	/// Remote clients simulate their own hits on corpses until authority motion takes over (the default). When off, a client
+	/// never simulates a hit on a corpse: its own and the authority's impacts are not applied locally, and network wakes hold
+	/// the corpse kinematic until playback arrives, so every reaction after the death fall is the authority's.
+	/// </summary>
+	private static bool CorpsePredictionEnabled => RuptureConfiguration.CorpsePrediction?.Value ?? true;
 
 	internal static bool IsNetworkAuthority => MultiplayerRuntime.Current.IsNetworkAuthority;
 	internal static bool HasAuthorityPlayback => IsRemoteClient && PendingPoseSnapshotStates.Count != 0;
@@ -949,7 +955,7 @@ internal static partial class RagdollCoordinator
 
 	private static bool BeginLocalPrediction(RagdollState state, bool independentWeaponOnly)
 	{
-		if (!IsRemoteClient || state?.Corpse == null) return false;
+		if (!IsRemoteClient || state?.Corpse == null || !CorpsePredictionEnabled) return false;
 		if (!independentWeaponOnly && IsHeld(state)) return false;
 		if (!independentWeaponOnly && IsStopped(state))
 		{
@@ -1654,6 +1660,8 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
+		// Without prediction the authority's playback carries this motion.
+		if (!CorpsePredictionEnabled) return;
 		if (ConsumePredictedPointImpulse(state, packet))
 		{
 			state.EchoesMatched++;
@@ -1690,6 +1698,7 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
+		if (!CorpsePredictionEnabled) return;
 		if (ConsumePredictedRadialImpulse(state, packet))
 		{
 			state.EchoesMatched++;
@@ -1728,6 +1737,7 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
+		if (!CorpsePredictionEnabled) return;
 		if (ConsumePredictedShadowForce(state, packet))
 		{
 			state.EchoesMatched++;
@@ -2602,9 +2612,9 @@ internal static partial class RagdollCoordinator
 				state.PendingShadowWakes.RemoveAt(index);
 				continue;
 			}
-			bool woke = pending.Packet.ReactivateSettled != 0
-				? state.Corpse != null && ShadowRagdollWorld.WakeFromNetwork(state.Corpse)
-				: state.Corpse != null && ShadowRagdollWorld.Wake(state.Corpse);
+			bool woke = state.Corpse != null && (!CorpsePredictionEnabled ? ShadowRagdollWorld.HoldForPlayback(state.Corpse)
+				: pending.Packet.ReactivateSettled != 0 ? ShadowRagdollWorld.WakeFromNetwork(state.Corpse)
+				: ShadowRagdollWorld.Wake(state.Corpse));
 			if (woke)
 			{
 				state.PendingShadowWakes.RemoveAt(index);
