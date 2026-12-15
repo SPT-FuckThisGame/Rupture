@@ -716,6 +716,8 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
         var native = body.Native.gameObject.AddComponent<CharacterJoint>(); native.connectedBody = connected.Native;
         var fixture = new FixtureJoint(body, connected, native); _joints.Add(fixture); j = fixture; return true;
     }
+    public bool TryCreateJoint(Joint n, IExternalPhysicsBody b, IExternalPhysicsBody c, Quaternion r, out IExternalPhysicsJoint j, out string f)
+        => TryCreateJoint(n, b, c, out j, out f);
     public void DestroyJoint(IExternalPhysicsJoint joint)
     { var fixture = (FixtureJoint)joint; _joints.Remove(fixture); UnityEngine.Object.DestroyImmediate(fixture.Native); }
     public void IgnoreCollision(Collider a, Collider b) { }

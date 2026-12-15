@@ -98,6 +98,8 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
         { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((HeadWoundData)packet); });
         evt.Manager.RegisterPacket<RagdollStartPacket>(packet =>
         { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollStartData)packet); });
+        evt.Manager.RegisterPacket<RagdollJointReferencePacket>(packet =>
+        { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollJointReferenceData)packet); });
         evt.Manager.RegisterPacket<RagdollPointImpulsePacket>(packet =>
         { if (FikaImpactNetwork.ServerCompatible) RagdollCoordinator.Receive((RagdollPointImpulseData)packet); });
         evt.Manager.RegisterPacket<RagdollRadialImpulsePacket>(packet =>
@@ -146,6 +148,12 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
     {
         if (!HasServer) return;
         RagdollStartPacket packet = data;
+        FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+    }
+    public void Send(ref RagdollJointReferenceData data, bool unreliable = false)
+    {
+        if (!HasServer) return;
+        RagdollJointReferencePacket packet = data;
         FikaImpactNetwork.Broadcast(ref packet, unreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
     }
     public void Send(ref RagdollWakeData data, bool unreliable = false)

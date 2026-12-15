@@ -945,14 +945,19 @@ internal sealed class JointSnapshot
 		}
 	}
 
-	internal static JointSnapshot Capture(Joint joint, ulong body, ulong connected)
+	internal static JointSnapshot Capture(Joint joint, ulong body, ulong connected) => Capture(joint, body, connected,
+		joint.connectedBody != null ? Quaternion.Inverse(joint.connectedBody.rotation) * joint.transform.rotation : joint.transform.rotation);
+
+	/// <summary>
+	/// Captures <paramref name="joint"/> with its limits centred on <paramref name="connectedRelativeRotation"/>: the child body's
+	/// rotation in the connected body's frame (in world space without a connected body). PhysX, like Unity, measures twist and
+	/// swing from the relative rotation the joint frames encode, so this pose is where the joint sits at zero.
+	/// </summary>
+	internal static JointSnapshot Capture(Joint joint, ulong body, ulong connected, Quaternion connectedRelativeRotation)
 	{
 		Quaternion childFrameRotation = JointFrame(joint.axis, joint is CharacterJoint character ? character.swingAxis : Vector3.up);
 		NativeApi.Pose childPose = new NativeApi.Pose(joint.anchor, childFrameRotation);
-		Quaternion worldFrameRotation = joint.transform.rotation * childFrameRotation;
-		Quaternion connectedFrameRotation = joint.connectedBody != null
-			? Quaternion.Inverse(joint.connectedBody.rotation) * worldFrameRotation
-			: worldFrameRotation;
+		Quaternion connectedFrameRotation = connectedRelativeRotation * childFrameRotation;
 		NativeApi.Pose connectedPose = new NativeApi.Pose(joint.connectedAnchor, connectedFrameRotation);
 		float breakForce = float.IsInfinity(joint.breakForce) ? float.MaxValue : joint.breakForce;
 		float breakTorque = float.IsInfinity(joint.breakTorque) ? float.MaxValue : joint.breakTorque;

@@ -232,6 +232,12 @@ public interface IExternalPhysicsRuntime : IDisposable
 	bool TryCreateRoundedBoxBody(Rigidbody nativeBody, IReadOnlyList<Collider> sourceColliders, ExternalRoundedBoxShape roundedBox, uint ownerGroup, bool kinematic, out IExternalPhysicsBody body, out string failure);
 	bool TryCreateBoxBody(Rigidbody nativeBody, IReadOnlyList<Collider> sourceColliders, ExternalBoxShape box, uint ownerGroup, bool kinematic, out IExternalPhysicsBody body, out string failure);
 	bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, out IExternalPhysicsJoint joint, out string failure);
+	/// <summary>
+	/// Creates <paramref name="nativeJoint"/>'s external twin with its limits centred on <paramref name="connectedRelativeRotation"/>
+	/// (the child body's rotation in the connected body's frame, or in world space without one) instead of the bodies' current pose.
+	/// </summary>
+	bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, Quaternion connectedRelativeRotation,
+		out IExternalPhysicsJoint joint, out string failure);
 	void IgnoreCollision(Collider left, Collider right);
 	void DestroyJoint(IExternalPhysicsJoint joint);
 	void DestroyBody(IExternalPhysicsBody body);

@@ -195,6 +195,9 @@ internal static partial class RagdollCoordinator
 		internal int AuthorityFramesSkippedAtTakeover;
 		internal int LocalPredictionEpisodes;
 		internal int LocalPredictionHits;
+		/// <summary>Authority core-body capture rotations (remote clients): the pose its joint limits are centred on.</summary>
+		internal Quaternion[] AuthorityJointReference;
+		internal bool JointReferenceSent;
 		internal uint AuthorityPlaybackSequenceBarrier;
 		internal uint LastAppliedAuthoritySnapshotSequence;
 		internal int PoseSnapshotsSent;
@@ -1499,6 +1502,69 @@ internal static partial class RagdollCoordinator
 		return false;
 	}
 
+	/// <summary>
+	/// Stores the authority's joint capture pose for this death and recentres an already built client rig on it. Accepted for
+	/// any ownership epoch: the joints belong to the death, not to whoever simulates it.
+	/// </summary>
+	internal static void Receive(RagdollJointReferenceData packet)
+	{
+		if (!IsRemoteClient || string.IsNullOrEmpty(packet.ProfileId) || packet.DeathSequence == 0 || packet.Rotations == null ||
+			packet.Rotations.Length == 0 || packet.Rotations.Length > MaximumPoseSnapshotBodies)
+		{
+			return;
+		}
+		foreach (Quaternion rotation in packet.Rotations)
+		{
+			float lengthSquared = rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w;
+			if (!IsFinite(rotation) || (lengthSquared != 0f && Mathf.Abs(lengthSquared - 1f) > 0.01f)) return;
+		}
+		if (RejectRetiredSequence(packet.ProfileId, packet.PlayerId, packet.DeathSequence))
+		{
+			return;
+		}
+		RagdollState state = GetOrCreateState(packet.ProfileId, packet.PlayerId, packet.DeathSequence);
+		if (state.DeathSequence != packet.DeathSequence)
+		{
+			return;
+		}
+		state.AuthorityJointReference = packet.Rotations;
+		if (ShadowRagdollWorld.TryGetCorpse(state.ProfileId, out Corpse corpse))
+		{
+			ShadowRagdollWorld.ApplyAuthorityJointReference(corpse, packet.Rotations);
+		}
+	}
+
+	/// <summary>The authority's joint capture pose for <paramref name="corpse"/>'s death on a remote client; null elsewhere or until it arrives.</summary>
+	internal static Quaternion[] GetAuthorityJointReference(Corpse corpse) =>
+		IsRemoteClient ? GetStateForCorpse(corpse, allowRetired: false)?.AuthorityJointReference : null;
+
+	/// <summary>Publishes the authority rig's joint capture pose once per death, as soon as both the rig and the death identity exist.</summary>
+	internal static void SendJointReference(Corpse corpse)
+	{
+		if (!IsNetworkAuthority) return;
+		SendJointReference(GetStateForCorpse(corpse, allowRetired: false));
+	}
+
+	private static void SendJointReference(RagdollState state)
+	{
+		if (!IsNetworkAuthority || state == null || state.JointReferenceSent || state.PlayerId < 0 || state.DeathSequence == 0 ||
+			state.Corpse == null || !MultiplayerRuntime.Current.HasServer ||
+			!ShadowRagdollWorld.TryGetJointReference(state.Corpse, out Quaternion[] rotations))
+		{
+			return;
+		}
+		RagdollJointReferenceData packet = new RagdollJointReferenceData
+		{
+			PlayerId = state.PlayerId,
+			ProfileId = state.ProfileId,
+			DeathSequence = state.DeathSequence,
+			OwnershipEpoch = state.OwnershipEpoch,
+			Rotations = rotations
+		};
+		MultiplayerRuntime.Current.Send(ref packet);
+		state.JointReferenceSent = true;
+	}
+
 	internal static void Receive(RagdollStartData packet)
 	{
 		if (!IsRemoteClient || string.IsNullOrEmpty(packet.ProfileId) || packet.DeathSequence == 0)
@@ -2137,6 +2203,8 @@ internal static partial class RagdollCoordinator
 		MultiplayerRuntime.Current.Send(ref packet);
 		state.StartSent = true;
 		state.InitialVelocitySent |= hasInitialVelocity;
+		// The rig can be built before the death identity exists; then the reference goes out with the start.
+		SendJointReference(state);
 	}
 
 	private static void SendSettle(RagdollState state)
@@ -3416,6 +3484,8 @@ internal static partial class RagdollCoordinator
 		state.AuthorityFramesSkippedAtTakeover = 0;
 		state.LocalPredictionEpisodes = 0;
 		state.LocalPredictionHits = 0;
+		state.AuthorityJointReference = null;
+		state.JointReferenceSent = false;
 		state.NextPoseSnapshotFailureLogAt = 0f;
 		state.InitialVelocityPending = false;
 		state.InitialVelocityApplied = false;

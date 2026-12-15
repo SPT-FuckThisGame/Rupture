@@ -42,6 +42,7 @@ internal interface IMultiplayerRuntime : IDisposable
     void Send(ref RagdollRadialImpulseData data, bool unreliable = false);
     void Send(ref RagdollSettleData data, bool unreliable = false);
     void Send(ref RagdollStartData data, bool unreliable = false);
+    void Send(ref RagdollJointReferenceData data, bool unreliable = false);
     void Send(ref RagdollWakeData data, bool unreliable = false);
     void Send(ref BloodStreamData data, bool unreliable = false);
     void Send(ref DismembermentData data, bool unreliable = false);

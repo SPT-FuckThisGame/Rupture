@@ -283,6 +283,11 @@ internal static partial class ShadowRagdollWorld
 		internal readonly List<DetachedEffect> DetachedEffects = new List<DetachedEffect>(8);
 		internal readonly HashSet<ShadowBody> PermanentlyDisabledBodies = new HashSet<ShadowBody>();
 		internal readonly List<ExternalJointBinding> ExternalJoints = new List<ExternalJointBinding>(16);
+		/// <summary>
+		/// Authority core-body capture rotations this rig's joints are centred on (remote clients, once received); null while the
+		/// joints are centred on this rig's own capture pose.
+		/// </summary>
+		internal Quaternion[] JointReference;
 		internal HashSet<Transform> RebuildSeveredBones; // set only while a handoff adoption rebuilds the core rig
 	}
 
@@ -2275,6 +2280,7 @@ internal static partial class ShadowRagdollWorld
 		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig)) return false;
 		if (independentWeaponOnly) return TryWakeIndependentWeapon(rig, out _);
 		if (IsHandoffHeld(corpse) || !TryWakeFromImpact(rig)) return false;
+		if (RupturePlugin.Log.IsDebugEnabled) LogPredictionWakeJointOffset(rig);
 
 		// Authority playback makes the complete tracked island kinematic. A local
 		// event must undo that ownership immediately, before its force is queued.
@@ -3422,6 +3428,8 @@ internal static partial class ShadowRagdollWorld
 			RigsByRagdoll[ragdoll] = rig;
 			RigsByCorpse[corpse] = rig;
 			_successfulBuilds++;
+			// Reliable and ahead of the first pose: clients centre their joint limits on this rig's capture pose.
+			RagdollCoordinator.SendJointReference(rig.Corpse);
 			// Do not make remote clients predict until the authority's next completed step
 			// before they receive any server pose. This initial committed pose is cheap,
 			// ordered like every other snapshot, and becomes the playback bootstrap.
@@ -3819,6 +3827,10 @@ internal static partial class ShadowRagdollWorld
 	private static bool TryCloneJoints(ShadowRig rig, out string failure)
 	{
 		failure = null;
+		// A remote client that already has the authority's capture pose centres its limits on it; otherwise the rig uses its own
+		// and ApplyAuthorityJointReference rebuilds the joints when the reference arrives.
+		Quaternion[] reference = RagdollCoordinator.GetAuthorityJointReference(rig.Corpse);
+		rig.JointReference = reference;
 		foreach (CharacterJointSpawner spawner in rig.NativeRagdoll._jointSpawners ?? Array.Empty<CharacterJointSpawner>())
 		{
 			CharacterJoint nativeJoint = spawner?.GetComponent<CharacterJoint>();
@@ -3830,8 +3842,13 @@ internal static partial class ShadowRagdollWorld
 				(rig.PermanentlyDisabledBodies.Contains(severedBody) || connectedBody != null && rig.PermanentlyDisabledBodies.Contains(connectedBody))) continue;
 			if (nativeJoint == null || nativeBody == null || !rig.BodiesByNative.TryGetValue(nativeBody, out ShadowBody body) ||
 				!TryGetConnectedExternalBody(nativeJoint.connectedBody, rig, out IExternalPhysicsBody connected) ||
-				body.Proxy is not ExternalShadowBodyProxy externalBody ||
-				!_externalRuntime.TryCreateJoint(nativeJoint, externalBody.ExternalBody, connected, out IExternalPhysicsJoint externalJoint, out failure))
+				body.Proxy is not ExternalShadowBodyProxy externalBody)
+			{
+				failure = "a native CharacterJoint could not be mapped to the external rig";
+				return false;
+			}
+			Quaternion relative = ResolveJointReference(rig, body, connectedBody, reference);
+			if (!_externalRuntime.TryCreateJoint(nativeJoint, externalBody.ExternalBody, connected, relative, out IExternalPhysicsJoint externalJoint, out failure))
 			{
 				failure = failure ?? "a native CharacterJoint could not be mapped to the external rig";
 				return false;
@@ -3840,8 +3857,7 @@ internal static partial class ShadowRagdollWorld
 			{
 				Joint = externalJoint,
 				NativeJoint = nativeJoint,
-				AdmissionRelativeRotation = connectedBody?.Proxy == null ? body.InitialRotation :
-					Quaternion.Inverse(connectedBody.InitialRotation) * body.InitialRotation,
+				AdmissionRelativeRotation = relative,
 				Body = body,
 				ConnectedBody = connectedBody
 			});
@@ -3849,6 +3865,128 @@ internal static partial class ShadowRagdollWorld
 		// Bound diagnostics to the first four corpse rigs, three snapshots each.
 		if (rig.ExternalGroup <= 4) rig.JointDiagnosticSamples = 3;
 		return true;
+	}
+
+	/// <summary>
+	/// Relative rotation a joint's limits are centred on: the child body's rotation in its connected body's frame at capture (world
+	/// rotation without a connected body). With the authority's <paramref name="reference"/> both rotations are the authority's,
+	/// so a client's limits match the rig that produced the poses it plays; otherwise they are this rig's own capture rotations.
+	/// </summary>
+	private static Quaternion ResolveJointReference(ShadowRig rig, ShadowBody body, ShadowBody connectedBody, Quaternion[] reference)
+	{
+		if (connectedBody == null) return body.InitialRotation;
+		if (reference != null)
+		{
+			int bodyIndex = rig.CoreBodies.IndexOf(body);
+			int connectedIndex = rig.CoreBodies.IndexOf(connectedBody);
+			if (bodyIndex >= 0 && connectedIndex >= 0 && bodyIndex < reference.Length && connectedIndex < reference.Length &&
+				IsReferenceRotation(reference[bodyIndex]) && IsReferenceRotation(reference[connectedIndex]))
+			{
+				return Quaternion.Inverse(reference[connectedIndex]) * reference[bodyIndex];
+			}
+		}
+		return Quaternion.Inverse(connectedBody.InitialRotation) * body.InitialRotation;
+	}
+
+	/// <summary>False for the zero quaternion the authority sends for a core body it did not have.</summary>
+	private static bool IsReferenceRotation(Quaternion rotation) =>
+		rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w > 0.5f;
+
+	/// <summary>
+	/// Core-body capture rotations the joints of <paramref name="corpse"/>'s rig are centred on, by core-body index, for the
+	/// authority to publish. A body the rig lacks is the zero quaternion.
+	/// </summary>
+	internal static bool TryGetJointReference(Corpse corpse, out Quaternion[] rotations)
+	{
+		rotations = null;
+		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) || rig.CoreBodies.Count == 0) return false;
+		if (rig.JointReference != null)
+		{
+			rotations = rig.JointReference;
+			return true;
+		}
+		rotations = new Quaternion[rig.CoreBodies.Count];
+		for (int index = 0; index < rotations.Length; index++)
+		{
+			ShadowBody body = rig.CoreBodies[index];
+			rotations[index] = body != null ? body.InitialRotation : new Quaternion(0f, 0f, 0f, 0f);
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// Recentres a remote client rig's joints on the authority's capture pose when the reference arrives after the rig was built.
+	/// The replacements are created in one owner transaction before the old joints are destroyed; if that fails the rig keeps
+	/// its own joints.
+	/// </summary>
+	internal static void ApplyAuthorityJointReference(Corpse corpse, Quaternion[] reference)
+	{
+		if (!UsingExternalBackend || corpse == null || reference == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) ||
+			ReferenceEquals(rig.JointReference, reference)) return;
+		List<ExternalJointBinding> rebuilt = new List<ExternalJointBinding>(rig.ExternalJoints.Count);
+		List<IExternalPhysicsJoint> replacements = new List<IExternalPhysicsJoint>(rig.ExternalJoints.Count);
+		List<Quaternion> relatives = new List<Quaternion>(rig.ExternalJoints.Count);
+		string failure = null;
+		try
+		{
+			using (IExternalCreationBatch batch = OpenCreationBatch())
+			{
+				foreach (ExternalJointBinding binding in rig.ExternalJoints)
+				{
+					if (binding?.NativeJoint == null || binding.ConnectedBody == null || binding.Body?.Proxy is not ExternalShadowBodyProxy externalBody ||
+						!TryGetConnectedExternalBody(binding.NativeJoint.connectedBody, rig, out IExternalPhysicsBody connected)) continue;
+					Quaternion relative = ResolveJointReference(rig, binding.Body, binding.ConnectedBody, reference);
+					if (!_externalRuntime.TryCreateJoint(binding.NativeJoint, externalBody.ExternalBody, connected, relative,
+						out IExternalPhysicsJoint joint, out failure))
+					{
+						failure = failure ?? "joint creation was rejected";
+						batch?.Abandon();
+						break;
+					}
+					rebuilt.Add(binding);
+					replacements.Add(joint);
+					relatives.Add(relative);
+				}
+			}
+		}
+		catch (Exception exception)
+		{
+			failure = exception.GetType().Name + ": " + exception.Message;
+		}
+		if (failure != null)
+		{
+			foreach (IExternalPhysicsJoint joint in replacements) _externalRuntime.DestroyJoint(joint);
+			RupturePlugin.Log.LogWarning($"RPT authority joint reference could not be applied to {GetCorpseName(rig.NativeRagdoll)}; it keeps its own joints: {failure}");
+			return;
+		}
+		for (int index = 0; index < rebuilt.Count; index++)
+		{
+			_externalRuntime.DestroyJoint(rebuilt[index].Joint);
+			rebuilt[index].Joint = replacements[index];
+			rebuilt[index].AdmissionRelativeRotation = relatives[index];
+		}
+		rig.JointReference = reference;
+	}
+
+	/// <summary>
+	/// Debug: how far the pose a client corpse wakes in sits from its joint limit centres. Beyond the limits the solver forces
+	/// the limbs back within a few steps, so a large value on a resting corpse predicts a visible snap.
+	/// </summary>
+	private static void LogPredictionWakeJointOffset(ShadowRig rig)
+	{
+		float maximum = 0f;
+		string joint = "none";
+		foreach (ExternalJointBinding binding in rig.ExternalJoints)
+		{
+			if (binding?.Body?.Proxy == null || binding.ConnectedBody?.Proxy == null) continue;
+			Quaternion relative = Quaternion.Inverse(binding.ConnectedBody.Proxy.rotation) * binding.Body.Proxy.rotation;
+			float angle = Quaternion.Angle(binding.AdmissionRelativeRotation, relative);
+			if (angle <= maximum) continue;
+			maximum = angle;
+			joint = binding.NativeJoint != null ? binding.NativeJoint.name : binding.Body.Path;
+		}
+		RupturePlugin.Log.LogInfo($"RPT client prediction wake: profile={rig.Corpse?.PlayerProfileID}, maxJointOffsetDeg={maximum:F1}, joint={joint}, " +
+			$"jointReference={(rig.JointReference != null ? "authority" : "local")}.");
 	}
 
 	private static bool TryGetConnectedExternalBody(Rigidbody nativeConnectedBody, ShadowRig rig, out IExternalPhysicsBody connectedBody)

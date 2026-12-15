@@ -38,6 +38,7 @@ internal sealed class StandaloneRuntime : IMultiplayerRuntime
     public void Send(ref RagdollRadialImpulseData data, bool unreliable = false) { }
     public void Send(ref RagdollSettleData data, bool unreliable = false) { }
     public void Send(ref RagdollStartData data, bool unreliable = false) { }
+    public void Send(ref RagdollJointReferenceData data, bool unreliable = false) { }
     public void Send(ref RagdollWakeData data, bool unreliable = false) { }
     public void Send(ref BloodStreamData data, bool unreliable = false) { }
     public void Send(ref DismembermentData data, bool unreliable = false) { }

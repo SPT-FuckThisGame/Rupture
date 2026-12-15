@@ -118,9 +118,13 @@ internal static class PacketCompatibilityTests
     {
         var records = JsonSerializer.Deserialize<Dictionary<string, WireRecord>>(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "FikaProtocol4.json")));
-        var packets = Packets(bridge).Where(t => t.Name != "BotSeverPacket").ToArray();
+        // Packets added after protocol 4 have no frozen bytes; the protocol-18 joint reference is checked as a current ragdoll layout.
+        var packets = Packets(bridge).Where(t => t.Name != "BotSeverPacket" && t.Name != "RagdollJointReferencePacket").ToArray();
         if (!packets.Select(t => t.FullName).SequenceEqual(records.Keys.OrderBy(n => n)))
             throw new Exception("Packet type inventory changed from protocol 4.");
+        Type jointReference = Packets(bridge).Single(t => t.Name == "RagdollJointReferencePacket");
+        CheckCurrentRagdollLayout(jointReference, Populate(jointReference));
+        Console.WriteLine("PASS: protocol-18 joint reference round-trip, ownership epoch and data conversion");
         foreach (var type in packets)
         {
             object wire = Populate(type);

@@ -673,7 +673,15 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		}
 	}
 
-	public bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, out IExternalPhysicsJoint joint, out string failure)
+	public bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, out IExternalPhysicsJoint joint, out string failure) =>
+		TryCreateJoint(nativeJoint, body, connectedBody, null, out joint, out failure);
+
+	public bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, Quaternion connectedRelativeRotation,
+		out IExternalPhysicsJoint joint, out string failure) =>
+		TryCreateJoint(nativeJoint, body, connectedBody, (Quaternion?)connectedRelativeRotation, out joint, out failure);
+
+	private bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, Quaternion? connectedRelativeRotation,
+		out IExternalPhysicsJoint joint, out string failure)
 	{
 		joint = null;
 		failure = null;
@@ -686,7 +694,9 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		{
 			ExternalBody connected = connectedBody as ExternalBody;
 			// The body handles are filled in on the owner, so a joint between bodies of an open batch can be queued.
-			JointSnapshot snapshot = JointSnapshot.Capture(nativeJoint, 0, 0);
+			JointSnapshot snapshot = connectedRelativeRotation.HasValue
+				? JointSnapshot.Capture(nativeJoint, 0, 0, connectedRelativeRotation.Value)
+				: JointSnapshot.Capture(nativeJoint, 0, 0);
 			JointCreationItem item = new JointCreationItem(snapshot, child, connected, !nativeJoint.enableCollision && connected != null);
 			SubmitCreation(item);
 			joint = item.Joint;

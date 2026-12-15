@@ -154,9 +154,11 @@ internal static class ConfigurationTests
                 "disconnect restores original visual preferences and retains local debug choices");
 
             Type helloType = Program.Bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
+            int protocol = (int)Program.Bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true)
+                .GetField("Protocol", BindingFlags.Static | BindingFlags.NonPublic).GetRawConstantValue();
             object hello = Activator.CreateInstance(helloType);
             void Field(string name, object value) => helloType.GetField(name).SetValue(hello, value);
-            Field("Protocol", 17); Field("Version", assembly.GetName().Version.ToString(3)); Field("Session", new string('a', 32));
+            Field("Protocol", protocol); Field("Version", assembly.GetName().Version.ToString(3)); Field("Session", new string('a', 32));
             Field("ConfigurationRevision", 2u); Field("VisualConfiguration", host);
             var writer = new NetDataWriter(); helloType.GetMethod("Write").Invoke(hello, new object[] { writer });
             var reader = new NetDataReader(writer.CopyData());
@@ -164,7 +166,7 @@ internal static class ConfigurationTests
             Check(reader.AvailableBytes == 0 && ((string[])helloType.GetField("VisualConfiguration").GetValue(received)).SequenceEqual(host) &&
                 (uint)helloType.GetField("ConfigurationRevision").GetValue(received) == 2u,
                 "versioned authority hello roundtrips its bounded visual snapshot");
-            writer.Reset(); writer.Put(17); writer.Put(assembly.GetName().Version.ToString(3)); writer.Put(new string('a', 32)); writer.Put(false); writer.Put(1u); writer.Put((byte)255);
+            writer.Reset(); writer.Put(protocol); writer.Put(assembly.GetName().Version.ToString(3)); writer.Put(new string('a', 32)); writer.Put(false); writer.Put(1u); writer.Put((byte)255);
             bool rejected = false;
             try { helloType.GetMethod("Read").Invoke(null, new object[] { new NetDataReader(writer.CopyData()) }); }
             catch (TargetInvocationException exception) when (exception.InnerException is FormatException) { rejected = true; }
