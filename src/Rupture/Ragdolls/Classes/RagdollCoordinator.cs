@@ -198,6 +198,11 @@ internal static partial class RagdollCoordinator
 		/// <summary>Authority core-body capture rotations (remote clients): the pose its joint limits are centred on.</summary>
 		internal Quaternion[] AuthorityJointReference;
 		internal bool JointReferenceSent;
+		/// <summary>Debug echo accounting (remote clients): own predicted events, their echoes matched, authority events applied because nothing matched, and predictions that expired unmatched.</summary>
+		internal int OwnPredictedEvents;
+		internal int EchoesMatched;
+		internal int AuthorityEventsUnmatched;
+		internal int PredictedEchoesExpired;
 		internal uint AuthorityPlaybackSequenceBarrier;
 		internal uint LastAppliedAuthoritySnapshotSequence;
 		internal int PoseSnapshotsSent;
@@ -983,6 +988,7 @@ internal static partial class RagdollCoordinator
 	{
 		if (state == null) return;
 		PrunePredictedEventEchoes(state, Time.realtimeSinceStartup);
+		state.OwnPredictedEvents++;
 		state.PredictedPointImpulses.Add(new PredictedPointImpulse
 		{
 			BodyPath = bodyPath ?? string.Empty,
@@ -1001,6 +1007,7 @@ internal static partial class RagdollCoordinator
 			PredictedPointImpulse predicted = state.PredictedPointImpulses[index];
 			if (now > predicted.ExpiresAt)
 			{
+				state.PredictedEchoesExpired++;
 				state.PredictedPointImpulses.RemoveAt(index);
 				continue;
 			}
@@ -1027,6 +1034,7 @@ internal static partial class RagdollCoordinator
 		RagdollState state = GetStateForCorpse(corpse, allowRetired: true);
 		if (state == null) return;
 		PrunePredictedEventEchoes(state, Time.realtimeSinceStartup);
+		state.OwnPredictedEvents++;
 		state.PredictedShadowForces.Add(new PredictedShadowForce
 		{
 			BodyPath = bodyPath ?? string.Empty,
@@ -1049,6 +1057,7 @@ internal static partial class RagdollCoordinator
 			PredictedShadowForce predicted = state.PredictedShadowForces[index];
 			if (now > predicted.ExpiresAt)
 			{
+				state.PredictedEchoesExpired++;
 				state.PredictedShadowForces.RemoveAt(index);
 				continue;
 			}
@@ -1447,6 +1456,7 @@ internal static partial class RagdollCoordinator
 		if (IsRemoteClient && affectedBodies > 0)
 		{
 			PrunePredictedEventEchoes(state, Time.realtimeSinceStartup);
+			state.OwnPredictedEvents++;
 			state.PredictedRadialImpulses.Add(new PredictedRadialImpulse
 			{
 				Origin = origin,
@@ -1491,6 +1501,7 @@ internal static partial class RagdollCoordinator
 			PredictedRadialImpulse predicted = state.PredictedRadialImpulses[index];
 			if (now > predicted.ExpiresAt)
 			{
+				state.PredictedEchoesExpired++;
 				state.PredictedRadialImpulses.RemoveAt(index);
 				continue;
 			}
@@ -1638,7 +1649,12 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
-		if (ConsumePredictedPointImpulse(state, packet)) return;
+		if (ConsumePredictedPointImpulse(state, packet))
+		{
+			state.EchoesMatched++;
+			return;
+		}
+		state.AuthorityEventsUnmatched++;
 
 		PendingPointImpulse pending = new PendingPointImpulse
 		{
@@ -1669,7 +1685,12 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
-		if (ConsumePredictedRadialImpulse(state, packet)) return;
+		if (ConsumePredictedRadialImpulse(state, packet))
+		{
+			state.EchoesMatched++;
+			return;
+		}
+		state.AuthorityEventsUnmatched++;
 
 		PendingRadialImpulse pending = new PendingRadialImpulse
 		{
@@ -1702,7 +1723,12 @@ internal static partial class RagdollCoordinator
 		{
 			return;
 		}
-		if (ConsumePredictedShadowForce(state, packet)) return;
+		if (ConsumePredictedShadowForce(state, packet))
+		{
+			state.EchoesMatched++;
+			return;
+		}
+		state.AuthorityEventsUnmatched++;
 		state.PendingShadowForces.Add(new PendingShadowForce
 		{
 			Packet = packet,
@@ -1825,6 +1851,8 @@ internal static partial class RagdollCoordinator
 			$"snapped:{state.AuthorityCorrectionsSnapped}/resyncs:{state.AuthorityClockResyncs}/starved:{state.AuthorityStarvedSeconds:F2}s/" +
 			$"catchUp:{state.AuthorityCatchUpSeconds:F2}s/skippedAtTakeover:{state.AuthorityFramesSkippedAtTakeover}/" +
 			$"predictions:{state.LocalPredictionEpisodes}/hits:{state.LocalPredictionHits}/" +
+			$"echoes=own:{state.OwnPredictedEvents}/matched:{state.EchoesMatched}/unmatchedAuthority:{state.AuthorityEventsUnmatched}/" +
+			$"expired:{state.PredictedEchoesExpired}/pending:{state.PredictedPointImpulses.Count + state.PredictedRadialImpulses.Count + state.PredictedShadowForces.Count}/" +
 			$"delay:{state.AuthorityPlaybackClock.DelaySeconds:F3}s/jitter:{state.AuthorityPlaybackClock.JitterSeconds:F3}s.");
 		if (ShadowRagdollWorld.RequiresAuthorityStateBoundary)
 		{
@@ -2128,11 +2156,23 @@ internal static partial class RagdollCoordinator
 	{
 		if (state == null) return;
 		for (int index = state.PredictedPointImpulses.Count - 1; index >= 0; index--)
-			if (now > state.PredictedPointImpulses[index].ExpiresAt) state.PredictedPointImpulses.RemoveAt(index);
+		{
+			if (now <= state.PredictedPointImpulses[index].ExpiresAt) continue;
+			state.PredictedPointImpulses.RemoveAt(index);
+			state.PredictedEchoesExpired++;
+		}
 		for (int index = state.PredictedRadialImpulses.Count - 1; index >= 0; index--)
-			if (now > state.PredictedRadialImpulses[index].ExpiresAt) state.PredictedRadialImpulses.RemoveAt(index);
+		{
+			if (now <= state.PredictedRadialImpulses[index].ExpiresAt) continue;
+			state.PredictedRadialImpulses.RemoveAt(index);
+			state.PredictedEchoesExpired++;
+		}
 		for (int index = state.PredictedShadowForces.Count - 1; index >= 0; index--)
-			if (now > state.PredictedShadowForces[index].ExpiresAt) state.PredictedShadowForces.RemoveAt(index);
+		{
+			if (now <= state.PredictedShadowForces[index].ExpiresAt) continue;
+			state.PredictedShadowForces.RemoveAt(index);
+			state.PredictedEchoesExpired++;
+		}
 	}
 
 	private static void DiscardExpiredPoseSnapshotAssemblies()
@@ -2480,7 +2520,7 @@ internal static partial class RagdollCoordinator
 				if (IsRemoteClient && !BeginLocalPrediction(state,
 					ShadowRagdollWorld.IsIndependentWeaponPath(pending.Packet.BodyPath))) continue;
 				Vector3 worldPoint = binding.Rigidbody.transform.TransformPoint(pending.Packet.LocalPoint);
-				if (ShadowRagdollWorld.TryApplySimulationPointImpulse(binding.Rigidbody, pending.Packet.Impulse, worldPoint))
+				if (ShadowRagdollWorld.TryApplySimulationPointImpulse(binding.Rigidbody, pending.Packet.Impulse, worldPoint, authorityEvent: true))
 				{
 					state.PendingPointImpulses.RemoveAt(index);
 				}
@@ -3486,6 +3526,10 @@ internal static partial class RagdollCoordinator
 		state.LocalPredictionHits = 0;
 		state.AuthorityJointReference = null;
 		state.JointReferenceSent = false;
+		state.OwnPredictedEvents = 0;
+		state.EchoesMatched = 0;
+		state.AuthorityEventsUnmatched = 0;
+		state.PredictedEchoesExpired = 0;
 		state.NextPoseSnapshotFailureLogAt = 0f;
 		state.InitialVelocityPending = false;
 		state.InitialVelocityApplied = false;

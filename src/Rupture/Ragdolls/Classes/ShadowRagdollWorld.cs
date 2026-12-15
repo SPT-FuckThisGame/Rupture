@@ -108,6 +108,7 @@ internal static partial class ShadowRagdollWorld
 	private const float WeaponBoxPadding = 0.01f;
 	private const float MaximumWeaponBoxDimension = 3f;
 	private const float DetachedEffectPendingLifetime = 3f;
+	private const float LaunchProbeSeconds = 0.1f;
 	private const float LocalGibPendingLifetime = 10f;
 	private const float DetachedEffectMaximumDynamicDuration = 5f;
 	private const float DetachedEffectOutwardSpeed = 0.75f;
@@ -288,6 +289,17 @@ internal static partial class ShadowRagdollWorld
 		/// joints are centred on this rig's own capture pose.
 		/// </summary>
 		internal Quaternion[] JointReference;
+		/// <summary>Debug launch probe: local time its window ends, or 0 while idle.</summary>
+		internal float LaunchProbeUntil;
+		internal bool LaunchProbeAuthority;
+		internal int LaunchOwnImpulses;
+		internal int LaunchAuthorityImpulses;
+		internal float LaunchImpulseTotal;
+		internal string LaunchFirstBody;
+		internal float LaunchFirstMass;
+		internal float LaunchPeakSpeed;
+		internal float LaunchPeakUp;
+		internal string LaunchPeakBody;
 		internal HashSet<Transform> RebuildSeveredBones; // set only while a handoff adoption rebuilds the core rig
 	}
 
@@ -838,6 +850,7 @@ internal static partial class ShadowRagdollWorld
 					if (!RagdollCoordinator.IsRemoteClient) UpdateSleepState(rig);
 				}
 				using (TraceMainThread(MainThreadStage.PoseSnapshots)) RagdollCoordinator.SendPoseSnapshot(rig.Corpse);
+				if (rig.LaunchProbeUntil > 0f) SampleLaunchProbe(rig, authorityPlayback);
 			}
 			else if ((rig?.Settled == true || rig?.Dormant == true) && CountAwakeIndependentBodies(rig) > 0)
 			{
@@ -1139,7 +1152,8 @@ internal static partial class ShadowRagdollWorld
 		return nativeBody != null && !nativeBody.isKinematic;
 	}
 
-	internal static bool TryApplySimulationPointImpulse(Rigidbody nativeBody, Vector3 impulse, Vector3 worldPoint)
+	/// <param name="authorityEvent">A client applying an authority impulse its own prediction did not account for (debug launch probe only).</param>
+	internal static bool TryApplySimulationPointImpulse(Rigidbody nativeBody, Vector3 impulse, Vector3 worldPoint, bool authorityEvent = false)
 	{
 		if (nativeBody != null && BodiesByNative.TryGetValue(nativeBody, out ShadowBody binding) && binding?.Rig != null && binding.Proxy != null && !IsHeldCoreBody(binding))
 		{
@@ -1153,6 +1167,7 @@ internal static partial class ShadowRagdollWorld
 			}
 			if (binding.Proxy.isKinematic) return false;
 			binding.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
+			RecordLaunchImpulse(binding, impulse, authorityEvent);
 			return true;
 		}
 		if (nativeBody == null || nativeBody.isKinematic) return false;
@@ -1766,6 +1781,7 @@ internal static partial class ShadowRagdollWorld
 		}
 
 		body.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
+		RecordLaunchImpulse(body, impulse, authorityEvent: false);
 		bodyPath = body.Path;
 		bodyName = body.NativeTransform != null ? body.NativeTransform.name : body.Path;
 		localPoint = body.Proxy.transform.InverseTransformPoint(worldPoint);
@@ -2193,6 +2209,7 @@ internal static partial class ShadowRagdollWorld
 		ImpactWakeVisited.Clear();
 		ImpactWakeQueue.Add(primary);
 		ImpactWakeVisited.Add(primary);
+		StartLaunchProbe(primary, authority: true);
 		for (int queueIndex = 0; queueIndex < ImpactWakeQueue.Count; queueIndex++)
 		{
 			ShadowRig rig = ImpactWakeQueue[queueIndex];
@@ -2280,7 +2297,7 @@ internal static partial class ShadowRagdollWorld
 		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig)) return false;
 		if (independentWeaponOnly) return TryWakeIndependentWeapon(rig, out _);
 		if (IsHandoffHeld(corpse) || !TryWakeFromImpact(rig)) return false;
-		if (RupturePlugin.Log.IsDebugEnabled) LogPredictionWakeJointOffset(rig);
+		StartLaunchProbe(rig, authority: false);
 
 		// Authority playback makes the complete tracked island kinematic. A local
 		// event must undo that ownership immediately, before its force is queued.
@@ -3969,25 +3986,62 @@ internal static partial class ShadowRagdollWorld
 	}
 
 	/// <summary>
-	/// Debug: how far the pose a client corpse wakes in sits from its joint limit centres. Beyond the limits the solver forces
-	/// the limbs back within a few steps, so a large value on a resting corpse predicts a visible snap.
+	/// Debug: opens a launch probe when a hit wakes or keeps a corpse moving. Hits inside its window join it, so a burst is one
+	/// probe. The probe then reports the fastest core body against the speed the impulses alone would give the hit body.
 	/// </summary>
-	private static void LogPredictionWakeJointOffset(ShadowRig rig)
+	private static void StartLaunchProbe(ShadowRig rig, bool authority)
 	{
-		float maximum = 0f;
-		string joint = "none";
-		foreach (ExternalJointBinding binding in rig.ExternalJoints)
-		{
-			if (binding?.Body?.Proxy == null || binding.ConnectedBody?.Proxy == null) continue;
-			Quaternion relative = Quaternion.Inverse(binding.ConnectedBody.Proxy.rotation) * binding.Body.Proxy.rotation;
-			float angle = Quaternion.Angle(binding.AdmissionRelativeRotation, relative);
-			if (angle <= maximum) continue;
-			maximum = angle;
-			joint = binding.NativeJoint != null ? binding.NativeJoint.name : binding.Body.Path;
-		}
-		RupturePlugin.Log.LogInfo($"RPT client prediction wake: profile={rig.Corpse?.PlayerProfileID}, maxJointOffsetDeg={maximum:F1}, joint={joint}, " +
-			$"jointReference={(rig.JointReference != null ? "authority" : "local")}.");
+		if (!RupturePlugin.Log.IsDebugEnabled || rig == null || rig.LaunchProbeUntil > 0f) return;
+		rig.LaunchProbeUntil = Time.realtimeSinceStartup + LaunchProbeSeconds;
+		rig.LaunchProbeAuthority = authority;
+		rig.LaunchOwnImpulses = 0;
+		rig.LaunchAuthorityImpulses = 0;
+		rig.LaunchImpulseTotal = 0f;
+		rig.LaunchFirstBody = null;
+		rig.LaunchFirstMass = 0f;
+		rig.LaunchPeakSpeed = 0f;
+		rig.LaunchPeakUp = 0f;
+		rig.LaunchPeakBody = null;
 	}
+
+	private static void RecordLaunchImpulse(ShadowBody body, Vector3 impulse, bool authorityEvent)
+	{
+		ShadowRig rig = body?.Rig;
+		if (rig == null || rig.LaunchProbeUntil <= 0f) return;
+		if (authorityEvent) rig.LaunchAuthorityImpulses++;
+		else rig.LaunchOwnImpulses++;
+		rig.LaunchImpulseTotal += impulse.magnitude;
+		if (rig.LaunchFirstBody != null) return;
+		rig.LaunchFirstBody = DescribeBody(body);
+		rig.LaunchFirstMass = body.Native != null ? body.Native.mass : 0f;
+	}
+
+	/// <summary>Debug: samples the core bodies after a completed step and reports once the probe window has passed.</summary>
+	private static void SampleLaunchProbe(ShadowRig rig, bool authorityPlayback)
+	{
+		foreach (ShadowBody body in rig.CoreBodies)
+		{
+			if (body?.Proxy == null) continue;
+			Vector3 velocity = body.Proxy.velocity;
+			float speed = velocity.magnitude;
+			if (speed > rig.LaunchPeakSpeed)
+			{
+				rig.LaunchPeakSpeed = speed;
+				rig.LaunchPeakBody = DescribeBody(body);
+			}
+			if (velocity.y > rig.LaunchPeakUp) rig.LaunchPeakUp = velocity.y;
+		}
+		if (Time.realtimeSinceStartup < rig.LaunchProbeUntil) return;
+		float impulseSpeed = rig.LaunchFirstMass > 0f ? rig.LaunchImpulseTotal / rig.LaunchFirstMass : 0f;
+		RupturePlugin.Log.LogInfo($"RPT corpse launch: role={(rig.LaunchProbeAuthority ? "authority" : "client")}, profile={rig.Corpse?.PlayerProfileID}, " +
+			$"impulses=own:{rig.LaunchOwnImpulses}/authority:{rig.LaunchAuthorityImpulses}, totalNs={rig.LaunchImpulseTotal:F1}, " +
+			$"firstBody={rig.LaunchFirstBody ?? "none"}, massKg={rig.LaunchFirstMass:F1}, impulseSpeedMs={impulseSpeed:F2}, " +
+			$"peakSpeedMs={rig.LaunchPeakSpeed:F2}, peakBody={rig.LaunchPeakBody ?? "none"}, peakUpMs={rig.LaunchPeakUp:F2}, " +
+			$"authorityPlayback={authorityPlayback}, windowMs={LaunchProbeSeconds * 1000f:F0}.");
+		rig.LaunchProbeUntil = 0f;
+	}
+
+	private static string DescribeBody(ShadowBody body) => body.NativeTransform != null ? body.NativeTransform.name : body.Path;
 
 	private static bool TryGetConnectedExternalBody(Rigidbody nativeConnectedBody, ShadowRig rig, out IExternalPhysicsBody connectedBody)
 	{
