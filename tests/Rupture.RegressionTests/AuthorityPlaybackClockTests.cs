@@ -39,6 +39,8 @@ internal static class AuthorityPlaybackClockTests
 		RepeatedHeadlessStallIsCoveredAfterTheFirst();
 		LatencyDropJumpsForwardOnce();
 		LatencyRiseSlowsWithoutJumpingBack();
+		LateActivationPlaysFromTheStartAndCatchesUp();
+		VeryLateActivationCatchUpIsBounded();
 	}
 
 	private static void TakeoverWaitsForBufferedState()
@@ -110,6 +112,86 @@ internal static class AuthorityPlaybackClockTests
 		Check(replay.SlowestRate >= 1f - AuthorityPlaybackClock.MaximumSlew - 0.001f, "a latency rise slows playback by at most the slew limit");
 	}
 
+	private static void LateActivationPlaysFromTheStartAndCatchesUp()
+	{
+		CatchUp result = PlayLate(activationDelay: 1f);
+		Check(result.StartedAtFirstFrame, "a corpse activated 1 s late plays the authority stream from its first frame");
+		Check(result.StartLag > 0.8f && result.StartLag < 1f, "the late start trails the target by the activation delay less the playout delay: " + result.StartLag);
+		Check(result.Resyncs == 0 && !result.MovedBackward, "catching up never jumps");
+		Check(result.MaximumRate <= 1f + AuthorityPlaybackClock.CatchUpSlew + 0.001f && result.MaximumRate > 1.29f,
+			"catching up runs at most 30% fast and uses that headroom: " + result.MaximumRate);
+		Check(result.CaughtUpAfter > 2.5f && result.CaughtUpAfter < 6f, "a 1 s lag closes within a few seconds: " + result.CaughtUpAfter);
+	}
+
+	private static void VeryLateActivationCatchUpIsBounded()
+	{
+		CatchUp result = PlayLate(activationDelay: 3f);
+		Check(!result.StartedAtFirstFrame && result.StartLag <= AuthorityPlaybackClock.MaximumCatchUpSeconds + 0.001f,
+			"a 3 s late activation skips ahead to the catch-up limit: " + result.StartLag);
+		Check(result.Resyncs == 0 && result.CaughtUpAfter > 0f, "the bounded catch-up still closes without a jump");
+	}
+
+	/// <summary>Outcome of starting playback late against a steady stream.</summary>
+	private sealed class CatchUp
+	{
+		internal bool StartedAtFirstFrame;
+		internal float StartLag;
+		internal int Resyncs;
+		internal bool MovedBackward;
+		internal float MaximumRate;
+		internal float CaughtUpAfter = -1f;
+	}
+
+	/// <summary>
+	/// Steady 30 Hz stream with 50 ms transit; the corpse becomes playable <paramref name="activationDelay"/> after the
+	/// first arrival and takes over with a catch-up start, as the coordinator does for a death's first takeover.
+	/// </summary>
+	private static CatchUp PlayLate(float activationDelay)
+	{
+		var frames = new List<Frame>();
+		for (int index = 0; index < 450; index++)
+		{
+			float authorityTime = 100f + index * SnapshotInterval;
+			frames.Add(new Frame { AuthorityTime = authorityTime, Arrival = authorityTime - 90f + 0.05f });
+		}
+		var clock = new AuthorityPlaybackClock();
+		var result = new CatchUp();
+		int delivered = 0;
+		int oldest = 0;
+		bool running = false;
+		float startedAt = 0f;
+		float activateAt = frames[0].Arrival + activationDelay;
+		float end = frames[frames.Count - 1].Arrival;
+		for (float now = frames[0].Arrival; now <= end; now += LocalFrame)
+		{
+			while (delivered < frames.Count && frames[delivered].Arrival <= now)
+			{
+				clock.Observe(frames[delivered].Arrival, frames[delivered].AuthorityTime, SnapshotInterval);
+				delivered++;
+			}
+			// The coordinator's buffer keeps 64 frames.
+			oldest = Math.Max(oldest, delivered - 64);
+			float latestPlayable = frames[delivered - 1].AuthorityTime + ExtrapolationLimit;
+			if (!running)
+			{
+				if (now < activateAt) continue;
+				clock.Start(now, frames[oldest].AuthorityTime, latestPlayable, catchUp: true);
+				result.StartedAtFirstFrame = clock.PlaybackTime == frames[0].AuthorityTime;
+				result.StartLag = clock.StartLagSeconds;
+				running = true;
+				startedAt = now;
+				continue;
+			}
+			float before = clock.PlaybackTime;
+			if (clock.Advance(now, latestPlayable)) result.Resyncs++;
+			float moved = clock.PlaybackTime - before;
+			if (moved < -0.0001f) result.MovedBackward = true;
+			if (clock.LastStepSeconds > 0f) result.MaximumRate = Math.Max(result.MaximumRate, moved / clock.LastStepSeconds);
+			if (result.CaughtUpAfter < 0f && clock.TargetTime(now) - clock.PlaybackTime <= 0.05f) result.CaughtUpAfter = now - startedAt;
+		}
+		return result;
+	}
+
 	/// <summary>
 	/// Delivers <paramref name="frames"/> at their arrival times, starts playback as the coordinator does and advances it every
 	/// local frame, recording how far playback ran past the newest arrived frame.
@@ -135,7 +217,7 @@ internal static class AuthorityPlaybackClockTests
 			if (!running)
 			{
 				if (!clock.CanStart(now, frames[0].AuthorityTime)) continue;
-				clock.Start(now, frames[0].AuthorityTime, latestPlayable);
+				clock.Start(now, frames[0].AuthorityTime, latestPlayable, catchUp: false);
 				running = true;
 				startedAt = now;
 				continue;

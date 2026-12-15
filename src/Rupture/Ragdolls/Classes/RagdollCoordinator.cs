@@ -19,7 +19,11 @@ internal static partial class RagdollCoordinator
 	private const int MaximumPoseSnapshotBodies = 64;
 	private const int MaximumUnreliablePoseSnapshotChunkBodies = 14;
 	private const float PoseSnapshotFailureLogIntervalSeconds = 5f;
-	private const int MaximumAuthorityPlaybackFrames = 16;
+	/// <summary>
+	/// Authority frames buffered per corpse. Covers <see cref="AuthorityPlaybackClock.MaximumCatchUpSeconds"/> at the 30 Hz
+	/// publish rate, so a corpse that activates late on this client can still play its stream from the first frame.
+	/// </summary>
+	private const int MaximumAuthorityPlaybackFrames = 64;
 	private const float MaximumAuthorityExtrapolationSeconds = 0.05f;
 	private const float AuthorityCorrectionSeconds = 0.25f;
 	private const float AuthorityCorrectionSnapDistance = 1.5f;
@@ -187,6 +191,10 @@ internal static partial class RagdollCoordinator
 		internal float AuthorityStarvedSeconds;
 		internal float AuthorityMaxTakeoverError;
 		internal float AuthorityMaxTakeoverAngle;
+		internal float AuthorityCatchUpSeconds;
+		internal int AuthorityFramesSkippedAtTakeover;
+		internal int LocalPredictionEpisodes;
+		internal int LocalPredictionHits;
 		internal uint AuthorityPlaybackSequenceBarrier;
 		internal uint LastAppliedAuthoritySnapshotSequence;
 		internal int PoseSnapshotsSent;
@@ -952,11 +960,20 @@ internal static partial class RagdollCoordinator
 			state.Parked = false;
 			ActiveStates.Add(state);
 		}
-		state.AuthorityPlaybackSequenceBarrier = state.LastReceivedPoseSnapshotSequence;
-		ClearAuthorityPlayback(state, advanceBarrier: false);
+		// A burst of hits extends one prediction episode. Moving the barrier on every hit would discard frames that already
+		// carry the first hit and leave the client predicting alone until the burst ends.
+		bool continuing = state.LocalPredictionStartedAt > 0f && !state.AuthorityPlaybackActive;
+		if (!continuing)
+		{
+			state.AuthorityPlaybackSequenceBarrier = state.LastReceivedPoseSnapshotSequence;
+			ClearAuthorityPlayback(state, advanceBarrier: false);
+		}
 		bool begun = ShadowRagdollWorld.BeginLocalPrediction(state.Corpse, independentWeaponOnly);
-		if (begun && !independentWeaponOnly) state.LocalPredictionStartedAt = Time.realtimeSinceStartup;
-		return begun;
+		if (!begun) return false;
+		state.LocalPredictionHits++;
+		if (!continuing) state.LocalPredictionEpisodes++;
+		if (!independentWeaponOnly) state.LocalPredictionStartedAt = Time.realtimeSinceStartup;
+		return true;
 	}
 
 	private static void RecordPredictedPointImpulse(RagdollState state, string bodyPath, Vector3 localPoint, Vector3 impulse)
@@ -1740,6 +1757,8 @@ internal static partial class RagdollCoordinator
 			$"lastSnapshot={state.LastReceivedPoseSnapshotSequence}, terminalBodies={state.PendingPose.Length}, " +
 			$"playback=takeovers:{state.AuthorityTakeovers}/maxTakeoverError:{state.AuthorityMaxTakeoverError:F2}m:{state.AuthorityMaxTakeoverAngle:F0}deg/" +
 			$"snapped:{state.AuthorityCorrectionsSnapped}/resyncs:{state.AuthorityClockResyncs}/starved:{state.AuthorityStarvedSeconds:F2}s/" +
+			$"catchUp:{state.AuthorityCatchUpSeconds:F2}s/skippedAtTakeover:{state.AuthorityFramesSkippedAtTakeover}/" +
+			$"predictions:{state.LocalPredictionEpisodes}/hits:{state.LocalPredictionHits}/" +
 			$"delay:{state.AuthorityPlaybackClock.DelaySeconds:F3}s/jitter:{state.AuthorityPlaybackClock.JitterSeconds:F3}s.");
 		if (ShadowRagdollWorld.RequiresAuthorityStateBoundary)
 		{
@@ -2551,7 +2570,11 @@ internal static partial class RagdollCoordinator
 		{
 			if (!clock.CanStart(now, frames[0].AuthorityTime) ||
 				!ShadowRagdollWorld.TryCaptureMotionSnapshot(state.Corpse, out RagdollPose[] predicted) || predicted.Length == 0) return;
-			clock.Start(now, frames[0].AuthorityTime, latestPlayableTime);
+			// The first takeover of a death may find the stream already running (the corpse activated late here): play it
+			// from its start and catch up rather than joining mid-fall from the death pose.
+			bool firstTakeover = state.AuthorityTakeovers == 0;
+			clock.Start(now, frames[0].AuthorityTime, latestPlayableTime, catchUp: firstTakeover);
+			if (firstTakeover) state.AuthorityCatchUpSeconds = clock.StartLagSeconds;
 			state.AuthorityPlaybackActive = true;
 			state.AuthorityPlaybackLastAppliedTime = float.MinValue;
 			state.LocalPredictionStartedAt = 0f;
@@ -2570,6 +2593,7 @@ internal static partial class RagdollCoordinator
 		while (frames.Count >= 2 && playbackTime >= frames[1].AuthorityTime)
 		{
 			frames.RemoveAt(0);
+			if (justActivated) state.AuthorityFramesSkippedAtTakeover++;
 		}
 		AuthorityPoseFrame reached = frames.Count >= 2 ? frames[1] : frames[0];
 		bool terminalReached = false;
@@ -2587,7 +2611,8 @@ internal static partial class RagdollCoordinator
 			terminalReached = reached.Terminal && ahead >= 0f;
 			if (ahead > 0f && !reached.Terminal)
 			{
-				state.AuthorityStarvedSeconds += clock.LastStepSeconds;
+				// A dormant authority sends nothing until its settle; waiting on a resting pose is not starvation.
+				if (HasAwakeBody(reached.Poses)) state.AuthorityStarvedSeconds += clock.LastStepSeconds;
 				sampled = ExtrapolateAuthorityPoses(reached.Poses, Mathf.Min(ahead, MaximumAuthorityExtrapolationSeconds));
 			}
 			else
@@ -2618,6 +2643,16 @@ internal static partial class RagdollCoordinator
 		if (!terminalReached || correcting) return;
 		if (!ShadowRagdollWorld.ApplyAuthorityPose(state.Corpse, reached.Poses, terminal: true)) return;
 		CompleteAuthoritySettle(state);
+	}
+
+	/// <summary>True when any valid body in the frame is still awake on the authority.</summary>
+	private static bool HasAwakeBody(RagdollPose[] poses)
+	{
+		for (int index = 0; index < poses.Length; index++)
+		{
+			if (poses[index].IsValid != 0 && poses[index].IsSleeping == 0) return true;
+		}
+		return false;
 	}
 
 	/// <summary>
@@ -3377,6 +3412,10 @@ internal static partial class RagdollCoordinator
 		state.AuthorityStarvedSeconds = 0f;
 		state.AuthorityMaxTakeoverError = 0f;
 		state.AuthorityMaxTakeoverAngle = 0f;
+		state.AuthorityCatchUpSeconds = 0f;
+		state.AuthorityFramesSkippedAtTakeover = 0;
+		state.LocalPredictionEpisodes = 0;
+		state.LocalPredictionHits = 0;
 		state.NextPoseSnapshotFailureLogAt = 0f;
 		state.InitialVelocityPending = false;
 		state.InitialVelocityApplied = false;

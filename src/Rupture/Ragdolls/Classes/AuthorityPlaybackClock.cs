@@ -17,6 +17,10 @@ internal sealed class AuthorityPlaybackClock
 	internal const float MaximumDelaySeconds = 0.25f;
 	internal const float ResyncSeconds = 0.3f;
 	internal const float MaximumSlew = 0.15f;
+	/// <summary>Speed-up while a late-started stream catches up, instead of jumping ahead.</summary>
+	internal const float CatchUpSlew = 0.3f;
+	/// <summary>Furthest a catch-up start may trail the target; older frames are skipped.</summary>
+	internal const float MaximumCatchUpSeconds = 2f;
 	private const float SafetySeconds = 0.01f;
 	private const float WindowSeconds = 1f;
 	private const float SteeringSeconds = 0.5f;
@@ -50,6 +54,12 @@ internal sealed class AuthorityPlaybackClock
 
 	/// <summary>Local seconds covered by the last <see cref="Advance"/>.</summary>
 	internal float LastStepSeconds { get; private set; }
+
+	/// <summary>True while a catch-up start still trails the target by more than <see cref="ResyncSeconds"/>.</summary>
+	internal bool CatchingUp { get; private set; }
+
+	/// <summary>How far the last <see cref="Start"/> placed playback behind the target.</summary>
+	internal float StartLagSeconds { get; private set; }
 
 	/// <summary>Authority time playback should show at local time <paramref name="now"/>.</summary>
 	internal float TargetTime(float now) => now - BaseOffset - DelaySeconds;
@@ -86,18 +96,27 @@ internal sealed class AuthorityPlaybackClock
 	/// <summary>True when playback may take over: the target has reached the oldest buffered frame, so starting does not hold it.</summary>
 	internal bool CanStart(float now, float oldestFrameTime) => !HasEstimate || TargetTime(now) >= oldestFrameTime;
 
-	/// <summary>Places playback at the target, bounded to the buffered frames.</summary>
-	internal void Start(float now, float oldestFrameTime, float latestPlayableTime)
+	/// <summary>
+	/// Places playback at the target, bounded to the buffered frames. With <paramref name="catchUp"/> playback starts at
+	/// the oldest buffered frame instead (at most <see cref="MaximumCatchUpSeconds"/> behind) and closes the gap at up to
+	/// <see cref="CatchUpSlew"/> faster than real time, so a stream that began before this client could play it is shown
+	/// from its start rather than joined mid-motion.
+	/// </summary>
+	internal void Start(float now, float oldestFrameTime, float latestPlayableTime, bool catchUp)
 	{
-		float start = HasEstimate ? TargetTime(now) : oldestFrameTime;
+		float target = HasEstimate ? TargetTime(now) : oldestFrameTime;
+		float start = catchUp ? Math.Max(oldestFrameTime, target - MaximumCatchUpSeconds) : target;
 		PlaybackTime = Clamp(start, oldestFrameTime, Math.Max(oldestFrameTime, latestPlayableTime));
+		StartLagSeconds = Math.Max(0f, target - PlaybackTime);
+		CatchingUp = catchUp && StartLagSeconds > ResyncSeconds;
 		_updatedAt = now;
 		LastStepSeconds = 0f;
 	}
 
 	/// <summary>
-	/// Advances playback by the elapsed local time, steered toward the target by at most <see cref="MaximumSlew"/>,
-	/// and never past <paramref name="latestPlayableTime"/>. Playback never jumps backward: frames before it are gone.
+	/// Advances playback by the elapsed local time, steered toward the target by at most <see cref="MaximumSlew"/>
+	/// (<see cref="CatchUpSlew"/> while catching up), and never past <paramref name="latestPlayableTime"/>. Playback
+	/// never jumps backward: frames before it are gone.
 	/// </summary>
 	/// <returns>True when playback trailed the target by more than <see cref="ResyncSeconds"/> and jumped to it.</returns>
 	internal bool Advance(float now, float latestPlayableTime)
@@ -107,12 +126,17 @@ internal sealed class AuthorityPlaybackClock
 		LastStepSeconds = step;
 		float target = HasEstimate ? Math.Min(TargetTime(now), latestPlayableTime) : PlaybackTime + step;
 		float error = target - (PlaybackTime + step);
-		if (error > ResyncSeconds)
+		if (CatchingUp && error <= ResyncSeconds)
+		{
+			CatchingUp = false;
+		}
+		if (!CatchingUp && error > ResyncSeconds)
 		{
 			PlaybackTime = target;
 			return true;
 		}
-		PlaybackTime = Math.Min(PlaybackTime + step * (1f + Clamp(error / SteeringSeconds, -MaximumSlew, MaximumSlew)),
+		float maximumSpeedUp = CatchingUp ? CatchUpSlew : MaximumSlew;
+		PlaybackTime = Math.Min(PlaybackTime + step * (1f + Clamp(error / SteeringSeconds, -MaximumSlew, maximumSpeedUp)),
 			Math.Max(PlaybackTime, latestPlayableTime));
 		return false;
 	}
