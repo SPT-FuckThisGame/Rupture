@@ -230,6 +230,10 @@ internal static partial class ShadowRagdollWorld
 		internal Quaternion AdmissionRelativeRotation;
 		internal ShadowBody Body;
 		internal ShadowBody ConnectedBody;
+		/// <summary>Debug launch probe: anchor gap (m) and twist/swing limit excess (degrees) when the probe's wake began.</summary>
+		internal float WakeGap;
+		internal float WakeTwistOver;
+		internal float WakeSwingOver;
 	}
 
 	private sealed class ShadowRig
@@ -299,7 +303,11 @@ internal static partial class ShadowRagdollWorld
 		internal float LaunchFirstMass;
 		internal float LaunchPeakSpeed;
 		internal float LaunchPeakUp;
-		internal string LaunchPeakBody;
+		internal ShadowBody LaunchPeakBody;
+		internal int LaunchSteps;
+		internal int LaunchPeakStep;
+		internal string LaunchWakeJoints;
+		internal string LaunchWakeSurroundings;
 		internal HashSet<Transform> RebuildSeveredBones; // set only while a handoff adoption rebuilds the core rig
 	}
 
@@ -3987,7 +3995,8 @@ internal static partial class ShadowRagdollWorld
 
 	/// <summary>
 	/// Debug: opens a launch probe when a hit wakes or keeps a corpse moving. Hits inside its window join it, so a burst is one
-	/// probe. The probe then reports the fastest core body against the speed the impulses alone would give the hit body.
+	/// probe. The probe records the joints and nearby bodies at the wake, then reports the fastest core body against the
+	/// speed the impulses alone would give the hit body.
 	/// </summary>
 	private static void StartLaunchProbe(ShadowRig rig, bool authority)
 	{
@@ -4002,7 +4011,88 @@ internal static partial class ShadowRagdollWorld
 		rig.LaunchPeakSpeed = 0f;
 		rig.LaunchPeakUp = 0f;
 		rig.LaunchPeakBody = null;
+		rig.LaunchSteps = 0;
+		rig.LaunchPeakStep = 0;
+		rig.LaunchWakeJoints = MeasureWakeJoints(rig);
+		rig.LaunchWakeSurroundings = DescribeWakeSurroundings(rig);
 	}
+
+	/// <summary>Debug: records each joint's anchor gap and limit excess at a probe's wake and returns the rig's worst.</summary>
+	private static string MeasureWakeJoints(ShadowRig rig)
+	{
+		float worstGap = 0f, worstTwist = 0f, worstSwing = 0f;
+		string gapBody = "none", twistJoint = "none", swingJoint = "none";
+		foreach (ExternalJointBinding binding in rig.ExternalJoints)
+		{
+			binding.WakeGap = 0f;
+			binding.WakeTwistOver = 0f;
+			binding.WakeSwingOver = 0f;
+			CharacterJoint joint = binding.NativeJoint;
+			IShadowBodyProxy child = binding.Body?.Proxy;
+			IShadowBodyProxy parent = binding.ConnectedBody?.Proxy;
+			if (joint == null || child == null || parent == null || rig.PermanentlyDisabledBodies.Contains(binding.Body)) continue;
+			binding.WakeGap = Vector3.Distance(child.position + child.rotation * joint.anchor, parent.position + parent.rotation * joint.connectedAnchor);
+			JointLimitViolation.Measure(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
+				ToNumerics(binding.AdmissionRelativeRotation), ToNumerics(Quaternion.Inverse(parent.rotation) * child.rotation),
+				joint.lowTwistLimit.limit, joint.highTwistLimit.limit, joint.swing1Limit.limit, joint.swing2Limit.limit,
+				out binding.WakeTwistOver, out binding.WakeSwingOver);
+			if (binding.WakeGap > worstGap) { worstGap = binding.WakeGap; gapBody = joint.name; }
+			if (binding.WakeTwistOver > worstTwist) { worstTwist = binding.WakeTwistOver; twistJoint = joint.name; }
+			if (binding.WakeSwingOver > worstSwing) { worstSwing = binding.WakeSwingOver; swingJoint = joint.name; }
+		}
+		return $"gapMm:{worstGap * 1000f:F1}@{gapBody}/twistOverDeg:{worstTwist:F1}@{twistJoint}/swingOverDeg:{worstSwing:F1}@{swingJoint}" +
+			$"/jointReference:{(rig.JointReference != null ? "authority" : "local")}";
+	}
+
+	/// <summary>Debug: the rig's weapon and the closest body of another corpse at a probe's wake, by body origin distance.</summary>
+	private static string DescribeWakeSurroundings(ShadowRig rig)
+	{
+		string weapon = "none";
+		ShadowBody weaponBody = rig.WeaponBody;
+		if (weaponBody?.Proxy != null)
+		{
+			ShadowBody nearest = NearestCoreBody(rig, weaponBody.Proxy.position, out float distance);
+			weapon = $"{(weaponBody.Proxy.isKinematic ? "kinematic" : "dynamic")}/{(nearest != null ? DescribeBody(nearest) : "none")}@{distance:F2}m";
+		}
+		string neighbour = "none";
+		float closest = 1.5f;
+		foreach (ShadowRig other in Rigs)
+		{
+			if (other == null || ReferenceEquals(other, rig)) continue;
+			foreach (ShadowBody otherBody in other.CoreBodies)
+			{
+				if (otherBody?.Proxy == null) continue;
+				ShadowBody nearest = NearestCoreBody(rig, otherBody.Proxy.position, out float distance);
+				if (nearest == null || distance >= closest) continue;
+				closest = distance;
+				neighbour = $"{DescribeRigState(other)}/{DescribeBody(otherBody)}->{DescribeBody(nearest)}@{distance:F2}m";
+			}
+		}
+		return $"weapon={weapon}, neighbour={neighbour}";
+	}
+
+	private static ShadowBody NearestCoreBody(ShadowRig rig, Vector3 point, out float distance)
+	{
+		ShadowBody nearest = null;
+		distance = float.MaxValue;
+		foreach (ShadowBody body in rig.CoreBodies)
+		{
+			if (body?.Proxy == null || rig.PermanentlyDisabledBodies.Contains(body)) continue;
+			float candidate = Vector3.Distance(body.Proxy.position, point);
+			if (candidate >= distance) continue;
+			distance = candidate;
+			nearest = body;
+		}
+		return nearest;
+	}
+
+	private static string DescribeRigState(ShadowRig rig)
+	{
+		if (rig.Active) return RagdollCoordinator.IsAuthorityPlaybackActive(rig.Corpse) ? "playback" : "active";
+		return rig.Settled ? "settled" : rig.Dormant ? "dormant" : "idle";
+	}
+
+	private static System.Numerics.Quaternion ToNumerics(Quaternion value) => new System.Numerics.Quaternion(value.x, value.y, value.z, value.w);
 
 	private static void RecordLaunchImpulse(ShadowBody body, Vector3 impulse, bool authorityEvent)
 	{
@@ -4019,6 +4109,7 @@ internal static partial class ShadowRagdollWorld
 	/// <summary>Debug: samples the core bodies after a completed step and reports once the probe window has passed.</summary>
 	private static void SampleLaunchProbe(ShadowRig rig, bool authorityPlayback)
 	{
+		rig.LaunchSteps++;
 		foreach (ShadowBody body in rig.CoreBodies)
 		{
 			if (body?.Proxy == null) continue;
@@ -4027,7 +4118,8 @@ internal static partial class ShadowRagdollWorld
 			if (speed > rig.LaunchPeakSpeed)
 			{
 				rig.LaunchPeakSpeed = speed;
-				rig.LaunchPeakBody = DescribeBody(body);
+				rig.LaunchPeakBody = body;
+				rig.LaunchPeakStep = rig.LaunchSteps;
 			}
 			if (velocity.y > rig.LaunchPeakUp) rig.LaunchPeakUp = velocity.y;
 		}
@@ -4036,9 +4128,22 @@ internal static partial class ShadowRagdollWorld
 		RupturePlugin.Log.LogInfo($"RPT corpse launch: role={(rig.LaunchProbeAuthority ? "authority" : "client")}, profile={rig.Corpse?.PlayerProfileID}, " +
 			$"impulses=own:{rig.LaunchOwnImpulses}/authority:{rig.LaunchAuthorityImpulses}, totalNs={rig.LaunchImpulseTotal:F1}, " +
 			$"firstBody={rig.LaunchFirstBody ?? "none"}, massKg={rig.LaunchFirstMass:F1}, impulseSpeedMs={impulseSpeed:F2}, " +
-			$"peakSpeedMs={rig.LaunchPeakSpeed:F2}, peakBody={rig.LaunchPeakBody ?? "none"}, peakUpMs={rig.LaunchPeakUp:F2}, " +
-			$"authorityPlayback={authorityPlayback}, windowMs={LaunchProbeSeconds * 1000f:F0}.");
+			$"peakSpeedMs={rig.LaunchPeakSpeed:F2}, peakBody={(rig.LaunchPeakBody != null ? DescribeBody(rig.LaunchPeakBody) : "none")}, " +
+			$"peakUpMs={rig.LaunchPeakUp:F2}, peakStep={rig.LaunchPeakStep}/{rig.LaunchSteps}, peakJoint={DescribePeakJoint(rig)}, " +
+			$"wakeJoints={rig.LaunchWakeJoints}, {rig.LaunchWakeSurroundings}, authorityPlayback={authorityPlayback}, windowMs={LaunchProbeSeconds * 1000f:F0}.");
 		rig.LaunchProbeUntil = 0f;
+		rig.LaunchPeakBody = null;
+	}
+
+	/// <summary>Debug: the wake measurements of the joint that attaches the probe's fastest body to its parent.</summary>
+	private static string DescribePeakJoint(ShadowRig rig)
+	{
+		foreach (ExternalJointBinding binding in rig.ExternalJoints)
+		{
+			if (!ReferenceEquals(binding.Body, rig.LaunchPeakBody)) continue;
+			return $"gapMm:{binding.WakeGap * 1000f:F1}/twistOverDeg:{binding.WakeTwistOver:F1}/swingOverDeg:{binding.WakeSwingOver:F1}";
+		}
+		return "none";
 	}
 
 	private static string DescribeBody(ShadowBody body) => body.NativeTransform != null ? body.NativeTransform.name : body.Path;

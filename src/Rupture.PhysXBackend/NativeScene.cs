@@ -955,7 +955,7 @@ internal sealed class JointSnapshot
 	/// </summary>
 	internal static JointSnapshot Capture(Joint joint, ulong body, ulong connected, Quaternion connectedRelativeRotation)
 	{
-		Quaternion childFrameRotation = JointFrame(joint.axis, joint is CharacterJoint character ? character.swingAxis : Vector3.up);
+		Quaternion childFrameRotation = ExternalJointFrame.ChildRotation(joint.axis, joint is CharacterJoint character ? character.swingAxis : Vector3.up);
 		NativeApi.Pose childPose = new NativeApi.Pose(joint.anchor, childFrameRotation);
 		Quaternion connectedFrameRotation = connectedRelativeRotation * childFrameRotation;
 		NativeApi.Pose connectedPose = new NativeApi.Pose(joint.connectedAnchor, connectedFrameRotation);
@@ -1033,16 +1033,6 @@ internal sealed class JointSnapshot
 				MassScale = 1f, ConnectedMassScale = 1f
 			}
 		};
-	}
-
-	private static Quaternion JointFrame(Vector3 axis, Vector3 swingAxis)
-	{
-		if (axis.sqrMagnitude < 0.000001f) axis = Vector3.right;
-		Quaternion align = Quaternion.FromToRotation(Vector3.right, axis.normalized);
-		Vector3 expectedSwing = align * Vector3.up;
-		Vector3 projected = Vector3.ProjectOnPlane(swingAxis, axis).normalized;
-		if (projected.sqrMagnitude < 0.000001f) return align;
-		return Quaternion.AngleAxis(Vector3.SignedAngle(expectedSwing, projected, axis), axis) * align;
 	}
 }
 
