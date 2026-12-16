@@ -1823,8 +1823,19 @@ internal static partial class LimbDismembermentSystem
 						failure = "a generated gib segment rigidbody is unavailable";
 						return false;
 					}
+					// Unity leaves a kinematic body's centre of mass at its origin and its inertia at one, and the external
+					// actor copies both. Compute them from the collider while dynamic, then pin them: automatic values
+					// fall back to origin/one on the next collider or activation change while the shell is kinematic.
+					rigidbody.isKinematic = false;
 					rigidbody.ResetCenterOfMass();
 					rigidbody.ResetInertiaTensor();
+					Vector3 centerOfMass = rigidbody.centerOfMass;
+					Vector3 inertiaTensor = rigidbody.inertiaTensor;
+					Quaternion inertiaTensorRotation = rigidbody.inertiaTensorRotation;
+					rigidbody.isKinematic = true;
+					rigidbody.centerOfMass = centerOfMass;
+					rigidbody.inertiaTensor = inertiaTensor;
+					rigidbody.inertiaTensorRotation = inertiaTensorRotation;
 					bounds.Expand(0.1f);
 					if (!IsFinite(rigidbody.worldCenterOfMass) || !bounds.Contains(rigidbody.worldCenterOfMass))
 					{
