@@ -121,13 +121,17 @@ internal sealed class LimbCutLifetime : MonoBehaviour
 	}
 }
 
+/// <summary>Owns the meshes of one detached gib (its skinned distal meshes and collider proxies) and destroys them with it.</summary>
 internal sealed class LimbGibMeshLifetime : MonoBehaviour
 {
-	private Mesh[] _meshes;
-	internal void Initialize(Mesh[] meshes) => _meshes = meshes;
+	private readonly List<Mesh> _meshes = new List<Mesh>();
+	internal void Track(Mesh mesh)
+	{
+		if (mesh != null) _meshes.Add(mesh);
+	}
 	private void OnDestroy()
 	{
-		if (_meshes == null) return;
 		foreach (Mesh mesh in _meshes) if (mesh != null) Destroy(mesh);
+		_meshes.Clear();
 	}
 }

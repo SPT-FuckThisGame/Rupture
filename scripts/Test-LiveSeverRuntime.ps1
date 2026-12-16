@@ -11,7 +11,7 @@ Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"depend
 foreach ($source in @('src/Rupture/Ragdolls/Classes/ShadowRagdollWorld.Living.cs',
     'src/Rupture/Ragdolls/Classes/BodyHierarchyPath.cs','src/Rupture/Health/BotSeverPolicy.cs','src/Rupture/Impacts/LimbImpactPolicy.cs',
     'src/Rupture/Health/BotSeverData.cs','unity/RuptureWound/Assets/Rupture/Limbs/LimbSeverLevel.cs',
-    'src/Rupture/Ragdolls/Classes/ShadowBodyProxy.cs',
+    'src/Rupture/Ragdolls/Classes/ShadowBodyProxy.cs','src/Rupture/Ragdolls/Classes/DetachedGibAssembly.cs',
     'src/Rupture/Ragdolls/External/ExternalPhysicsContracts.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
     'tests/Unity/LiveSeverRuntimeTests.cs')) {
     $content = Get-Content -LiteralPath (Join-Path $repo $source) -Raw
@@ -31,7 +31,14 @@ $handoff = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture/Ragdolls/Class
 function Get-ProductionMember([string]$source, [string]$marker) {
     $memberStart = $source.IndexOf($marker, [StringComparison]::Ordinal)
     if ($memberStart -lt 0) { throw "Missing production fixture member: $marker" }
-    $memberOpen = $source.IndexOf('{', $memberStart); $memberDepth = 1; $memberEnd = $memberOpen + 1
+    $memberOpen = $source.IndexOf('{', $memberStart)
+    # Expression-bodied members end at their first semicolon before any brace.
+    $memberArrow = $source.IndexOf('=>', $memberStart, [StringComparison]::Ordinal)
+    $memberSemicolon = $source.IndexOf(';', $memberStart)
+    if ($memberArrow -ge 0 -and $memberArrow -lt $memberOpen -and $memberSemicolon -lt $memberOpen) {
+        return $source.Substring($memberStart, $memberSemicolon + 1 - $memberStart)
+    }
+    $memberDepth = 1; $memberEnd = $memberOpen + 1
     while ($memberDepth -gt 0) {
         if ($source[$memberEnd] -eq '{') { $memberDepth++ }
         if ($source[$memberEnd] -eq '}') { $memberDepth-- }
@@ -48,15 +55,18 @@ $corpseMembers = foreach ($marker in @('private sealed class ShadowBody', 'priva
     'private static void UpdateParkedBodyPose(', 'private static void RemoveSeveredBodyJoints(',
     'private static void ApplyPendingColliderDisable(', 'private static bool TryCreateBody(',
     'private static bool TryCloneJoints(', 'private static bool TryGetConnectedExternalBody(',
-    'private static void RegisterSpecialBody(', 'private static int GetHierarchyDepth(')) { Get-ProductionMember $world $marker }
+    'private static void RegisterSpecialBody(', 'private static int GetHierarchyDepth(',
+    'private static void DisableSeveredBodies(', 'private static Quaternion ResolveJointReference(',
+    'private static bool IsReferenceRotation(')) { Get-ProductionMember $world $marker }
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/ShadowRagdollWorld.CorpseFixture.cs'),
     'using System; using System.Collections.Generic; using EFT; using EFT.AssetsManager; using EFT.Interactive; using UnityEngine; using Rupture.Ragdolls.External; namespace Rupture.Ragdolls.Classes { internal static partial class ShadowRagdollWorld {' +
     ($corpseMembers -join "`n") + "`n" + (Get-ProductionMember $handoff 'private static bool IsSeveredJointSpawner(') + "`n// Living-sever fixtures never hold a CorpseHandoffV1 lease.`nprivate static bool IsHandoffHeld(Corpse corpse) => false;" + '} }')
 $coordinator = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture/Ragdolls/Classes/RagdollCoordinator.cs') -Raw
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/RagdollCoordinator.ColliderFixture.cs'),
-    'using System; using System.Collections.Generic; using EFT; using UnityEngine; using Rupture.Dismemberment.Classes.Limbs; namespace Rupture.Ragdolls.Classes { internal static partial class RagdollCoordinator {' +
+    'using System; using System.Collections.Generic; using EFT; using EFT.Interactive; using UnityEngine; using Rupture.Dismemberment.Classes.Limbs; namespace Rupture.Ragdolls.Classes { internal static partial class RagdollCoordinator {' +
     (Get-ProductionMember $coordinator 'internal static Collider[] GetLivingLimbColliders(') +
-    (Get-ProductionMember $coordinator 'private static bool IsRemovedLimbCollider(') + '} }')
+    (Get-ProductionMember $coordinator 'private static bool IsRemovedLimbCollider(') +
+    "`n// Living-sever fixtures run without a Fika authority, so rigs centre joints on their own capture pose.`ninternal static Quaternion[] GetAuthorityJointReference(Corpse corpse) => null;" + '} }')
 $limbs = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture/Dismemberment/Classes/Limbs/LimbDismembermentSystem.cs') -Raw
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/LimbDismembermentSystem.CancellationFixture.cs'),
     'using System; using EFT; using Rupture.Ragdolls.Classes; namespace Rupture.Dismemberment.Classes.Limbs { internal static partial class LimbDismembermentSystem {' +
@@ -77,7 +87,7 @@ if ($start -lt 0) { throw 'Missing production detached-shell parking method.' }
 $open = $world.IndexOf('{', $start); $depth = 1; $end = $open + 1
 while ($depth -gt 0) { if ($world[$end] -eq '{') { $depth++ }; if ($world[$end] -eq '}') { $depth-- }; $end++ }
 $parking = $world.Substring($start, $end - $start)
-$constants = foreach ($name in @('LocalGibMaximumDepenetrationSpeed','LocalGibMaximumAngularSpeed','LocalGibMaximumInitialLaunchSpeed')) {
+$constants = foreach ($name in @('LocalGibMaximumDepenetrationSpeed','LocalGibMaximumAngularSpeed','LocalGibJointedMaximumAngularSpeed','LocalGibMaximumInitialLaunchSpeed')) {
     $match = [regex]::Match($world, "private const float $name = [^;]+;")
     if (!$match.Success) { throw "Missing production gib limit: $name" }
     $match.Value

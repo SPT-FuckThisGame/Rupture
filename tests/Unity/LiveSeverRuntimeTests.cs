@@ -28,6 +28,11 @@ public static class LiveSeverRuntimeTests
         };
     }
     internal static int Checks;
+    /// <summary>A one-segment gib on <paramref name="gib"/>'s rigidbody; the fixture runtime ignores the shape contents.</summary>
+    internal static DetachedGibAssembly OneBodyGib(GameObject gib) => new DetachedGibAssembly
+    {
+        Segments = new[] { new DetachedGibSegment { Body = gib.GetComponent<Rigidbody>(), Shapes = new[] { new ExternalTransientConvexShape() } } }
+    };
     internal static void Check(bool value, string label)
     { if (!value) throw new Exception(label); Checks++; Debug.Log("PASS: " + label); }
     public static void RunBatch()
@@ -179,52 +184,154 @@ namespace Rupture.Ragdolls.Classes
                 LimbDismembermentSystem.VerifyDeathCancellation(player);
                 var gib = new GameObject("pending detached leg"); gib.AddComponent<Rigidbody>();
                 int completions = 0;
-                LiveSeverRuntimeTests.Check(RegisterLivingGib(gib, Vector3.zero, Vector3.right, Array.Empty<ExternalTransientConvexShape>(),
+                LiveSeverRuntimeTests.Check(RegisterLivingGib(gib, Vector3.zero, Vector3.right, LiveSeverRuntimeTests.OneBodyGib(gib),
                     (success, failure) => completions++), "detached leg starts asynchronous admission");
                 CancelLivingGib(gib); UpdateLivingFalls();
                 LiveSeverRuntimeTests.Check(completions == 0 && LivingGibs.Count == 0 && runtime.Groups.Count == 0,
                     "cancelled cuts cannot receive late gib completion");
                 gib = new GameObject("detached leg"); gib.transform.position = new Vector3(8, 3, 0); gib.AddComponent<Rigidbody>();
                 var gibShape = gib.AddComponent<BoxCollider>();
-                RegisterLivingGib(gib, gib.transform.position, Vector3.up, Array.Empty<ExternalTransientConvexShape>(),
+                RegisterLivingGib(gib, gib.transform.position, Vector3.up, LiveSeverRuntimeTests.OneBodyGib(gib),
                     (success, failure) => { if (success) completions++; });
                 UpdateLivingFalls();
-                LiveSeverRuntimeTests.Check(completions == 1 && runtime.Count == 1 && LivingGibs[0].Body.Velocity.y == 2,
+                LiveSeverRuntimeTests.Check(completions == 1 && runtime.Count == 1 && LivingGibs[0].Bodies[0].Body.Velocity.y == 2,
                     "admitted detached leg receives its launch velocity exactly once");
                 LiveSeverRuntimeTests.Check(gib.GetComponent<Rigidbody>().isKinematic && !gib.GetComponent<Rigidbody>().useGravity,
                     "Unity gib shell remains parked after the gravity-enabled snapshot");
                 for (int i = 0; i < 50; i++) runtime.Step(.02f);
                 PublishLivingPhysics(); PresentLivingFalls();
-                LiveSeverRuntimeTests.Check(LivingGibs[0].Body.Velocity.y < -7f && gib.transform.position.y < 2.5f,
+                LiveSeverRuntimeTests.Check(LivingGibs[0].Bodies[0].Body.Velocity.y < -7f && gib.transform.position.y < 2.5f,
                     "upward launched gib falls under captured gravity instead of flying continuously");
                 LiveSeverRuntimeTests.Check(gibShape.enabled && !gibShape.isTrigger && gibShape.excludeLayers.value == ~0,
                     "admitted detached leg exposes a ballistic query shape without Unity contacts");
                 uint gibGroup = LivingGibs[0].Group;
                 runtime.Groups.Remove(gibGroup);
-                float lateral = LivingGibs[0].Body.Velocity.x;
-                LiveSeverRuntimeTests.Check(TryApplyLivingGibPointImpulse(gibShape, Vector3.right * 5f, LivingGibs[0].Body.WorldCenterOfMass, out _),
+                float lateral = LivingGibs[0].Bodies[0].Body.Velocity.x;
+                LiveSeverRuntimeTests.Check(TryApplyLivingGibPointImpulse(gibShape, Vector3.right * 5f, LivingGibs[0].Bodies[0].Body.WorldCenterOfMass, out _),
                     "bullets hitting a living detached leg reach its external body");
                 runtime.Step(.02f);
-                LiveSeverRuntimeTests.Check(LivingGibs[0].Body.Velocity.x > lateral + 1f && runtime.Groups.Contains(gibGroup),
+                LiveSeverRuntimeTests.Check(LivingGibs[0].Bodies[0].Body.Velocity.x > lateral + 1f && runtime.Groups.Contains(gibGroup),
                     "bullet impulse moves the detached leg after refreshing its environment coverage");
                 var otherShape = new GameObject("unrelated collider").AddComponent<BoxCollider>();
                 LiveSeverRuntimeTests.Check(!TryApplyLivingGibPointImpulse(otherShape, Vector3.right, Vector3.zero, out _),
                     "unrelated colliders do not resolve to a living detached leg");
                 UnityEngine.Object.DestroyImmediate(otherShape.gameObject);
-                lateral = LivingGibs[0].Body.Velocity.x;
-                Vector3 gibCenter = LivingGibs[0].Body.WorldCenterOfMass;
+                lateral = LivingGibs[0].Bodies[0].Body.Velocity.x;
+                Vector3 gibCenter = LivingGibs[0].Bodies[0].Body.WorldCenterOfMass;
                 LiveSeverRuntimeTests.Check(ApplyLivingGibRadialImpulse(gibCenter + Vector3.right * 50f, 5f, 5f) == 0,
                     "explosions outside their radius leave the detached leg untouched");
                 LiveSeverRuntimeTests.Check(ApplyLivingGibRadialImpulse(gibCenter - Vector3.right, 5f, 5f) == 1,
                     "explosions reach a living detached leg");
                 runtime.Step(.02f);
-                LiveSeverRuntimeTests.Check(LivingGibs[0].Body.Velocity.x > lateral + .5f,
+                LiveSeverRuntimeTests.Check(LivingGibs[0].Bodies[0].Body.Velocity.x > lateral + .5f,
                     "explosion impulse pushes the detached leg away from the blast");
                 ResetLivingFalls();
                 LiveSeverRuntimeTests.Check(runtime.Count == 0 && runtime.Groups.Count == 0 && LivingGibs.Count == 0,
                     "raid reset releases detached legs and environment consumers");
+                VerifyTwoPieceGib(runtime);
             }
             finally { ResetLivingFalls(); UnityEngine.Object.DestroyImmediate(player.gameObject); UnityEngine.Object.DestroyImmediate(floor); runtime.Dispose(); _externalRuntime = null; }
+        }
+        /// <summary>
+        /// Builds a thigh+calf gib the way the cut transaction does: two sibling segment shells under one root, each with its own
+        /// query collider and shape, and a knee <see cref="CharacterJoint"/> on the lower shell connected to the upper one.
+        /// </summary>
+        private static GameObject CreateTwoPieceGib(Vector3 knee, out DetachedGibAssembly assembly, out BoxCollider upperShape, out BoxCollider lowerShape)
+        {
+            var root = new GameObject("two-piece leg");
+            root.transform.position = knee;
+            Rigidbody Segment(string name, Vector3 position, out BoxCollider shape)
+            {
+                var segment = new GameObject(name);
+                segment.transform.SetParent(root.transform, false);
+                segment.transform.position = position;
+                var body = segment.AddComponent<Rigidbody>(); body.isKinematic = true; body.mass = 4f;
+                shape = segment.AddComponent<BoxCollider>(); shape.size = new Vector3(.12f, .4f, .12f);
+                return body;
+            }
+            Rigidbody upper = Segment("thigh", knee + Vector3.up * .2f, out upperShape);
+            Rigidbody lower = Segment("calf", knee, out lowerShape);
+            // Production copies the EFT spawner; the connected anchor is always explicit at the cut pose.
+            var joint = lower.gameObject.AddComponent<CharacterJoint>();
+            joint.autoConfigureConnectedAnchor = false;
+            joint.connectedBody = upper;
+            joint.enableCollision = false;
+            joint.anchor = Vector3.zero;
+            joint.connectedAnchor = upper.transform.InverseTransformPoint(lower.transform.position);
+            joint.lowTwistLimit = new SoftJointLimit { limit = -20f };
+            joint.highTwistLimit = new SoftJointLimit { limit = 70f };
+            joint.swing1Limit = new SoftJointLimit { limit = 10f };
+            joint.swing2Limit = new SoftJointLimit { limit = 10f };
+            assembly = new DetachedGibAssembly
+            {
+                Segments = new[]
+                {
+                    new DetachedGibSegment { Body = upper, Shapes = new[] { new ExternalTransientConvexShape() } },
+                    new DetachedGibSegment { Body = lower, Shapes = new[] { new ExternalTransientConvexShape() } }
+                },
+                Joint = joint
+            };
+            return root;
+        }
+        private static void VerifyTwoPieceGib(LivingFixtureRuntime runtime)
+        {
+            // (a) Both segments admitted; exactly one joint, created only once both actors exist.
+            int bodies = runtime.Count, joints = runtime.JointCount, successes = 0, failures = 0;
+            GameObject gib = CreateTwoPieceGib(new Vector3(12, 3, 0), out DetachedGibAssembly assembly, out BoxCollider upperShape, out BoxCollider lowerShape);
+            LiveSeverRuntimeTests.Check(RegisterLivingGib(gib, gib.transform.position, Vector3.up, assembly,
+                (success, failure) => { if (success) successes++; else failures++; }) && runtime.Count == bodies && runtime.JointCount == joints,
+                "two-piece living gib defers both actors and the knee until creation completes");
+            UpdateLivingFalls();
+            LivingGib admitted = LivingGibs[LivingGibs.Count - 1];
+            LiveSeverRuntimeTests.Check(successes == 1 && failures == 0 && runtime.Count == bodies + 2 && runtime.JointCount == joints + 1 &&
+                admitted.Created && admitted.ExternalJoint != null && admitted.Bodies.Length == 2 &&
+                admitted.Bodies[0].Body?.IsValid == true && admitted.Bodies[1].Body?.IsValid == true,
+                "two-piece living gib admits both segments and exactly one knee joint");
+            LiveSeverRuntimeTests.Check(upperShape.enabled && upperShape.excludeLayers.value == ~0 && lowerShape.enabled && lowerShape.excludeLayers.value == ~0,
+                "each living gib segment keeps its own ballistic query shape");
+            LiveSeverRuntimeTests.Check(!admitted.Bodies[0].Body.IsKinematic && !admitted.Bodies[1].Body.IsKinematic &&
+                assembly.Segments[0].Body.maxAngularVelocity == LocalGibJointedMaximumAngularSpeed &&
+                assembly.Segments[1].Body.maxAngularVelocity == LocalGibJointedMaximumAngularSpeed,
+                "jointed segments are released dynamic at admission with the jointed angular cap");
+
+            // (b) About one second of fall: the calf stays on the knee instead of drifting off the thigh.
+            float knee = Vector3.Distance(admitted.Bodies[0].Body.Position, admitted.Bodies[1].Body.Position);
+            float worstDrift = 0f, thighStartX = admitted.Bodies[0].Body.Position.x;
+            // Kick the calf sideways so the knee has to hold it, not just a shared free fall.
+            admitted.Bodies[1].Body.AddForceAtPosition(Vector3.right * 5f, admitted.Bodies[1].Body.WorldCenterOfMass + Vector3.down * .1f, ForceMode.Impulse);
+            for (int i = 0; i < 50; i++)
+            {
+                runtime.Step(.02f);
+                worstDrift = Mathf.Max(worstDrift, Mathf.Abs(Vector3.Distance(admitted.Bodies[0].Body.Position, admitted.Bodies[1].Body.Position) - knee));
+            }
+            PublishLivingPhysics(); PresentLivingFalls();
+            Transform upperShell = assembly.Segments[0].Body.transform, lowerShell = assembly.Segments[1].Body.transform;
+            // Fixture bodies are 1 kg, so the kick is ~5 m/s: an unjointed calf would leave by metres, and the thigh would not follow.
+            LiveSeverRuntimeTests.Check(admitted.Bodies[0].Body.Velocity.y < -7f && worstDrift < .05f &&
+                admitted.Bodies[0].Body.Position.x - thighStartX > .5f,
+                $"kicked calf stays on the knee and drags the thigh through the fall (drift={worstDrift:F4}m)");
+            LiveSeverRuntimeTests.Check((upperShell.position - admitted.Bodies[0].Body.Position).sqrMagnitude < 1e-6f &&
+                (lowerShell.position - admitted.Bodies[1].Body.Position).sqrMagnitude < 1e-6f && gib.transform.position == new Vector3(12, 3, 0),
+                "each segment shell presents its own external body while the gib root stays put");
+
+            // (d) Retirement destroys the knee before either actor; the fixture throws on the reverse order.
+            CancelLivingGib(gib);
+            LiveSeverRuntimeTests.Check(runtime.Count == bodies && runtime.JointCount == joints && failures == 0,
+                "retiring a jointed living gib destroys the knee before its actors and reports no late completion");
+
+            // (c) A failed second segment retires the first segment's actor, creates no joint, and fails once.
+            runtime.ResetTransientAttempts();
+            runtime.FailTransientAt = 2;
+            successes = 0; failures = 0;
+            gib = CreateTwoPieceGib(new Vector3(16, 3, 0), out assembly, out _, out _);
+            RegisterLivingGib(gib, gib.transform.position, Vector3.up, assembly,
+                (success, failure) => { if (success) successes++; else failures++; });
+            UpdateLivingFalls();
+            UpdateLivingFalls();
+            runtime.FailTransientAt = 0;
+            LiveSeverRuntimeTests.Check(successes == 0 && failures == 1 && runtime.Count == bodies && runtime.JointCount == joints &&
+                !LivingGibs.Exists(candidate => candidate.Root == gib),
+                "a failed second segment retires the first segment's actor and reports failure exactly once");
         }
         private static void VerifyLivingTopology(LivingFixtureRuntime runtime, Player player)
         {
@@ -560,7 +667,7 @@ namespace Rupture.Dismemberment.Classes.Limbs
             Player other = LiveSeverRuntimeTests.Actor();
             int cancelled = 0;
             var gib = new GameObject("uncommitted living gib"); gib.AddComponent<Rigidbody>();
-            ShadowRagdollWorld.RegisterLivingGib(gib, Vector3.zero, Vector3.up, Array.Empty<ExternalTransientConvexShape>(), (s, f) => throw new Exception("late completion after death"));
+            ShadowRagdollWorld.RegisterLivingGib(gib, Vector3.zero, Vector3.up, LiveSeverRuntimeTests.OneBodyGib(gib), (s, f) => throw new Exception("late completion after death"));
             var active = new PendingSever { Living = true, Target = new PlayerTarget { Player = player }, GibRoot = gib,
                 ReservationKey = "dead-live-active", Completion = _ => cancelled++ };
             var queued = new PendingSever { Living = true, Target = new PlayerTarget { Player = player }, GeometryJob = new Work(),
@@ -605,6 +712,9 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
     internal readonly HashSet<uint> Groups = new HashSet<uint>();
     internal int FailAt;
     internal int FailJointAt;
+    /// <summary>1-based transient creation (counted from the last reset) whose ticket reports Failed when polled; 0 never fails.</summary>
+    internal int FailTransientAt;
+    private int _transientAttempt;
     internal int Count => _bodies.Count;
     internal int JointCount => _joints.Count;
     internal int DynamicCount => _bodies.FindAll(body => !body.Native.isKinematic).Count;
@@ -654,14 +764,15 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
     }
     private sealed class Creation : IExternalBodyCreation
     {
-        private readonly LivingFixtureRuntime _runtime; private readonly Rigidbody _native; private readonly bool _gravity; private bool _cancelled;
-        internal Creation(LivingFixtureRuntime runtime, Rigidbody native)
-        { _runtime = runtime; _native = native; _gravity = native.useGravity; }
+        private readonly LivingFixtureRuntime _runtime; private readonly Rigidbody _native; private readonly bool _gravity, _kinematic, _fail; private bool _cancelled;
+        internal Creation(LivingFixtureRuntime runtime, Rigidbody native, bool kinematic, bool fail)
+        { _runtime = runtime; _native = native; _gravity = native.useGravity; _kinematic = kinematic; _fail = fail; }
         public double WorkerMilliseconds => 0;
         public ExternalBodyCreationStatus Poll(out IExternalPhysicsBody body, out string failure)
         {
             failure = null;
-            var created = _cancelled ? null : _runtime.Create(_native);
+            if (_fail && !_cancelled) { body = null; failure = "fixture transient creation failure"; return ExternalBodyCreationStatus.Failed; }
+            var created = _cancelled ? null : _runtime.Create(_native, kinematic: _kinematic);
             if (created != null) created.Native.useGravity = _gravity;
             body = created; return _cancelled ? ExternalBodyCreationStatus.Cancelled : ExternalBodyCreationStatus.Succeeded;
         }
@@ -682,7 +793,12 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
     public void ReleaseEnvironment(uint group) { Groups.Remove(group); _jointAttempt = 0; }
     public IExternalBodyCreation BeginCreateTransientConvexBody(Rigidbody native, IReadOnlyList<ExternalTransientConvexShape> shapes,
         uint group, bool kinematic, ExternalCollisionProfile profile, out string failure)
-    { failure = null; return new Creation(this, native); }
+    {
+        failure = null;
+        _transientAttempt++;
+        return new Creation(this, native, kinematic, FailTransientAt != 0 && _transientAttempt == FailTransientAt);
+    }
+    internal void ResetTransientAttempts() => _transientAttempt = 0;
     public void DestroyBody(IExternalPhysicsBody body)
     {
         var fixture = (FixtureBody)body;
@@ -713,6 +829,7 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
         => TryCreateBody(n, c, g, k, out b, out f);
     public bool TryCreateJoint(Joint n, IExternalPhysicsBody b, IExternalPhysicsBody c, out IExternalPhysicsJoint j, out string f)
     {
+        if (b == null || c == null) throw new Exception("joint created before both actors exist");
         _jointAttempt++; f = null;
         if (FailJointAt != 0 && _jointAttempt == FailJointAt) { j = null; f = "fixture joint admission failure"; return false; }
         var body = (FixtureBody)b; var connected = (FixtureBody)c;

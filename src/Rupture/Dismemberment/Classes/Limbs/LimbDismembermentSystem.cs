@@ -98,7 +98,7 @@ internal static partial class LimbDismembermentSystem
 		internal MeshCollider[] PendingGibColliders;
 		internal Mesh[] PendingGibColliderMeshes;
 		internal Bounds PendingGibColliderBounds;
-		internal ExternalTransientConvexShape[] PendingExternalShapes;
+		internal DetachedGibAssembly PendingGibAssembly;
 		internal double ColliderBakeWorkerMilliseconds;
 	}
 
@@ -173,11 +173,13 @@ internal static partial class LimbDismembermentSystem
 		};
 	}
 
+	/// <summary>A gib blood-ring sample in the frame of the cloned bone that carries it, so it follows its segment.</summary>
 	private readonly struct LocalDecalSample
 	{
+		internal readonly Transform Anchor;
 		internal readonly Vector3 Point;
 		internal readonly Vector3 Normal;
-		internal LocalDecalSample(Vector3 point, Vector3 normal) { Point = point; Normal = normal; }
+		internal LocalDecalSample(Transform anchor, Vector3 point, Vector3 normal) { Anchor = anchor; Point = point; Normal = normal; }
 	}
 
 	private sealed class PreparedRenderer
@@ -186,12 +188,12 @@ internal static partial class LimbDismembermentSystem
 		internal Mesh BodyMesh;
 		internal Mesh SocketMesh;
 		internal Mesh DistalMesh;
-		internal Mesh GibMesh;
 		internal Mesh DebugMesh;
 		internal SkinnedMeshRenderer BodyRenderer;
 		internal SkinnedMeshRenderer SocketRenderer;
 		internal SkinnedMeshRenderer DistalRenderer;
-		internal MeshRenderer GibRenderer;
+		/// <summary>The LOD0 distal renderer after it was moved onto the gib and retargeted to its cloned bones.</summary>
+		internal SkinnedMeshRenderer GibRenderer;
 		internal SkinnedMeshRenderer DebugRenderer;
 		internal int NewBodyLoopCount;
 		internal int GibLoopCount;
@@ -231,13 +233,12 @@ internal static partial class LimbDismembermentSystem
 		internal double BufferConstructionMilliseconds;
 	}
 
+	/// <summary>World-space vertex data of one posed distal bake; the baked mesh itself is destroyed once this is read.</summary>
 	private sealed class BakedGibData
 	{
 		internal PreparedRenderer Item;
-		internal Mesh Mesh;
 		internal Vector3[] Vertices;
 		internal Vector3[] Normals;
-		internal Vector4[] Tangents;
 		internal int[][] ExteriorTriangles;
 	}
 
@@ -265,6 +266,11 @@ internal static partial class LimbDismembermentSystem
 	private static readonly List<SeverRecord> AllCutsScratch = new List<SeverRecord>();
 	private static readonly List<SeverRecord> RelevantCutsScratch = new List<SeverRecord>();
 	private static readonly List<ProceduralLimbCutGeometry.CutSpec> CutSpecScratch = new List<ProceduralLimbCutGeometry.CutSpec>();
+	/// <summary>Gib capsule-collider and joint-default fallback warnings logged this raid; bounded by <see cref="MaximumGibFallbackWarnings"/>.</summary>
+	private static int _gibFallbackWarnings;
+	private const int MaximumGibFallbackWarnings = 10;
+	/// <summary>Mass of a gib segment whose source ragdoll body is unavailable (living bots have none outside a fall).</summary>
+	private const float UnknownSegmentMass = 1f;
 
 	internal static void Reset()
 	{
@@ -272,6 +278,7 @@ internal static partial class LimbDismembermentSystem
 		_clothingCaptureSession = null;
 		LimbCutCaptureQueue.Reset();
 		ReportedClothingSkips.Clear();
+		_gibFallbackWarnings = 0;
 		AllCutsScratch.Clear();
 		RelevantCutsScratch.Clear();
 		CutSpecScratch.Clear();
@@ -603,15 +610,14 @@ internal static partial class LimbDismembermentSystem
 		try
 		{
 			gibCreated = TryCreateGib(request.SourceColliders, request.Prepared, request.Frame, request.BodyPart,
-				request.Level, cutPoint, axis, request.WoundMaterial, out gibRoot,
-				out MeshCollider[] pendingColliders, out Mesh[] colliderMeshes, out Bounds colliderBounds,
-				out ExternalTransientConvexShape[] externalShapes, out failure);
+				request.Level, cutPoint, axis, out gibRoot, out DetachedGibAssembly gibAssembly,
+				out MeshCollider[] pendingColliders, out Mesh[] colliderMeshes, out Bounds colliderBounds, out failure);
 			if (gibCreated)
 			{
 				request.PendingGibColliders = pendingColliders;
 				request.PendingGibColliderMeshes = colliderMeshes;
 				request.PendingGibColliderBounds = colliderBounds;
-				request.PendingExternalShapes = externalShapes;
+				request.PendingGibAssembly = gibAssembly;
 			}
 		}
 		finally
@@ -641,7 +647,7 @@ internal static partial class LimbDismembermentSystem
 				request.State);
 			return;
 		}
-		if (!TryAttachBakedGibColliders(request.GibRoot, request.PendingGibColliders,
+		if (!TryAttachBakedGibColliders(request.PendingGibAssembly, request.PendingGibColliders,
 			request.PendingGibColliderMeshes, request.PendingGibColliderBounds, out string failure))
 		{
 			Fail(request, failure, request.State);
@@ -663,7 +669,9 @@ internal static partial class LimbDismembermentSystem
 			return;
 		}
 		Transform fallbackBodyAnchor = request.Level == LimbSeverLevel.Proximal ? request.Frame.ProximalStart : request.Frame.Joint;
-		ResolveProceduralStreamAnchors(request.Prepared, fallbackBodyAnchor, cutPoint, axis, request.GibRoot.transform,
+		// The gib stream rides the cut-side segment, which carries the gib's wound cap.
+		Transform gibAnchor = request.PendingGibAssembly.Segments[0].Body.transform;
+		ResolveProceduralStreamAnchors(request.Prepared, fallbackBodyAnchor, cutPoint, axis, gibAnchor,
 			out Transform bodyStreamAnchor, out Vector3 bodyStreamPointWorld, out Vector3 gibStreamPointLocal);
 		if (DebugOverlayEnabled) CaptureLimbDecalAudits(request.Prepared, request.BodyPart, request.Level);
 		UnityEngine.Profiling.Profiler.BeginSample("RPT.LimbCut.RendererLodCommitDecalsCollidersBlood");
@@ -681,8 +689,8 @@ internal static partial class LimbDismembermentSystem
 			if (request.Living) PulsatingBloodStreamSystem.StartLivingSever(request.Target, bodyStreamAnchor,
 				bodyStreamPointWorld, axis, request.BodyPart, request.EventSequence);
 			else PulsatingBloodStreamSystem.StartProceduralDismembermentStreams(request.Target,
-				bodyStreamAnchor, bodyStreamPointWorld, request.GibRoot.transform,
-				request.GibRoot.transform.TransformPoint(gibStreamPointLocal), axis, request.BodyPart,
+				bodyStreamAnchor, bodyStreamPointWorld, gibAnchor,
+				gibAnchor.TransformPoint(gibStreamPointLocal), axis, request.BodyPart,
 				request.EventSequence, request.InitialDeathSpawn);
 		}
 		finally
@@ -697,16 +705,16 @@ internal static partial class LimbDismembermentSystem
 	{
 		if (request.RegistrationStarted) return;
 		request.RegistrationStarted = true;
-		BloodTracks.TrackGib(request.GibRoot);
+		BloodTracks.TrackGib(request.PendingGibAssembly.Segments[0].Body.transform);
 		if (request.Living)
 		{
-			if (!ShadowRagdollWorld.RegisterLivingGib(request.GibRoot, cutPoint, request.Direction, request.PendingExternalShapes,
+			if (!ShadowRagdollWorld.RegisterLivingGib(request.GibRoot, cutPoint, request.Direction, request.PendingGibAssembly,
 				(succeeded, failure) => { request.RegistrationFailure = succeeded ? null : failure; request.RegistrationCompleted = true; }))
 			{ request.RegistrationFailure ??= "living gib registration rejected"; request.RegistrationCompleted = true; }
 			return;
 		}
 		if (!ShadowRagdollWorld.RegisterLocalDetachedGib(request.Target.ProfileId, request.GibRoot, cutPoint,
-			request.Direction, request.InitialDeathSpawn, request.EventSequence, request.PendingExternalShapes,
+			request.Direction, request.InitialDeathSpawn, request.EventSequence, request.PendingGibAssembly,
 			(succeeded, failure) =>
 			{
 				request.RegistrationFailure = succeeded ? null :
@@ -1176,35 +1184,43 @@ internal static partial class LimbDismembermentSystem
 		_debugMaterials = null;
 	}
 
+	/// <summary>
+	/// Builds the detached gib of a cut. The posed LOD0 distal renderers are baked once to fit colliders, the limb bones are
+	/// cloned into a free-standing hierarchy, and the distal renderers move onto those clones and keep skinning. Each bone
+	/// segment (cut side, plus the segment below the knee/elbow for a proximal cut) gets its own parked shell, query collider and
+	/// convex shape; a proximal gib also gets the knee/elbow joint copied from EFT's joint configuration.
+	/// </summary>
 	private static bool TryCreateGib(Collider[] sourceColliders, List<PreparedRenderer> prepared,
 		CutFrame frame, EBodyPart bodyPart, LimbSeverLevel level, Vector3 cutPoint, Vector3 axis,
-		Material woundMaterial, out GameObject root, out MeshCollider[] pendingColliders,
-		out Mesh[] colliderMeshes, out Bounds colliderBounds,
-		out ExternalTransientConvexShape[] externalShapes, out string failure)
+		out GameObject root, out DetachedGibAssembly gib, out MeshCollider[] pendingColliders,
+		out Mesh[] colliderMeshes, out Bounds colliderBounds, out string failure)
 	{
 		long gibStarted = Stopwatch.GetTimestamp();
 		double bakeMilliseconds = 0d;
 		double extractionMilliseconds = 0d;
 		root = null;
+		gib = null;
 		pendingColliders = Array.Empty<MeshCollider>();
 		colliderMeshes = Array.Empty<Mesh>();
 		colliderBounds = default;
-		externalShapes = Array.Empty<ExternalTransientConvexShape>();
 		failure = null;
-		if (!IsFinite(cutPoint) || !IsFinite(axis) || axis.sqrMagnitude <= 0.0001f)
+		bool articulated = level == LimbSeverLevel.Proximal;
+		if (!IsFinite(cutPoint) || !IsFinite(axis) || axis.sqrMagnitude <= 0.0001f || frame?.Joint == null ||
+			frame.DistalEnd == null || articulated && frame.ProximalStart == null)
 		{
 			failure = "the generated gib pose is invalid";
 			return false;
 		}
-		List<Mesh> ownedMeshes = new List<Mesh>();
 		List<BakedGibData> bakedMeshes = new List<BakedGibData>();
 		Bounds combinedBounds = default;
 		bool hasBounds = false;
+		int bakedVertexCount = 0;
 		try
 		{
 			long bakeStarted = Stopwatch.GetTimestamp();
 			// The temporary distal renderer uses the corpse's current bones and blend-shape
-			// values. This is the only BakeMesh call in the detached-gib transaction.
+			// values. This is the only BakeMesh call in the detached-gib transaction; the bake
+			// only fits colliders and places decal samples, the gib itself stays skinned.
 			using (new ProfileScope("RPT.LimbCut.PosedGibBake"))
 			{
 			foreach (PreparedRenderer item in prepared)
@@ -1215,63 +1231,97 @@ internal static partial class LimbDismembermentSystem
 					name = item.Source.ImmutableMesh.name + "_RPT_GibBakedOnce",
 					indexFormat = item.DistalMesh.indexFormat
 				};
-				item.DistalRenderer.BakeMesh(baked);
-				Vector3[] vertices = baked.vertices;
-				Vector3[] normals = baked.normals;
-				Vector4[] tangents = baked.tangents;
-				if (vertices.Length == 0) throw new InvalidOperationException($"renderer {item.Source.Native.name} baked no distal vertices");
-				foreach (Vector3 vertex in vertices)
+				try
 				{
-					Vector3 world = item.DistalRenderer.transform.TransformPoint(vertex);
-					if (!IsFinite(world)) throw new InvalidOperationException("the baked distal mesh contains a non-finite vertex");
-					if (!hasBounds) { combinedBounds = new Bounds(world, Vector3.zero); hasBounds = true; }
-					else combinedBounds.Encapsulate(world);
+					item.DistalRenderer.BakeMesh(baked);
+					Vector3[] vertices = baked.vertices;
+					Vector3[] normals = baked.normals;
+					if (vertices.Length == 0) throw new InvalidOperationException($"renderer {item.Source.Native.name} baked no distal vertices");
+					Transform bakeFrame = item.DistalRenderer.transform;
+					for (int index = 0; index < vertices.Length; index++)
+					{
+						Vector3 world = bakeFrame.TransformPoint(vertices[index]);
+						if (!IsFinite(world)) throw new InvalidOperationException("the baked distal mesh contains a non-finite vertex");
+						vertices[index] = world;
+						if (!hasBounds) { combinedBounds = new Bounds(world, Vector3.zero); hasBounds = true; }
+						else combinedBounds.Encapsulate(world);
+					}
+					if (normals.Length == vertices.Length)
+						for (int index = 0; index < normals.Length; index++)
+							normals[index] = bakeFrame.TransformDirection(normals[index]).normalized;
+					int exteriorSubmeshCount = Mathf.Min(item.OriginalSubmeshCount, baked.subMeshCount);
+					int[][] exteriorTriangles = new int[exteriorSubmeshCount][];
+					for (int submesh = 0; submesh < exteriorSubmeshCount; submesh++)
+						exteriorTriangles[submesh] = baked.GetTriangles(submesh);
+					bakedVertexCount += vertices.Length;
+					bakedMeshes.Add(new BakedGibData
+					{
+						Item = item,
+						Vertices = vertices,
+						Normals = normals,
+						ExteriorTriangles = exteriorTriangles
+					});
 				}
-				int exteriorSubmeshCount = Mathf.Min(item.OriginalSubmeshCount, baked.subMeshCount);
-				int[][] exteriorTriangles = new int[exteriorSubmeshCount][];
-				for (int submesh = 0; submesh < exteriorSubmeshCount; submesh++)
-					exteriorTriangles[submesh] = baked.GetTriangles(submesh);
-				item.GibMesh = baked;
-				bakedMeshes.Add(new BakedGibData
+				finally
 				{
-					Item = item,
-					Mesh = baked,
-					Vertices = vertices,
-					Normals = normals,
-					Tangents = tangents,
-					ExteriorTriangles = exteriorTriangles
-				});
+					UnityEngine.Object.Destroy(baked);
+				}
 			}
 			}
 			if (!hasBounds || !IsFinite(combinedBounds.center)) throw new InvalidOperationException("the baked distal meshes have no finite bounds");
 			bakeMilliseconds = ElapsedMilliseconds(bakeStarted);
+		}
+		catch (Exception exception)
+		{
+			failure = $"the posed distal mesh could not be baked exactly once: {exception.GetType().Name}: {exception.Message}";
+			return false;
+		}
 
+		Transform[] segmentBones = articulated ? new[] { frame.ProximalStart, frame.Joint } : new[] { frame.Joint };
+		Vector3[] segmentStarts = articulated ? new[] { cutPoint, frame.Joint.position } : new[] { cutPoint };
+		Vector3[] segmentEnds = articulated
+			? new[] { frame.Joint.position, frame.DistalEnd.position }
+			: new[] { frame.DistalEnd.position };
+		string[] segmentNames = articulated ? new[] { "Proximal", "Distal" } : new[] { "Distal" };
+		try
+		{
 			long extractionStarted = Stopwatch.GetTimestamp();
-			using (new ProfileScope("RPT.LimbCut.GibArrayExtractionAndRenderer"))
+			Transform[] segmentClones;
+			LimbGibMeshLifetime lifetime;
+			using (new ProfileScope("RPT.LimbCut.GibSkeletonAndRenderer"))
 			{
 			root = new GameObject("RPT_ProceduralLimbGib");
 			root.transform.SetPositionAndRotation(combinedBounds.center, Quaternion.identity);
 			PreparedRenderer firstRenderer = prepared.FirstOrDefault(item => item?.Source?.Native != null);
 			if (firstRenderer != null) root.layer = firstRenderer.Source.Native.gameObject.layer;
+			lifetime = root.AddComponent<LimbGibMeshLifetime>();
+			segmentClones = CloneGibSkeleton(root.transform, segmentBones, bakedMeshes,
+				out Dictionary<Transform, Transform> clones);
+			Transform rootBone = segmentClones[0];
+			Bounds rendererBounds = GibRendererBounds(bakedMeshes, rootBone,
+				articulated ? rootBone.InverseTransformPoint(frame.Joint.position) : (Vector3?)null);
 			foreach (BakedGibData bakedData in bakedMeshes)
 			{
 				PreparedRenderer item = bakedData.Item;
-				if (item?.GibMesh == null || item.DistalRenderer == null) continue;
-				MoveBakedMeshIntoGibFrame(bakedData, item.DistalRenderer.transform, root.transform);
-				GameObject meshObject = new GameObject(item.Source.Native.name + "_RPT_GibMesh");
-				meshObject.layer = item.Source.Native.gameObject.layer;
-				meshObject.transform.SetParent(root.transform, false);
-				MeshFilter filter = meshObject.AddComponent<MeshFilter>();
-				filter.sharedMesh = item.GibMesh;
-				MeshRenderer renderer = meshObject.AddComponent<MeshRenderer>();
-				renderer.sharedMaterials = AppendMaterial(item.Source.Native.sharedMaterials, woundMaterial);
-				CopyRendererSettings(item.Source.Native, renderer);
+				SkinnedMeshRenderer renderer = item.DistalRenderer;
+				Transform[] sourceBones = renderer.bones;
+				Transform[] bones = new Transform[sourceBones.Length];
+				for (int index = 0; index < bones.Length; index++)
+					bones[index] = sourceBones[index] != null && clones.TryGetValue(sourceBones[index], out Transform clone)
+						? clone : rootBone;
+				renderer.transform.SetParent(root.transform, worldPositionStays: true);
+				renderer.gameObject.name = item.Source.Native.name + "_RPT_GibMesh";
+				renderer.gameObject.layer = item.Source.Native.gameObject.layer;
+				renderer.bones = bones;
+				renderer.rootBone = rootBone;
+				renderer.updateWhenOffscreen = false;
+				renderer.localBounds = rendererBounds;
 				// Geometry and external admission are asynchronous. Reveal the gib
 				// only at the same ownership boundary that removes it from the body.
 				renderer.enabled = false;
-				RendererSource.CopyPropertyBlocks(item.Source.Native, renderer, item.Source.Native.sharedMaterials.Length);
-				LimbSeverMaterialProvider.ApplyVariation(renderer, item.Source.Native.sharedMaterials.Length,
-					item.WoundSeed, gibSide: true);
+				lifetime.Track(item.DistalMesh);
+				item.DistalMesh = null;
+				item.DistalRenderer = null;
 				item.GibRenderer = renderer;
 				item.GibDecalTransfer = LimbDecalTextureTransfer.CopyExisting(item.Source.Native, renderer,
 					out string decalTransferFailure);
@@ -1281,86 +1331,266 @@ internal static partial class LimbDismembermentSystem
 				foreach (ProceduralLimbWoundGeometry.DecalSample sample in item.GibDecalSamples ??
 					Array.Empty<ProceduralLimbWoundGeometry.DecalSample>())
 				{
-					if (!TryTransformBakedSample(bakedData.Vertices, bakedData.Normals, root.transform, sample,
+					if (!TryTransformBakedSample(bakedData.Vertices, bakedData.Normals, sample,
 						out Vector3 worldPoint, out Vector3 worldNormal)) continue;
-					item.GibLocalDecalSamples.Add(new LocalDecalSample(
-						renderer.transform.InverseTransformPoint(worldPoint),
-						renderer.transform.InverseTransformDirection(worldNormal).normalized));
+					Transform anchor = DominantBone(sample.Weight, bones, rootBone);
+					item.GibLocalDecalSamples.Add(new LocalDecalSample(anchor,
+						anchor.InverseTransformPoint(worldPoint),
+						anchor.InverseTransformDirection(worldNormal).normalized));
 				}
-				ownedMeshes.Add(item.GibMesh);
 			}
 			}
 			extractionMilliseconds = ElapsedMilliseconds(extractionStarted);
+
+			long colliderStarted = Stopwatch.GetTimestamp();
+			MeshCollider[] generatedColliders;
+			Mesh[] generatedColliderMeshes;
+			ExternalTransientConvexShape[][] generatedExternalShapes;
+			Bounds generatedBounds;
+			string colliderFailure;
+			bool collidersCreated;
+			using (new ProfileScope("RPT.LimbCut.ColliderProxyConstruction"))
+			{
+				collidersCreated = TryCreateGeneratedLimbMeshColliders(segmentClones, segmentStarts, segmentEnds,
+					segmentNames, bakedMeshes, lifetime, out generatedColliders, out generatedColliderMeshes,
+					out generatedExternalShapes, out generatedBounds, out colliderFailure);
+			}
+			if (!collidersCreated)
+			{
+				failure = "generated limb compound could not create the gib collider: " + colliderFailure;
+				UnityEngine.Object.Destroy(root);
+				root = null;
+				return false;
+			}
+			double colliderMilliseconds = ElapsedMilliseconds(colliderStarted);
+
+			float[] masses = new float[segmentClones.Length];
+			ResolveGibSegmentMasses(sourceColliders, frame, level, cutPoint, masses);
+			DetachedGibSegment[] segments = new DetachedGibSegment[segmentClones.Length];
+			for (int index = 0; index < segments.Length; index++)
+			{
+				Rigidbody rigidbody = segmentClones[index].gameObject.AddComponent<Rigidbody>();
+				// Unity never simulates a gib shell: it stays parked until the external actor drives it.
+				rigidbody.isKinematic = true;
+				rigidbody.useGravity = true;
+				rigidbody.mass = masses[index];
+				rigidbody.drag = 0.05f;
+				rigidbody.angularDrag = 0.8f;
+				segments[index] = new DetachedGibSegment { Body = rigidbody, Shapes = generatedExternalShapes[index] };
+			}
+			CharacterJoint joint = articulated
+				? CreateGibJoint(frame.Joint, segmentClones[0], segments[0].Body, segmentClones[1], bodyPart)
+				: null;
+			gib = new DetachedGibAssembly
+			{
+				Segments = segments,
+				Joint = joint,
+				NativeChildBone = articulated ? frame.Joint : null,
+				NativeParentBone = articulated ? frame.ProximalStart : null
+			};
+			pendingColliders = generatedColliders;
+			colliderMeshes = generatedColliderMeshes;
+			colliderBounds = generatedBounds;
+			if (PerformanceLoggingEnabled)
+				RupturePlugin.Log.LogInfo($"RPT limb gib phases: bodyPart={bodyPart}, level={level}, bakeAndBoundsMs={bakeMilliseconds:F3}, " +
+					$"skeletonRendererMs={extractionMilliseconds:F3}, proxyConstructionMainMs={colliderMilliseconds:F3}, " +
+					$"totalMainMs={ElapsedMilliseconds(gibStarted):F3}, bakedVertices={bakedVertexCount}, segments={segments.Length}, " +
+					$"queryColliders={generatedColliders.Length}, colliderVertices={generatedColliderMeshes.Sum(mesh => mesh?.vertexCount ?? 0)}, colliderTriangles={generatedColliderMeshes.Sum(mesh => (int)CountTriangles(mesh))}.");
+			return true;
 		}
 		catch (Exception exception)
 		{
-			failure = $"the posed distal mesh could not be baked exactly once: {exception.GetType().Name}: {exception.Message}";
+			failure = $"the articulated gib could not be assembled: {exception.GetType().Name}: {exception.Message}";
 			if (root != null) UnityEngine.Object.Destroy(root);
-			foreach (PreparedRenderer item in prepared)
-			{
-				if (item?.GibMesh != null) UnityEngine.Object.Destroy(item.GibMesh);
-				if (item != null) item.GibMesh = null;
-			}
 			root = null;
+			gib = null;
 			return false;
 		}
-
-		Rigidbody rigidbody = root.AddComponent<Rigidbody>();
-		rigidbody.useGravity = true;
-		rigidbody.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-		float mass = 0f;
-		HashSet<Rigidbody> massSources = new HashSet<Rigidbody>();
-		foreach (Collider source in sourceColliders ?? Array.Empty<Collider>())
-		{
-			if (source == null) continue;
-			if (source.attachedRigidbody != null && massSources.Add(source.attachedRigidbody)) mass += source.attachedRigidbody.mass;
-		}
-		long colliderStarted = Stopwatch.GetTimestamp();
-		MeshCollider[] generatedColliders;
-		Mesh[] generatedColliderMeshes;
-		ExternalTransientConvexShape[] generatedExternalShapes;
-		Bounds generatedBounds;
-		string colliderFailure;
-		bool collidersCreated;
-		using (new ProfileScope("RPT.LimbCut.ColliderProxyConstruction"))
-		{
-			collidersCreated = TryCreateGeneratedLimbMeshColliders(root.transform, bakedMeshes, frame, level,
-				cutPoint, out generatedColliders, out generatedColliderMeshes, out generatedBounds,
-				out generatedExternalShapes, out colliderFailure);
-		}
-		if (!collidersCreated)
-		{
-			failure = "generated limb compound could not create the gib collider: " + colliderFailure;
-			UnityEngine.Object.Destroy(root);
-			root = null;
-			return false;
-		}
-		double colliderMilliseconds = ElapsedMilliseconds(colliderStarted);
-		ownedMeshes.AddRange(generatedColliderMeshes);
-		rigidbody.mass = Mathf.Clamp(mass > 0f ? mass : 2f, 0.25f, 20f);
-		rigidbody.drag = 0.05f;
-		rigidbody.angularDrag = 0.8f;
-		rigidbody.velocity = Vector3.zero;
-		rigidbody.angularVelocity = Vector3.zero;
-		LimbGibMeshLifetime lifetime = root.AddComponent<LimbGibMeshLifetime>();
-		lifetime.Initialize(ownedMeshes.ToArray());
-		foreach (PreparedRenderer item in prepared) item.GibMesh = null;
-		pendingColliders = generatedColliders;
-		colliderMeshes = generatedColliderMeshes;
-		colliderBounds = generatedBounds;
-		externalShapes = generatedExternalShapes;
-		if (PerformanceLoggingEnabled)
-			RupturePlugin.Log.LogInfo($"RPT limb gib phases: bodyPart={bodyPart}, level={level}, bakeAndBoundsMs={bakeMilliseconds:F3}, " +
-				$"arrayTransformRendererMs={extractionMilliseconds:F3}, proxyConstructionMainMs={colliderMilliseconds:F3}, " +
-				$"totalMainMs={ElapsedMilliseconds(gibStarted):F3}, bakedVertices={prepared.Sum(item => item.GibMesh?.vertexCount ?? item.GibRenderer?.GetComponent<MeshFilter>()?.sharedMesh?.vertexCount ?? 0)}, " +
-				$"queryColliders={generatedColliders.Length}, colliderVertices={generatedColliderMeshes.Sum(mesh => mesh?.vertexCount ?? 0)}, colliderTriangles={generatedColliderMeshes.Sum(mesh => (int)CountTriangles(mesh))}.");
-		return true;
 	}
 
-	private static void MoveBakedMeshIntoGibFrame(BakedGibData baked, Transform rendererTransform, Transform gibFrame)
+	/// <summary>
+	/// Clones the limb skeleton under <paramref name="root"/> at its current world pose. Each segment bone becomes a direct child
+	/// of the root (so each can carry its own rigid body); every other bone the distal meshes are weighted to is cloned under its
+	/// nearest cloned ancestor, or under the cut-side segment when it lies outside the gib's skeleton (e.g. hip or knee-side
+	/// twist bones of a distal cut).
+	/// </summary>
+	private static Transform[] CloneGibSkeleton(Transform root, Transform[] segmentBones, List<BakedGibData> bakedMeshes,
+		out Dictionary<Transform, Transform> clones)
 	{
-		MeshFrameTransform.Apply(baked.Mesh, gibFrame.worldToLocalMatrix * rendererTransform.localToWorldMatrix,
-			baked.Vertices, baked.Normals, baked.Tangents);
+		clones = new Dictionary<Transform, Transform>();
+		Transform[] segmentClones = new Transform[segmentBones.Length];
+		for (int index = 0; index < segmentBones.Length; index++)
+		{
+			segmentClones[index] = CloneBone(segmentBones[index], root);
+			clones[segmentBones[index]] = segmentClones[index];
+		}
+		List<Transform> weighted = new List<Transform>();
+		HashSet<Transform> seen = new HashSet<Transform>();
+		foreach (BakedGibData baked in bakedMeshes)
+		{
+			Transform[] bones = baked.Item.DistalRenderer.bones;
+			Mesh mesh = baked.Item.DistalMesh;
+			BoneWeight[] weights = mesh.boneWeights;
+			foreach (BoneWeight weight in weights)
+			{
+				AddWeightedBone(bones, weight.boneIndex0, weight.weight0, clones, seen, weighted);
+				AddWeightedBone(bones, weight.boneIndex1, weight.weight1, clones, seen, weighted);
+				AddWeightedBone(bones, weight.boneIndex2, weight.weight2, clones, seen, weighted);
+				AddWeightedBone(bones, weight.boneIndex3, weight.weight3, clones, seen, weighted);
+			}
+		}
+		// Parents first, so a weighted ancestor is cloned before the bones below it look for it.
+		weighted.Sort((left, right) => HierarchyDepth(left).CompareTo(HierarchyDepth(right)));
+		Transform skeletonRoot = segmentBones[0];
+		foreach (Transform bone in weighted)
+		{
+			Transform parent = segmentClones[0];
+			if (bone.IsChildOf(skeletonRoot))
+				for (Transform ancestor = bone.parent; ancestor != null; ancestor = ancestor.parent)
+					if (clones.TryGetValue(ancestor, out Transform clonedAncestor)) { parent = clonedAncestor; break; }
+			clones[bone] = CloneBone(bone, parent);
+		}
+		return segmentClones;
+	}
+
+	private static void AddWeightedBone(Transform[] bones, int index, float weight,
+		Dictionary<Transform, Transform> clones, HashSet<Transform> seen, List<Transform> weighted)
+	{
+		if (weight <= 0f || index < 0 || index >= bones.Length) return;
+		Transform bone = bones[index];
+		if (bone != null && !clones.ContainsKey(bone) && seen.Add(bone)) weighted.Add(bone);
+	}
+
+	private static int HierarchyDepth(Transform transform)
+	{
+		int depth = 0;
+		for (Transform current = transform.parent; current != null; current = current.parent) depth++;
+		return depth;
+	}
+
+	/// <summary>An empty stand-in for <paramref name="bone"/> under <paramref name="parent"/>, at the bone's current world pose and scale.</summary>
+	private static Transform CloneBone(Transform bone, Transform parent)
+	{
+		Transform clone = new GameObject("RPT_Gib_" + bone.name).transform;
+		clone.gameObject.layer = parent.gameObject.layer;
+		clone.SetParent(parent, worldPositionStays: false);
+		clone.SetPositionAndRotation(bone.position, bone.rotation);
+		Vector3 parentScale = parent.lossyScale;
+		Vector3 boneScale = bone.lossyScale;
+		clone.localScale = new Vector3(
+			Mathf.Abs(parentScale.x) > 0.0001f ? boneScale.x / parentScale.x : 1f,
+			Mathf.Abs(parentScale.y) > 0.0001f ? boneScale.y / parentScale.y : 1f,
+			Mathf.Abs(parentScale.z) > 0.0001f ? boneScale.z / parentScale.z : 1f);
+		return clone;
+	}
+
+	/// <summary>
+	/// Skinned bounds of the gib in its root bone's frame. A jointed gib's lower segment swings about the knee/elbow at
+	/// <paramref name="jointLocal"/>, so its bounds cover every orientation of that segment.
+	/// </summary>
+	private static Bounds GibRendererBounds(List<BakedGibData> bakedMeshes, Transform rootBone, Vector3? jointLocal)
+	{
+		Bounds bounds = default;
+		bool hasBounds = false;
+		float reach = 0f;
+		foreach (BakedGibData baked in bakedMeshes)
+			foreach (Vector3 vertex in baked.Vertices)
+			{
+				Vector3 local = rootBone.InverseTransformPoint(vertex);
+				if (!hasBounds) { bounds = new Bounds(local, Vector3.zero); hasBounds = true; }
+				else bounds.Encapsulate(local);
+				if (jointLocal.HasValue) reach = Mathf.Max(reach, (local - jointLocal.Value).magnitude);
+			}
+		if (jointLocal.HasValue) bounds.Encapsulate(new Bounds(jointLocal.Value, Vector3.one * (reach * 2f)));
+		bounds.Expand(0.04f);
+		return bounds;
+	}
+
+	/// <summary>The bone carrying the largest share of <paramref name="weight"/>, or <paramref name="fallback"/> when none resolves.</summary>
+	private static Transform DominantBone(BoneWeight weight, Transform[] bones, Transform fallback)
+	{
+		int index = weight.boneIndex0;
+		float best = weight.weight0;
+		if (weight.weight1 > best) { index = weight.boneIndex1; best = weight.weight1; }
+		if (weight.weight2 > best) { index = weight.boneIndex2; best = weight.weight2; }
+		if (weight.weight3 > best) { index = weight.boneIndex3; best = weight.weight3; }
+		return best > 0f && index >= 0 && index < bones.Length && bones[index] != null ? bones[index] : fallback;
+	}
+
+	/// <summary>
+	/// Masses of the gib segments from the source ragdoll bodies. A one-body gib keeps the whole limb's mass. A jointed gib's
+	/// cut-side segment takes the part of the thigh/upperarm mass below the cut, and its lower segment the calf/forearm mass.
+	/// </summary>
+	private static void ResolveGibSegmentMasses(Collider[] sourceColliders, CutFrame frame, LimbSeverLevel level,
+		Vector3 cutPoint, float[] masses)
+	{
+		float upper = 0f;
+		float lower = 0f;
+		HashSet<Rigidbody> seen = new HashSet<Rigidbody>();
+		foreach (Collider source in sourceColliders ?? Array.Empty<Collider>())
+		{
+			Rigidbody body = source != null ? source.attachedRigidbody : null;
+			if (body == null || !seen.Add(body)) continue;
+			if (body.transform == frame.Joint || body.transform.IsChildOf(frame.Joint)) lower += body.mass;
+			else upper += body.mass;
+		}
+		if (masses.Length == 1)
+		{
+			float total = upper + lower;
+			masses[0] = Mathf.Clamp(total > 0f ? total : UnknownSegmentMass * 2f, 0.25f, 20f);
+			return;
+		}
+		float upperLength = Vector3.Distance(frame.ProximalStart.position, frame.Joint.position);
+		float remaining = upperLength > 0.001f
+			? Mathf.Clamp01(Vector3.Distance(cutPoint, frame.Joint.position) / upperLength)
+			: 0.5f;
+		masses[0] = Mathf.Max(0.25f, (upper > 0f ? upper : UnknownSegmentMass) * remaining);
+		masses[1] = Mathf.Max(0.25f, lower > 0f ? lower : UnknownSegmentMass);
+		float sum = masses[0] + masses[1];
+		if (sum <= 20f) return;
+		masses[0] = Mathf.Max(0.25f, masses[0] * 20f / sum);
+		masses[1] = Mathf.Max(0.25f, masses[1] * 20f / sum);
+	}
+
+	/// <summary>
+	/// Adds the knee/elbow joint to the lower segment's shell, copied from EFT's <see cref="CharacterJointSpawner"/> on the
+	/// native child bone. The spawner is only read: its Create would add a joint to the source ragdoll itself. The segments
+	/// never collide with each other, and the connected anchor is explicit so it matches the pose the limb was cut in.
+	/// </summary>
+	private static CharacterJoint CreateGibJoint(Transform nativeChild, Transform upperClone, Rigidbody upperBody,
+		Transform lowerClone, EBodyPart bodyPart)
+	{
+		CharacterJointSpawner spawner = nativeChild.GetComponent<CharacterJointSpawner>();
+		CharacterJoint joint = lowerClone.gameObject.AddComponent<CharacterJoint>();
+		joint.autoConfigureConnectedAnchor = false;
+		joint.connectedBody = upperBody;
+		joint.enableCollision = false;
+		if (spawner == null)
+		{
+			if (_gibFallbackWarnings++ < MaximumGibFallbackWarnings)
+				RupturePlugin.Log.LogWarning($"RPT gib joint for {bodyPart} found no EFT joint configuration on {nativeChild.name}; using Unity joint defaults.");
+			joint.anchor = Vector3.zero;
+			joint.connectedAnchor = upperClone.InverseTransformPoint(lowerClone.position);
+			return joint;
+		}
+		joint.anchor = spawner.anchor;
+		joint.axis = spawner.axis;
+		joint.swingAxis = spawner.swingAxis;
+		joint.enablePreprocessing = spawner.enablePreprocessing;
+		joint.twistLimitSpring = spawner.twistLimitSpring;
+		joint.lowTwistLimit = spawner.lowTwistLimit;
+		joint.highTwistLimit = spawner.highTwistLimit;
+		joint.swingLimitSpring = spawner.swingLimitSpring;
+		joint.swing1Limit = spawner.swing1Limit;
+		joint.swing2Limit = spawner.swing2Limit;
+		joint.enableProjection = spawner.enableProjection;
+		joint.projectionDistance = spawner.projectionDistance;
+		joint.projectionAngle = spawner.projectionAngle;
+		Vector3 connectedWorld = spawner.autoConfigureConnectedAnchor || spawner.connectedBody == null
+			? lowerClone.TransformPoint(spawner.anchor)
+			: spawner.connectedBody.transform.TransformPoint(spawner.connectedAnchor);
+		joint.connectedAnchor = upperClone.InverseTransformPoint(connectedWorld);
+		return joint;
 	}
 
 	private static void ResolveProceduralStreamAnchors(List<PreparedRenderer> prepared,
@@ -1387,8 +1617,8 @@ internal static partial class LimbDismembermentSystem
 				fallbackBodyAnchor);
 			exactBody = true;
 		}
-		if (primary?.HasGibStreamAnchor == true && primary.DistalRenderer != null &&
-			TrySkinWoundAnchor(primary.DistalRenderer, primary.GibStreamAnchor,
+		if (primary?.HasGibStreamAnchor == true && primary.GibRenderer != null &&
+			TrySkinWoundAnchor(primary.GibRenderer, primary.GibStreamAnchor,
 				out Vector3 generatedGibPoint, out _))
 		{
 			gibPointWorld = generatedGibPoint;
@@ -1407,40 +1637,35 @@ internal static partial class LimbDismembermentSystem
 			bones[weight.boneIndex0] != null ? bones[weight.boneIndex0] : fallback;
 	}
 
-	private static bool TryCreateGeneratedLimbMeshColliders(Transform root, List<BakedGibData> bakedMeshes,
-		CutFrame frame, LimbSeverLevel level, Vector3 cutPoint, out MeshCollider[] colliders,
-		out Mesh[] colliderMeshes, out Bounds combinedBounds,
-		out ExternalTransientConvexShape[] externalShapes, out string failure)
+	/// <summary>
+	/// Fits one convex query collider and external shape to each gib segment, in that segment clone's frame. Exterior baked
+	/// vertices go to their nearest segment; a segment whose fitted hull fails gets a capsule hull instead, so every segment
+	/// has exactly one collider (index-aligned with the segments) and its own body.
+	/// </summary>
+	private static bool TryCreateGeneratedLimbMeshColliders(Transform[] segmentClones, Vector3[] segmentStarts,
+		Vector3[] segmentEnds, string[] segmentNames, List<BakedGibData> bakedMeshes, LimbGibMeshLifetime lifetime,
+		out MeshCollider[] colliders, out Mesh[] colliderMeshes, out ExternalTransientConvexShape[][] externalShapes,
+		out Bounds combinedBounds, out string failure)
 	{
 		colliders = Array.Empty<MeshCollider>();
 		colliderMeshes = Array.Empty<Mesh>();
-		externalShapes = Array.Empty<ExternalTransientConvexShape>();
+		externalShapes = Array.Empty<ExternalTransientConvexShape[]>();
 		combinedBounds = default;
 		failure = null;
-		if (root == null || bakedMeshes == null || bakedMeshes.Count == 0 || frame?.Joint == null ||
-			frame.DistalEnd == null || !IsFinite(cutPoint))
-		{
-			failure = "the mesh-derived gib collider frame is unavailable";
-			return false;
-		}
+		int segmentCount = segmentClones.Length;
+		for (int segment = 0; segment < segmentCount; segment++)
+			if (segmentClones[segment] == null || !IsFinite(segmentStarts[segment]) || !IsFinite(segmentEnds[segment]))
+			{
+				failure = "the mesh-derived gib collider frame is unavailable";
+				return false;
+			}
 
-		List<(Vector3 Start, Vector3 End, string Name)> segments = new List<(Vector3, Vector3, string)>();
-		if (level == LimbSeverLevel.Proximal)
-		{
-			segments.Add((root.InverseTransformPoint(cutPoint), root.InverseTransformPoint(frame.Joint.position), "Proximal"));
-			segments.Add((root.InverseTransformPoint(frame.Joint.position), root.InverseTransformPoint(frame.DistalEnd.position), "Distal"));
-		}
-		else
-		{
-			segments.Add((root.InverseTransformPoint(cutPoint), root.InverseTransformPoint(frame.DistalEnd.position), "Distal"));
-		}
-
-		List<Vector3>[] segmentPoints = new List<Vector3>[segments.Count];
-		for (int index = 0; index < segments.Count; index++)
+		List<Vector3>[] segmentPoints = new List<Vector3>[segmentCount];
+		for (int index = 0; index < segmentCount; index++)
 			segmentPoints[index] = new List<Vector3>();
 		foreach (BakedGibData baked in bakedMeshes)
 		{
-			if (baked?.Mesh == null || baked.Vertices == null) continue;
+			if (baked?.Vertices == null) continue;
 			Vector3[] vertices = baked.Vertices;
 			// The final submesh contains flesh, bone, flaps, and cords. Collider
 			// cooking is restricted to immutable-source exterior submeshes.
@@ -1450,13 +1675,13 @@ internal static partial class LimbDismembermentSystem
 				HashSet<int> referenced = new HashSet<int>(indices);
 				foreach (int vertexIndex in referenced)
 				{
-					if (vertexIndex < 0 || vertexIndex >= vertices.Length || !IsFinite(vertices[vertexIndex])) continue;
+					if (vertexIndex < 0 || vertexIndex >= vertices.Length) continue;
 					Vector3 point = vertices[vertexIndex];
 					int bestSegment = 0;
 					float bestDistance = float.PositiveInfinity;
-					for (int segment = 0; segment < segments.Count; segment++)
+					for (int segment = 0; segment < segmentCount; segment++)
 					{
-						float distance = DistanceToSegmentSquared(point, segments[segment].Start, segments[segment].End);
+						float distance = DistanceToSegmentSquared(point, segmentStarts[segment], segmentEnds[segment]);
 						if (distance >= bestDistance) continue;
 						bestDistance = distance;
 						bestSegment = segment;
@@ -1466,31 +1691,48 @@ internal static partial class LimbDismembermentSystem
 			}
 		}
 
-		List<MeshCollider> generated = new List<MeshCollider>();
-		List<Mesh> generatedMeshes = new List<Mesh>();
-		List<ExternalTransientConvexShape> generatedShapes = new List<ExternalTransientConvexShape>();
+		colliders = new MeshCollider[segmentCount];
+		colliderMeshes = new Mesh[segmentCount];
+		externalShapes = new ExternalTransientConvexShape[segmentCount][];
 		bool hasBounds = false;
-		for (int segment = 0; segment < segments.Count; segment++)
+		for (int segment = 0; segment < segmentCount; segment++)
 		{
-			if (!TryBuildSegmentProxy(segments[segment].Start, segments[segment].End,
-				segmentPoints[segment], out Vector3[] proxyVertices, out int[] proxyIndices,
+			Transform frame = segmentClones[segment];
+			List<Vector3> points = segmentPoints[segment];
+			for (int index = 0; index < points.Count; index++) points[index] = frame.InverseTransformPoint(points[index]);
+			Vector3 start = frame.InverseTransformPoint(segmentStarts[segment]);
+			Vector3 end = frame.InverseTransformPoint(segmentEnds[segment]);
+			string shape = "fitted";
+			if (!TryBuildSegmentProxy(start, end, points, out Vector3[] proxyVertices, out int[] proxyIndices,
 				out string proxyFailure))
 			{
-				if (PerformanceLoggingEnabled)
-					RupturePlugin.Log.LogWarning($"RPT gib collider proxy skipped {segments[segment].Name}: {proxyFailure}");
-				continue;
+				if (!TryBuildCapsuleProxy(start, end, points, out proxyVertices, out proxyIndices, out string capsuleFailure))
+				{
+					failure = $"segment {segmentNames[segment]} has no hull ({proxyFailure}) and no capsule fallback ({capsuleFailure})";
+					return false;
+				}
+				shape = "capsule";
+				if (_gibFallbackWarnings++ < MaximumGibFallbackWarnings)
+					RupturePlugin.Log.LogWarning($"RPT gib segment {segmentNames[segment]} uses a capsule collider: {proxyFailure} (sourcePoints={points.Count}).");
 			}
 			Mesh colliderMesh = new Mesh
 			{
-				name = "RPT_GeneratedLimb" + segments[segment].Name + "CollisionMesh",
+				name = "RPT_GeneratedLimb" + segmentNames[segment] + "CollisionMesh",
 				indexFormat = IndexFormat.UInt16
 			};
+			lifetime.Track(colliderMesh);
 			colliderMesh.vertices = proxyVertices;
 			colliderMesh.SetTriangles(proxyIndices, 0, calculateBounds: true);
+			if (!IsFinite(colliderMesh.bounds.center) || !IsFinite(colliderMesh.bounds.size) ||
+				colliderMesh.bounds.size.sqrMagnitude <= 0.000001f)
+			{
+				failure = $"segment {segmentNames[segment]} produced a degenerate collider mesh";
+				return false;
+			}
 			const MeshColliderCookingOptions cookingOptions = MeshColliderCookingOptions.None;
-			GameObject child = new GameObject("RPT_GeneratedLimb" + segments[segment].Name + "MeshCollider");
-			child.layer = root.gameObject.layer;
-			child.transform.SetParent(root, worldPositionStays: false);
+			GameObject child = new GameObject("RPT_GeneratedLimb" + segmentNames[segment] + "MeshCollider");
+			child.layer = frame.gameObject.layer;
+			child.transform.SetParent(frame, worldPositionStays: false);
 			MeshCollider meshCollider = child.AddComponent<MeshCollider>();
 			meshCollider.cookingOptions = cookingOptions;
 			meshCollider.convex = true;
@@ -1500,17 +1742,11 @@ internal static partial class LimbDismembermentSystem
 			meshCollider.sharedMesh = null;
 			meshCollider.isTrigger = false;
 			meshCollider.enabled = false;
-			if (!IsFinite(colliderMesh.bounds.center) || !IsFinite(colliderMesh.bounds.size) ||
-				colliderMesh.bounds.size.sqrMagnitude <= 0.000001f)
-			{
-				UnityEngine.Object.Destroy(child);
-				UnityEngine.Object.Destroy(colliderMesh);
-				continue;
-			}
-			generated.Add(meshCollider);
-			generatedMeshes.Add(colliderMesh);
+			colliders[segment] = meshCollider;
+			colliderMeshes[segment] = colliderMesh;
 			uint[] externalIndices = new uint[proxyIndices.Length];
 			for (int index = 0; index < proxyIndices.Length; index++) externalIndices[index] = (uint)proxyIndices[index];
+			List<ExternalTransientConvexShape> generatedShapes = new List<ExternalTransientConvexShape>(1);
 			generatedShapes.Add(new ExternalTransientConvexShape
 			{
 				QueryColliderId = meshCollider.GetInstanceID(),
@@ -1521,40 +1757,36 @@ internal static partial class LimbDismembermentSystem
 				Material = meshCollider.sharedMaterial,
 				ContactOffset = meshCollider.contactOffset
 			});
-			if (!hasBounds)
+			externalShapes[segment] = generatedShapes.ToArray();
+			foreach (Vector3 vertex in proxyVertices)
 			{
-				combinedBounds = colliderMesh.bounds;
-				hasBounds = true;
+				Vector3 world = frame.TransformPoint(vertex);
+				if (!hasBounds) { combinedBounds = new Bounds(world, Vector3.zero); hasBounds = true; }
+				else combinedBounds.Encapsulate(world);
 			}
-			else combinedBounds.Encapsulate(colliderMesh.bounds);
 			if (PerformanceLoggingEnabled)
-				RupturePlugin.Log.LogInfo($"RPT gib collider proxy: segment={segments[segment].Name}, sourcePoints={segmentPoints[segment].Count}, proxyVertices={proxyVertices.Length}, proxyTriangles={proxyIndices.Length / 3}, cookingOptions={cookingOptions}.");
-		}
-		if (generated.Count == 0)
-		{
-			failure = "no convex mesh collider proxy could be constructed from the isolated gib triangles";
-			return false;
+				RupturePlugin.Log.LogInfo($"RPT gib collider proxy: segment={segmentNames[segment]}, shape={shape}, sourcePoints={points.Count}, proxyVertices={proxyVertices.Length}, proxyTriangles={proxyIndices.Length / 3}, cookingOptions={cookingOptions}.");
 		}
 		if (!IsFinite(combinedBounds.center) || !IsFinite(combinedBounds.size) ||
 			combinedBounds.size.x > 1.5f || combinedBounds.size.y > 1.75f || combinedBounds.size.z > 1.5f)
 		{
-			foreach (Mesh mesh in generatedMeshes) if (mesh != null) UnityEngine.Object.Destroy(mesh);
 			failure = $"mesh-derived gib compound bounds are implausible (size={combinedBounds.size}, center={combinedBounds.center})";
 			return false;
 		}
-		colliders = generated.ToArray();
-		colliderMeshes = generatedMeshes.ToArray();
-		externalShapes = generatedShapes.ToArray();
 		return true;
 	}
 
-	private static bool TryAttachBakedGibColliders(GameObject root, MeshCollider[] colliders,
-		Mesh[] colliderMeshes, Bounds localProxyBounds, out string failure)
+	/// <summary>
+	/// Attaches the worker-cooked collider meshes (index-aligned with the gib segments) and recomputes each segment shell's
+	/// centre of mass and inertia from its own collider.
+	/// </summary>
+	private static bool TryAttachBakedGibColliders(DetachedGibAssembly gib, MeshCollider[] colliders,
+		Mesh[] colliderMeshes, Bounds proxyBounds, out string failure)
 	{
 		failure = null;
-		if (root == null || colliders == null || colliderMeshes == null || colliders.Length == 0 ||
-			colliders.Length != colliderMeshes.Length || !IsFinite(localProxyBounds.center) ||
-			!IsFinite(localProxyBounds.size) || localProxyBounds.size.sqrMagnitude <= 0.000001f)
+		if (gib?.Segments == null || colliders == null || colliderMeshes == null || colliders.Length == 0 ||
+			colliders.Length != colliderMeshes.Length || colliders.Length != gib.Segments.Length ||
+			!IsFinite(proxyBounds.center) || !IsFinite(proxyBounds.size) || proxyBounds.size.sqrMagnitude <= 0.000001f)
 		{
 			failure = "the pre-baked gib collider proxy set is invalid";
 			return false;
@@ -1562,8 +1794,6 @@ internal static partial class LimbDismembermentSystem
 
 		try
 		{
-			Bounds combinedWorldBounds = default;
-			bool hasWorldBounds = false;
 			using (new ProfileScope("RPT.LimbCut.UnityColliderAttach"))
 			{
 				for (int index = 0; index < colliders.Length; index++)
@@ -1587,28 +1817,21 @@ internal static partial class LimbDismembermentSystem
 						failure = "a pre-baked gib collider produced invalid world bounds";
 						return false;
 					}
-					if (!hasWorldBounds)
+					Rigidbody rigidbody = gib.Segments[index].Body;
+					if (rigidbody == null)
 					{
-						combinedWorldBounds = bounds;
-						hasWorldBounds = true;
+						failure = "a generated gib segment rigidbody is unavailable";
+						return false;
 					}
-					else combinedWorldBounds.Encapsulate(bounds);
+					rigidbody.ResetCenterOfMass();
+					rigidbody.ResetInertiaTensor();
+					bounds.Expand(0.1f);
+					if (!IsFinite(rigidbody.worldCenterOfMass) || !bounds.Contains(rigidbody.worldCenterOfMass))
+					{
+						failure = "the generated gib center of mass is invalid after collider attachment";
+						return false;
+					}
 				}
-			}
-
-			Rigidbody rigidbody = root.GetComponent<Rigidbody>();
-			if (rigidbody == null || !hasWorldBounds)
-			{
-				failure = "the generated gib rigidbody or collider bounds are unavailable";
-				return false;
-			}
-			rigidbody.ResetCenterOfMass();
-			rigidbody.ResetInertiaTensor();
-			combinedWorldBounds.Expand(0.1f);
-			if (!IsFinite(rigidbody.worldCenterOfMass) || !combinedWorldBounds.Contains(rigidbody.worldCenterOfMass))
-			{
-				failure = "the generated gib center of mass is invalid after collider attachment";
-				return false;
 			}
 			return true;
 		}
@@ -1694,6 +1917,85 @@ internal static partial class LimbDismembermentSystem
 		}
 		indices = triangles.ToArray();
 		if (vertices.Length > 42 || indices.Length / 3 > 80 || !ValidateClosedProxy(vertices, indices, out failure))
+		{
+			vertices = null;
+			indices = null;
+			return false;
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// Closed capsule-like hull around a segment whose point cloud could not be fitted: a six-sided ring at each end and a cap
+	/// point half a radius beyond each ring. The radius is the median distance of the segment's points from its axis, or 4 cm
+	/// without enough points; a very short segment is widened to 5 cm along its axis.
+	/// </summary>
+	private static bool TryBuildCapsuleProxy(Vector3 start, Vector3 end, List<Vector3> points,
+		out Vector3[] vertices, out int[] indices, out string failure)
+	{
+		const int Rings = 2;
+		const int Directions = 6;
+		const float DefaultRadius = 0.04f;
+		const float MinimumLength = 0.05f;
+		vertices = null;
+		indices = null;
+		failure = null;
+		if (!IsFinite(start) || !IsFinite(end))
+		{
+			failure = "segment end points are not finite";
+			return false;
+		}
+		Vector3 segment = end - start;
+		float length = segment.magnitude;
+		Vector3 axis = length > 0.0001f ? segment / length : Vector3.up;
+		if (length < MinimumLength)
+		{
+			Vector3 middle = (start + end) * 0.5f;
+			start = middle - axis * (MinimumLength * 0.5f);
+			end = middle + axis * (MinimumLength * 0.5f);
+		}
+		float radius = DefaultRadius;
+		if (points != null && points.Count >= 4)
+		{
+			float[] distances = new float[points.Count];
+			for (int index = 0; index < distances.Length; index++)
+				distances[index] = Mathf.Sqrt(DistanceToSegmentSquared(points[index], start, end));
+			Array.Sort(distances);
+			float median = distances[distances.Length / 2];
+			if (IsFinite(median)) radius = median;
+		}
+		radius = Mathf.Clamp(radius, 0.02f, 0.15f);
+		Vector3 u = Vector3.Cross(axis, Mathf.Abs(axis.y) < 0.8f ? Vector3.up : Vector3.right).normalized;
+		Vector3 v = Vector3.Cross(axis, u).normalized;
+		vertices = new Vector3[Rings * Directions + 2];
+		for (int ring = 0; ring < Rings; ring++)
+		{
+			Vector3 center = ring == 0 ? start : end;
+			for (int directionIndex = 0; directionIndex < Directions; directionIndex++)
+			{
+				float angle = directionIndex * Mathf.PI * 2f / Directions;
+				vertices[ring * Directions + directionIndex] = center + (u * Mathf.Cos(angle) + v * Mathf.Sin(angle)) * radius;
+			}
+		}
+		int startCap = Rings * Directions;
+		int endCap = startCap + 1;
+		vertices[startCap] = start - axis * (radius * 0.5f);
+		vertices[endCap] = end + axis * (radius * 0.5f);
+		indices = new int[Directions * 4 * 3];
+		int write = 0;
+		for (int directionIndex = 0; directionIndex < Directions; directionIndex++)
+		{
+			int next = (directionIndex + 1) % Directions;
+			int a = directionIndex;
+			int b = next;
+			int c = Directions + directionIndex;
+			int d = Directions + next;
+			indices[write++] = a; indices[write++] = b; indices[write++] = c;
+			indices[write++] = b; indices[write++] = d; indices[write++] = c;
+			indices[write++] = startCap; indices[write++] = next; indices[write++] = directionIndex;
+			indices[write++] = endCap; indices[write++] = c; indices[write++] = d;
+		}
+		if (!ValidateClosedProxy(vertices, indices, out failure))
 		{
 			vertices = null;
 			indices = null;
@@ -2139,24 +2441,23 @@ internal static partial class LimbDismembermentSystem
 		return IsFinite(point) && IsFinite(normal);
 	}
 
-	private static bool TryTransformBakedSample(Vector3[] vertices, Vector3[] normals, Transform gibFrame,
+	/// <summary>World point and normal of a decal sample on the posed bake, whose arrays are already in world space.</summary>
+	private static bool TryTransformBakedSample(Vector3[] vertices, Vector3[] normals,
 		ProceduralLimbWoundGeometry.DecalSample sample, out Vector3 point, out Vector3 normal)
 	{
 		point = default;
 		normal = default;
-		if (vertices == null || gibFrame == null || sample.MeshVertexA < 0 || sample.MeshVertexB < 0 ||
+		if (vertices == null || sample.MeshVertexA < 0 || sample.MeshVertexB < 0 ||
 			sample.MeshVertexC < 0) return false;
 		if (sample.MeshVertexA >= vertices.Length || sample.MeshVertexB >= vertices.Length ||
 			sample.MeshVertexC >= vertices.Length) return false;
 		Vector3 barycentric = sample.MeshBarycentric;
-		Vector3 localPoint = vertices[sample.MeshVertexA] * barycentric.x +
+		point = vertices[sample.MeshVertexA] * barycentric.x +
 			vertices[sample.MeshVertexB] * barycentric.y + vertices[sample.MeshVertexC] * barycentric.z;
-		Vector3 localNormal = normals.Length == vertices.Length
+		normal = normals.Length == vertices.Length
 			? (normals[sample.MeshVertexA] * barycentric.x + normals[sample.MeshVertexB] * barycentric.y +
 				normals[sample.MeshVertexC] * barycentric.z).normalized
-			: sample.Normal;
-		point = gibFrame.TransformPoint(localPoint);
-		normal = gibFrame.TransformDirection(localNormal).normalized;
+			: sample.Normal.normalized;
 		return IsFinite(point) && IsFinite(normal);
 	}
 
@@ -2184,7 +2485,6 @@ internal static partial class LimbDismembermentSystem
 			if (item?.SocketMesh != null) UnityEngine.Object.Destroy(item.SocketMesh);
 			if (item?.DistalMesh != null) UnityEngine.Object.Destroy(item.DistalMesh);
 			if (item?.DebugMesh != null) UnityEngine.Object.Destroy(item.DebugMesh);
-			if (item?.GibMesh != null) UnityEngine.Object.Destroy(item.GibMesh);
 		}
 		prepared.Clear();
 	}

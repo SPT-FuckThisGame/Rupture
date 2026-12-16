@@ -425,10 +425,13 @@ internal static class BloodTracks
 
     #region Gibs
 
-    /// <summary>Follows a severed limb for a few seconds: hard landings splat, slides smear.</summary>
-    internal static void TrackGib(GameObject root)
+    /// <summary>
+    /// Follows a severed limb for a few seconds: hard landings splat, slides smear. <paramref name="segment"/> is the moving
+    /// transform that carries the wound, i.e. the gib's cut-side segment.
+    /// </summary>
+    internal static void TrackGib(Transform segment)
     {
-        if (root == null) return;
+        if (segment == null) return;
         float now = Time.realtimeSinceStartup;
         int slot = 0;
         for (int i = 0; i < Gibs.Length; i++)
@@ -436,10 +439,10 @@ internal static class BloodTracks
             if (Gibs[i].Root == null || now >= Gibs[i].Until) { slot = i; break; }
             if (Gibs[i].Until < Gibs[slot].Until) slot = i;
         }
-        Vector3 position = root.transform.position;
+        Vector3 position = segment.position;
         Gibs[slot] = new Gib
         {
-            Root = root.transform, IgnoreMask = GroundMask & ~(1 << root.layer), Until = now + GibSeconds,
+            Root = segment, IgnoreMask = GroundMask & ~(1 << segment.gameObject.layer), Until = now + GibSeconds,
             Last = position, SmearFrom = position
         };
     }

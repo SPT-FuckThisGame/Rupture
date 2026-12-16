@@ -49,23 +49,34 @@ internal static partial class ShadowRagdollWorld
         internal LivingBody Body, Connected;
         internal IExternalPhysicsJoint External;
     }
-    private sealed class LivingGib
+    /// <summary>One segment of a living gib: its parked shell, the external actor that drives it, and the inputs that actor is created from.</summary>
+    private sealed class LivingGibBody
     {
-        internal GameObject Root;
         internal Rigidbody Native;
         internal Collider[] Colliders;
+        internal ExternalTransientConvexShape[] Shapes;
+        internal Vector3 Position, NativeVelocity, Velocity;
+        internal Quaternion Rotation;
         internal IExternalBodyCreation Creation;
         internal IExternalPhysicsBody Body;
         internal IShadowBodyProxy Proxy;
+    }
+    private sealed class LivingGib
+    {
+        internal GameObject Root;
+        /// <summary>Segments, cut side first; a proximal cut's lower segment hangs from segment 0 by <see cref="Joint"/>.</summary>
+        internal LivingGibBody[] Bodies;
+        internal CharacterJoint Joint;
+        internal Quaternion JointReference;
+        internal IExternalPhysicsJoint ExternalJoint;
+        /// <summary>Every segment actor (and the joint) exists; until then the gib stays parked.</summary>
+        internal bool Created;
         internal uint Group;
         internal float ExpiresAt;
-        internal Vector3 Velocity;
         internal Action<bool, string> Completion;
         /// <summary>Registration inputs kept while the cut waits, parked, for the capture of the corridor it lands in.</summary>
         internal bool AwaitingEnvironment;
-        internal Vector3 Point, Direction, Position, NativeVelocity;
-        internal Quaternion Rotation;
-        internal ExternalTransientConvexShape[] Shapes;
+        internal Vector3 Point, Direction;
         /// <summary>The corridor captured for this gib and the bounded wait for the next one; an impact on a gib that is still inside the captured corridor does not stop for a capture.</summary>
         internal Vector3 EnvironmentCenter, EnvironmentSweepEnd;
         internal EnvironmentWaitState CorridorWait;
@@ -313,18 +324,37 @@ internal static partial class ShadowRagdollWorld
                 if (acquisition == EnvironmentAcquisition.Failed)
                 { gib.Completion?.Invoke(false, waitFailure); gib.Completion = null; DestroyLivingGib(gib); LivingGibs.RemoveAt(i); continue; }
             }
-            if (gib.Creation != null)
+            if (!gib.Created)
             {
-                var status = gib.Creation.Poll(out var body, out string failure);
-                if (status == ExternalBodyCreationStatus.Pending) continue;
-                gib.Creation.Dispose(); gib.Creation = null;
-                if (status != ExternalBodyCreationStatus.Succeeded)
+                bool waiting = false;
+                string failure = null;
+                foreach (LivingGibBody body in gib.Bodies)
+                {
+                    if (body.Creation == null) continue;
+                    var status = body.Creation.Poll(out var created, out string bodyFailure);
+                    if (status == ExternalBodyCreationStatus.Pending) { waiting = true; continue; }
+                    body.Creation.Dispose(); body.Creation = null;
+                    if (status == ExternalBodyCreationStatus.Succeeded && created != null) body.Body = created;
+                    else failure ??= bodyFailure ?? status.ToString();
+                }
+                if (failure == null && waiting) continue;
+                // One failed segment retires the whole limb; the knee/elbow joins the segments once all exist.
+                if (failure == null && gib.Joint != null && !_externalRuntime.TryCreateJoint(gib.Joint, gib.Bodies[1].Body,
+                    gib.Bodies[0].Body, gib.JointReference, out gib.ExternalJoint, out failure)) failure ??= "living gib joint unavailable";
+                if (failure != null)
                 { gib.Completion?.Invoke(false, failure); gib.Completion = null; DestroyLivingGib(gib); LivingGibs.RemoveAt(i); continue; }
-                gib.Body = body; body.Velocity = gib.Velocity;
-                gib.Proxy = new ExternalShadowBodyProxy(body, gib.Native);
-                // Like corpse gibs, keep enabled ballistic query shapes on the parked
-                // shell so bullets and blasts can find the externally simulated body.
-                foreach (Collider collider in gib.Colliders) ConfigureLocalGibQueryCollider(collider);
+                // Segments were created kinematic so no step could separate them before the joint existed; release them together.
+                foreach (LivingGibBody body in gib.Bodies)
+                {
+                    body.Body.IsKinematic = false;
+                    body.Body.Velocity = body.Velocity;
+                    body.Body.WakeUp();
+                    body.Proxy = new ExternalShadowBodyProxy(body.Body, body.Native);
+                    // Like corpse gibs, keep enabled ballistic query shapes on the parked
+                    // shell so bullets and blasts can find the externally simulated body.
+                    foreach (Collider collider in body.Colliders) ConfigureLocalGibQueryCollider(collider);
+                }
+                gib.Created = true;
                 gib.Completion?.Invoke(true, null); gib.Completion = null;
             }
             if (gib.Root == null || Time.realtimeSinceStartup > gib.ExpiresAt) { DestroyLivingGib(gib); LivingGibs.RemoveAt(i); }
@@ -360,11 +390,12 @@ internal static partial class ShadowRagdollWorld
     private static void PresentLivingFalls()
     {
         float alpha = PresentationAlpha;
-        foreach (LivingGib gib in LivingGibs) if (gib.Root != null && gib.Body?.IsValid == true)
-        {
-            PresentedPose.Sample(gib.Body, alpha, out Vector3 gibPosition, out Quaternion gibRotation);
-            gib.Root.transform.SetPositionAndRotation(gibPosition, gibRotation);
-        }
+        foreach (LivingGib gib in LivingGibs) if (gib.Root != null && gib.Created)
+            foreach (LivingGibBody body in gib.Bodies) if (body.Native != null && body.Body?.IsValid == true)
+            {
+                PresentedPose.Sample(body.Body, alpha, out Vector3 gibPosition, out Quaternion gibRotation);
+                body.Native.transform.SetPositionAndRotation(gibPosition, gibRotation);
+            }
         foreach (LivingRig rig in LivingRigs.Values)
             foreach (LivingBody body in rig.Bodies)
             {
@@ -434,18 +465,28 @@ internal static partial class ShadowRagdollWorld
             RestoreLivingAnimation(rig); rig.BlendEndsAt = Time.realtimeSinceStartup + Mathf.Min(data.Remaining, .2f);
         }
     }
+    /// <summary>
+    /// Registers a living bot's severed limb. Each segment of <paramref name="assembly"/> gets its own external actor; a jointed
+    /// limb's knee/elbow is centred on its pose at the cut, the same reference a living fall's own joints use.
+    /// </summary>
     internal static bool RegisterLivingGib(GameObject root, Vector3 point, Vector3 direction,
-        ExternalTransientConvexShape[] shapes, Action<bool, string> completion)
+        DetachedGibAssembly assembly, Action<bool, string> completion)
     {
         if (!EnsureScene(out string failure)) { completion?.Invoke(false, failure); return false; }
         if (LivingGibs.Count >= 128)
         { completion?.Invoke(false, "living detached-limb capacity reached"); return false; }
-        Rigidbody native = root.GetComponent<Rigidbody>();
-        if (native == null) { completion?.Invoke(false, "living gib rigidbody missing"); return false; }
+        if (root == null || assembly == null || !assembly.IsComplete) { completion?.Invoke(false, "living gib segments missing"); return false; }
+        var bodies = new LivingGibBody[assembly.Segments.Length];
+        for (int i = 0; i < bodies.Length; i++)
+        {
+            Rigidbody native = assembly.Segments[i].Body;
+            bodies[i] = new LivingGibBody { Native = native, Shapes = assembly.Segments[i].Shapes, Position = native.transform.position,
+                Rotation = native.transform.rotation, NativeVelocity = native.velocity };
+        }
         uint group = ++_externalGroupSequence;
-        var gib = new LivingGib { Root = root, Native = native, Group = group, Point = point, Direction = direction, Shapes = shapes,
-            Position = native.transform.position, Rotation = native.transform.rotation, NativeVelocity = native.velocity,
-            Completion = completion, ExpiresAt = Time.realtimeSinceStartup + 120f };
+        var gib = new LivingGib { Root = root, Bodies = bodies, Joint = assembly.Joint,
+            JointReference = assembly.Joint != null ? assembly.CurrentJointRotation() : Quaternion.identity,
+            Group = group, Point = point, Direction = direction, Completion = completion, ExpiresAt = Time.realtimeSinceStartup + 120f };
         switch (AcquireLivingGibEnvironment(gib, point, point + direction, out failure))
         {
             case EnvironmentAcquisition.Failed:
@@ -465,34 +506,51 @@ internal static partial class ShadowRagdollWorld
         LivingGibs.Add(gib);
         return true;
     }
-    /// <summary>Starts the external body of a registered living gib once its environment exists; false when the backend refused to begin it.</summary>
+    /// <summary>Starts the external actors of a registered living gib once its environment exists; false (nothing left begun) when the backend refused one.</summary>
     private static bool StartLivingGibBody(LivingGib gib, out string failure)
     {
-        GameObject root = gib.Root;
-        Rigidbody native = gib.Native;
-        // The gib is one body; disabled shapes report no attachedRigidbody.
-        var colliders = new List<Collider>();
-        foreach (Collider collider in root.GetComponentsInChildren<Collider>(true))
-            if (!collider.isTrigger) colliders.Add(collider);
-        IExternalBodyCreation creation;
+        failure = null;
         try
         {
-            // Capture dynamic gravity/CCD state and the intended transform before
-            // parking the Unity presentation shell. The backend snapshots these now.
-            native.isKinematic = false;
-            native.position = gib.Position; native.rotation = gib.Rotation; native.useGravity = true;
-            native.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-            native.maxDepenetrationVelocity = LocalGibMaximumDepenetrationSpeed;
-            native.maxAngularVelocity = LocalGibMaximumAngularSpeed;
-            creation = _externalRuntime.BeginCreateTransientConvexBody(native, gib.Shapes, gib.Group, false,
-                ExternalCollisionProfile.EnvironmentOnly, out failure);
+            foreach (LivingGibBody body in gib.Bodies)
+            {
+                Rigidbody native = body.Native;
+                // Each segment shell owns its own shapes; disabled shapes report no attachedRigidbody.
+                var colliders = new List<Collider>();
+                foreach (Collider collider in native.GetComponentsInChildren<Collider>(true))
+                    if (!collider.isTrigger) colliders.Add(collider);
+                // Capture dynamic gravity/CCD state and the intended transform before
+                // parking the Unity presentation shell. The backend snapshots these now.
+                native.isKinematic = false;
+                native.position = body.Position; native.rotation = body.Rotation; native.useGravity = true;
+                native.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                native.maxDepenetrationVelocity = LocalGibMaximumDepenetrationSpeed;
+                native.maxAngularVelocity = gib.Joint != null ? LocalGibJointedMaximumAngularSpeed : LocalGibMaximumAngularSpeed;
+                // Kinematic until admission: a step that runs before every segment and the joint exist must not move any segment.
+                body.Creation = _externalRuntime.BeginCreateTransientConvexBody(native, body.Shapes, gib.Group, true,
+                    ExternalCollisionProfile.EnvironmentOnly, out failure);
+                native.collisionDetectionMode = CollisionDetectionMode.Discrete;
+                native.isKinematic = true;
+                if (body.Creation == null) { CancelLivingGibCreations(gib); return false; }
+                body.Colliders = colliders.ToArray();
+                // The segments translate together: the same bounded launch for each.
+                body.Velocity = Vector3.ClampMagnitude(body.NativeVelocity + Vector3.ClampMagnitude(gib.Direction, 1f) * 2f, LocalGibMaximumInitialLaunchSpeed);
+            }
+            return true;
         }
-        finally { ParkLocalDetachedEffectShell(root); }
-        if (creation == null) return false;
-        gib.Colliders = colliders.ToArray();
-        gib.Creation = creation;
-        gib.Velocity = Vector3.ClampMagnitude(gib.NativeVelocity + Vector3.ClampMagnitude(gib.Direction, 1f) * 2f, LocalGibMaximumInitialLaunchSpeed);
-        return true;
+        catch
+        {
+            CancelLivingGibCreations(gib);
+            throw;
+        }
+        finally { ParkLocalDetachedEffectShell(gib.Root); }
+    }
+    private static void CancelLivingGibCreations(LivingGib gib)
+    {
+        foreach (LivingGibBody body in gib.Bodies)
+        {
+            body.Creation?.Cancel(); body.Creation?.Dispose(); body.Creation = null;
+        }
     }
     internal static void CancelLivingGib(GameObject root)
     {
@@ -511,14 +569,20 @@ internal static partial class ShadowRagdollWorld
         Rigidbody hitBody = hitCollider.attachedRigidbody;
         foreach (LivingGib gib in LivingGibs)
         {
-            if (gib.Native == null || gib.Proxy == null || gib.Body?.IsValid != true ||
-                (hitBody != gib.Native && !hitCollider.transform.IsChildOf(gib.Native.transform))) continue;
-            Vector3 center = gib.Proxy.worldCenterOfMass;
-            if (!EnsureLivingGibEnvironment(gib, center, center + Vector3.ClampMagnitude(impulse, 2f))) return false;
-            gib.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
-            gib.Proxy.WakeUp();
-            bodyName = gib.Native.name;
-            return true;
+            if (!gib.Created) continue;
+            foreach (LivingGibBody body in gib.Bodies)
+            {
+                if (body.Native == null || body.Proxy == null || body.Body?.IsValid != true ||
+                    (hitBody != body.Native && !hitCollider.transform.IsChildOf(body.Native.transform))) continue;
+                Vector3 center = body.Proxy.worldCenterOfMass;
+                if (!EnsureLivingGibEnvironment(gib, center, center + Vector3.ClampMagnitude(impulse, 2f))) return false;
+                // A jointed limb moves as one: every segment wakes, the hit segment takes the impulse.
+                foreach (LivingGibBody segment in gib.Bodies) segment.Proxy?.WakeUp();
+                body.Proxy.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
+                body.Proxy.WakeUp();
+                bodyName = body.Native.name;
+                return true;
+            }
         }
         return false;
     }
@@ -527,12 +591,16 @@ internal static partial class ShadowRagdollWorld
         int affected = 0;
         foreach (LivingGib gib in LivingGibs)
         {
-            if (gib.Proxy == null || gib.Body?.IsValid != true) continue;
-            Vector3 center = gib.Proxy.worldCenterOfMass;
-            Vector3 offset = center - origin;
-            if (offset.sqrMagnitude > radius * radius ||
-                !EnsureLivingGibEnvironment(gib, center, center + offset.normalized * 2f)) continue;
-            if (ApplyRadialImpulse(gib.Proxy, origin, radius, force)) { gib.Proxy.WakeUp(); affected++; }
+            if (!gib.Created) continue;
+            foreach (LivingGibBody body in gib.Bodies)
+            {
+                if (body.Proxy == null || body.Body?.IsValid != true) continue;
+                Vector3 center = body.Proxy.worldCenterOfMass;
+                Vector3 offset = center - origin;
+                if (offset.sqrMagnitude > radius * radius ||
+                    !EnsureLivingGibEnvironment(gib, center, center + offset.normalized * 2f)) continue;
+                if (ApplyRadialImpulse(body.Proxy, origin, radius, force)) { body.Proxy.WakeUp(); affected++; }
+            }
         }
         return affected;
     }
@@ -579,8 +647,14 @@ internal static partial class ShadowRagdollWorld
     }
     private static void DestroyLivingGib(LivingGib gib)
     {
-        gib.Creation?.Cancel(); gib.Creation?.Dispose();
-        if (gib.Body != null) _externalRuntime?.DestroyBody(gib.Body);
+        // The knee/elbow goes before the actors it joins.
+        if (gib.ExternalJoint != null) { _externalRuntime?.DestroyJoint(gib.ExternalJoint); gib.ExternalJoint = null; }
+        foreach (LivingGibBody body in gib.Bodies)
+        {
+            body.Creation?.Cancel(); body.Creation?.Dispose(); body.Creation = null;
+            if (body.Body != null) _externalRuntime?.DestroyBody(body.Body);
+            body.Body = null; body.Proxy = null;
+        }
         if (gib.Group != 0) _externalRuntime?.ReleaseEnvironment(gib.Group);
         if (gib.Root != null) UnityEngine.Object.Destroy(gib.Root);
         gib.Completion?.Invoke(false, "living gib retired"); gib.Completion = null;

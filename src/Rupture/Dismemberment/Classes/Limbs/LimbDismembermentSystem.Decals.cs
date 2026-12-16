@@ -24,7 +24,7 @@ internal static partial class LimbDismembermentSystem
 			LimbMeshLayoutSnapshot currentLayout = LimbDecalDiagnostics.CaptureMeshLayout(
 				item.Source.Native.sharedMesh);
 			LimbMeshLayoutSnapshot bodyLayout = LimbDecalDiagnostics.CaptureMeshLayout(item.BodyMesh);
-			Mesh bakedGibMesh = item.GibRenderer?.GetComponent<MeshFilter>()?.sharedMesh;
+			Mesh bakedGibMesh = item.GibRenderer?.sharedMesh;
 			LimbMeshLayoutSnapshot gibLayout = LimbDecalDiagnostics.CaptureMeshLayout(bakedGibMesh);
 			item.DecalAudit = LimbDecalDiagnostics.CaptureBeforeCommit(item.Source.Native, item.BodyMesh,
 				item.GibRenderer, item.BodyDecalSamples, item.GibDecalSamples,
@@ -164,13 +164,14 @@ internal static partial class LimbDismembermentSystem
 					{
 						if (gibSampleSource.GibRenderer != null)
 						{
-							Transform gibTransform = gibSampleSource.GibRenderer.transform;
 							List<LocalDecalSample> gibSamples = gibSampleSource.GibLocalDecalSamples;
 							for (int gibNext = 0; gibNext < gibSamples.Count && gibSubmitted < MaximumSubmissionsPerSide; gibNext++)
 							{
 								LocalDecalSample sample = gibSamples[gibNext];
-								Vector3 normal = gibTransform.TransformDirection(sample.Normal).normalized;
-								Vector3 point = gibTransform.TransformPoint(sample.Point);
+								// Each sample rides the cloned bone that carries it, so it follows its own gib segment.
+								if (sample.Anchor == null) continue;
+								Vector3 normal = sample.Anchor.TransformDirection(sample.Normal).normalized;
+								Vector3 point = sample.Anchor.TransformPoint(sample.Point);
 								if (!IsFinite(point) || !IsFinite(normal)) continue;
 								effects.PlayerMeshesHit(gibTargets,
 									point + normal * ProjectionStartOffset, -normal);

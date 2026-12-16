@@ -130,6 +130,11 @@ internal static partial class ShadowRagdollWorld
 	private const float LocalGibMaximumPostMortemLaunchSpeed = 2f;
 	private const float LocalGibMinimumAngularSpeed = 0.35f;
 	private const float LocalGibMaximumAngularSpeed = 1.5f;
+	/// <summary>
+	/// Angular cap for the segments of a jointed (knee/elbow) gib. <see cref="LocalGibMaximumAngularSpeed"/> would make the lower
+	/// segment swing in slow motion and throttle joint correction; the launch spin itself stays within the one-body range.
+	/// </summary>
+	private const float LocalGibJointedMaximumAngularSpeed = 20f;
 	private const float LocalGibMaximumDepenetrationSpeed = 8f;
 	private const float LocalGibMaximumRootOffsetFromCut = 1.25f;
 	private const int ExternalStepWatchdogMilliseconds = 500;
@@ -155,20 +160,28 @@ internal static partial class ShadowRagdollWorld
 		internal byte EffectIndex;
 		internal float ExpiresAt;
 		internal bool LocalEnvironmentOnly;
-		internal ExternalTransientConvexShape[] TransientShapes;
+		internal DetachedGibAssembly Gib;
 		internal Action<bool, string> Completion;
 	}
 
+	/// <summary>
+	/// A local gib whose segment actors are being created on the external owner. It joins its rig only once every segment's
+	/// creation succeeded and the knee/elbow joint between them was created; any failure retires the whole gib.
+	/// </summary>
 	private sealed class PendingLocalGibActor
 	{
 		internal ShadowRig Rig;
 		internal DetachedEffect Detached;
-		internal Rigidbody Body;
-		internal Collider[] Colliders;
-		internal IExternalBodyCreation Creation;
-		internal Vector3 IntendedPosition;
-		internal Vector3 LaunchVelocity;
+		internal DetachedGibAssembly Gib;
+		/// <summary>Per segment, index-aligned with <see cref="DetachedGibAssembly.Segments"/>.</summary>
+		internal Collider[][] Colliders;
+		internal IExternalBodyCreation[] Creations;
+		internal IExternalPhysicsBody[] ExternalBodies;
+		internal Vector3[] IntendedPositions;
+		internal Vector3[] LaunchVelocities;
 		internal Vector3 AngularVelocity;
+		/// <summary>The rotation the knee/elbow joint's limits are centred on; unused for a one-body gib.</summary>
+		internal Quaternion JointReference;
 		internal int EnabledRenderers;
 		internal int TotalRenderers;
 		internal bool SettledEnvironmentAcquired;
@@ -181,6 +194,8 @@ internal static partial class ShadowRagdollWorld
 		internal GameObject Root;
 		internal readonly List<Rigidbody> Bodies = new List<Rigidbody>();
 		internal readonly List<IShadowBodyProxy> SimulationBodies = new List<IShadowBodyProxy>();
+		/// <summary>External joints between the effect's own bodies (a gib's knee/elbow); destroyed before those bodies.</summary>
+		internal readonly List<IExternalPhysicsJoint> Joints = new List<IExternalPhysicsJoint>();
 		internal int SleepingSteps;
 		internal float StartedAt;
 		internal Vector3 SpawnPosition;
@@ -1105,9 +1120,9 @@ internal static partial class ShadowRagdollWorld
 		PendingDetachedEffects.Clear();
 		foreach (PendingLocalGibActor pending in PendingLocalGibActors)
 		{
-			pending?.Creation?.Cancel();
-			pending?.Creation?.Dispose();
-			if (pending?.Detached?.Root != null) DestroyObject(pending.Detached.Root);
+			if (pending == null) continue;
+			RetirePendingLocalGibActors(pending);
+			if (pending.Detached?.Root != null) DestroyObject(pending.Detached.Root);
 		}
 		PendingLocalGibActors.Clear();
 		RigSnapshot.Clear();
@@ -2060,12 +2075,12 @@ internal static partial class ShadowRagdollWorld
 		bool initialDeathSpawn = false, uint eventSequence = 0, byte effectIndex = 0)
 	{
 		RegisterDetachedEffectCore(profileId, effectRoot, sourcePosition, direction, initialDeathSpawn, eventSequence,
-			effectIndex, localEnvironmentOnly: false, transientShapes: null);
+			effectIndex, localEnvironmentOnly: false, gib: null);
 	}
 
 	internal static bool RegisterLocalDetachedGib(string profileId, GameObject effectRoot, Vector3 sourcePosition,
 		Vector3 direction, bool initialDeathSpawn, uint eventSequence,
-		ExternalTransientConvexShape[] transientShapes, Action<bool, string> completion = null)
+		DetachedGibAssembly gib, Action<bool, string> completion = null)
 	{
 		if (MultiplayerRuntime.Current.IsHeadless || !UsingExternalBackend || effectRoot == null || string.IsNullOrEmpty(profileId))
 		{
@@ -2075,12 +2090,12 @@ internal static partial class ShadowRagdollWorld
 		}
 		return RegisterDetachedEffectCore(profileId, effectRoot, sourcePosition, direction, initialDeathSpawn,
 			eventSequence, effectIndex: 0, localEnvironmentOnly: true,
-			transientShapes: transientShapes, completion: completion);
+			gib: gib, completion: completion);
 	}
 
 	private static bool RegisterDetachedEffectCore(string profileId, GameObject effectRoot, Vector3 sourcePosition,
 		Vector3 direction, bool initialDeathSpawn, uint eventSequence, byte effectIndex, bool localEnvironmentOnly,
-		ExternalTransientConvexShape[] transientShapes, Action<bool, string> completion = null)
+		DetachedGibAssembly gib, Action<bool, string> completion = null)
 	{
 		if (effectRoot == null)
 		{
@@ -2110,7 +2125,7 @@ internal static partial class ShadowRagdollWorld
 				continue;
 			}
 			if (TryAttachDetachedEffect(rig, effectRoot, sourcePosition, direction, initialDeathSpawn, eventSequence,
-				effectIndex, out bool awaitingEnvironment, localEnvironmentOnly, transientShapes, completion))
+				effectIndex, out bool awaitingEnvironment, localEnvironmentOnly, gib, completion))
 			{
 				return true;
 			}
@@ -2135,7 +2150,7 @@ internal static partial class ShadowRagdollWorld
 			ExpiresAt = Time.realtimeSinceStartup +
 				(localEnvironmentOnly ? LocalGibPendingLifetime : DetachedEffectPendingLifetime),
 			LocalEnvironmentOnly = localEnvironmentOnly,
-			TransientShapes = transientShapes,
+			Gib = gib,
 			Completion = completion
 		});
 		return true;
@@ -2265,9 +2280,15 @@ internal static partial class ShadowRagdollWorld
 						if (acquisition == EnvironmentAcquisition.Pending) awaitingEnvironment = true;
 						if (acquisition != EnvironmentAcquisition.Acquired) return false;
 					}
-					simulation.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-					simulation.isKinematic = false;
-					if (simulation is ExternalShadowBodyProxy external) external.ExternalBody.CollisionEnabled = true;
+					// A jointed gib moves as one: every segment wakes, the hit segment takes the impulse.
+					foreach (IShadowBodyProxy segment in detached.SimulationBodies)
+					{
+						if (segment == null) continue;
+						segment.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+						segment.isKinematic = false;
+						if (segment is ExternalShadowBodyProxy external) external.ExternalBody.CollisionEnabled = true;
+						segment.WakeUp();
+					}
 					simulation.AddForceAtPosition(impulse, worldPoint, ForceMode.Impulse);
 					simulation.WakeUp();
 					detached.SleepingSteps = 0;
@@ -2966,7 +2987,7 @@ internal static partial class ShadowRagdollWorld
 			if (matchingRig == null) continue;
 			if (TryAttachDetachedEffect(matchingRig, pending.Root, pending.SourcePosition, pending.Direction,
 				pending.InitialDeathSpawn, pending.EventSequence, pending.EffectIndex, out bool awaitingEnvironment,
-				pending.LocalEnvironmentOnly, pending.TransientShapes, pending.Completion))
+				pending.LocalEnvironmentOnly, pending.Gib, pending.Completion))
 			{
 				PendingDetachedEffects.RemoveAt(index);
 			}
@@ -2986,67 +3007,244 @@ internal static partial class ShadowRagdollWorld
 			PendingLocalGibActor pending = PendingLocalGibActors[index];
 			if (pending?.Detached?.Root == null || pending.Rig == null)
 			{
-				pending?.Creation?.Cancel();
-				pending?.Creation?.Dispose();
+				if (pending != null) RetirePendingLocalGibActors(pending);
 				pending?.Completion?.Invoke(false, "local gib was destroyed before external creation completed");
 				PendingLocalGibActors.RemoveAt(index);
 				continue;
 			}
-			ExternalBodyCreationStatus status = pending.Creation.Poll(out IExternalPhysicsBody externalBody,
-				out string failure);
-			if (status == ExternalBodyCreationStatus.Pending) continue;
-			PendingLocalGibActors.RemoveAt(index);
-			if (status != ExternalBodyCreationStatus.Succeeded || externalBody == null)
+			bool waiting = false;
+			string failure = null;
+			ExternalBodyCreationStatus failedStatus = ExternalBodyCreationStatus.Succeeded;
+			for (int segment = 0; segment < pending.Creations.Length; segment++)
 			{
-				pending.Creation.Dispose();
+				IExternalBodyCreation creation = pending.Creations[segment];
+				if (creation == null) continue;
+				ExternalBodyCreationStatus status = creation.Poll(out IExternalPhysicsBody externalBody, out string segmentFailure);
+				if (status == ExternalBodyCreationStatus.Pending) { waiting = true; continue; }
+				creation.Dispose();
+				pending.Creations[segment] = null;
+				if (status == ExternalBodyCreationStatus.Succeeded && externalBody != null)
+					pending.ExternalBodies[segment] = externalBody;
+				else if (failure == null)
+				{
+					failedStatus = status;
+					failure = segmentFailure ?? status.ToString();
+				}
+			}
+			if (failure == null && waiting) continue;
+			PendingLocalGibActors.RemoveAt(index);
+			if (failure != null)
+			{
+				// One failed segment retires the whole gib, including segments still being created.
+				RetirePendingLocalGibActors(pending);
 				if (pending.SettledEnvironmentAcquired && pending.Rig.Settled &&
 					CountDynamicDetachedBodies(pending.Rig) == 0 && !HasDynamicIndependentWeapon(pending.Rig))
 					ReleaseEnvironment(pending.Rig);
-				RupturePlugin.Log.LogWarning($"Local procedural gib external creation failed asynchronously: {status}: {failure}; " +
-					$"externalWorkerMs={pending.Creation.WorkerMilliseconds:F3}, externalEndToEndMs={TicksToMilliseconds(Stopwatch.GetTimestamp() - pending.EnqueuedAt):F3}.");
+				RupturePlugin.Log.LogWarning($"Local procedural gib external creation failed asynchronously: {failedStatus}: {failure}; " +
+					$"segments={pending.Creations.Length}, externalEndToEndMs={TicksToMilliseconds(Stopwatch.GetTimestamp() - pending.EnqueuedAt):F3}.");
 				DestroyObject(pending.Detached.Root);
-				pending.Completion?.Invoke(false, failure ?? status.ToString());
+				pending.Completion?.Invoke(false, failure);
 				continue;
 			}
-			Vector3 captured = externalBody.Position;
-			if (!IsFinite(captured) || Vector3.Distance(captured, pending.IntendedPosition) > 0.05f)
+			for (int segment = 0; segment < pending.ExternalBodies.Length; segment++)
 			{
-				_externalRuntime.DestroyBody(externalBody);
-				RupturePlugin.Log.LogWarning($"Local procedural gib external pose diverged asynchronously (captured={captured}, intended={pending.IntendedPosition}).");
+				Vector3 captured = pending.ExternalBodies[segment].Position;
+				if (IsFinite(captured) && Vector3.Distance(captured, pending.IntendedPositions[segment]) <= 0.05f) continue;
+				RetirePendingLocalGibActors(pending);
+				RupturePlugin.Log.LogWarning($"Local procedural gib external pose diverged asynchronously (segment={segment}, captured={captured}, intended={pending.IntendedPositions[segment]}).");
 				DestroyObject(pending.Detached.Root);
 				pending.Completion?.Invoke(false, "external gib pose diverged during capture");
-				continue;
+				failure = "diverged";
+				break;
 			}
-			ExternalShadowBodyProxy simulationBody = new ExternalShadowBodyProxy(externalBody, pending.Body);
-			simulationBody.isKinematic = false;
-			simulationBody.velocity = pending.LaunchVelocity;
-			simulationBody.angularVelocity = pending.AngularVelocity;
-			simulationBody.WakeUp();
-			pending.Detached.SimulationBodies.Add(simulationBody);
-			foreach (Collider collider in pending.Colliders)
-				if (collider != null && !collider.isTrigger)
+			if (failure != null) continue;
+			DetachedGibAssembly gib = pending.Gib;
+			if (gib.Joint != null)
+			{
+				// The knee/elbow: segment 1 hangs from segment 0, limits centred on the source rig's reference.
+				if (!_externalRuntime.TryCreateJoint(gib.Joint, pending.ExternalBodies[1], pending.ExternalBodies[0],
+					pending.JointReference, out IExternalPhysicsJoint joint, out string jointFailure) || joint == null)
 				{
-					pending.Detached.Contacts.Add(new ColliderContactState(collider));
-					ConfigureLocalGibQueryCollider(collider);
+					RetirePendingLocalGibActors(pending);
+					if (pending.SettledEnvironmentAcquired && pending.Rig.Settled &&
+						CountDynamicDetachedBodies(pending.Rig) == 0 && !HasDynamicIndependentWeapon(pending.Rig))
+						ReleaseEnvironment(pending.Rig);
+					RupturePlugin.Log.LogWarning($"Local procedural gib joint could not be created: {jointFailure}.");
+					DestroyObject(pending.Detached.Root);
+					pending.Completion?.Invoke(false, "gib joint could not be created: " + jointFailure);
+					continue;
 				}
+				pending.Detached.Joints.Add(joint);
+			}
+			// Segments were created kinematic so no step could separate them before the joint existed; release them together.
+			for (int segment = 0; segment < pending.ExternalBodies.Length; segment++)
+			{
+				ExternalShadowBodyProxy simulationBody = new ExternalShadowBodyProxy(pending.ExternalBodies[segment],
+					gib.Segments[segment].Body);
+				pending.ExternalBodies[segment] = null;
+				simulationBody.isKinematic = false;
+				simulationBody.velocity = pending.LaunchVelocities[segment];
+				simulationBody.angularVelocity = pending.AngularVelocity;
+				simulationBody.WakeUp();
+				pending.Detached.SimulationBodies.Add(simulationBody);
+				foreach (Collider collider in pending.Colliders[segment])
+					if (collider != null && !collider.isTrigger)
+					{
+						pending.Detached.Contacts.Add(new ColliderContactState(collider));
+						ConfigureLocalGibQueryCollider(collider);
+					}
+			}
 			pending.Rig.DetachedEffects.Add(pending.Detached);
 			if (pending.Rig.Dormant) Wake(pending.Rig);
 			if (RupturePlugin.Log.IsDebugEnabled)
 			{
 				RupturePlugin.Log.LogInfo($"Detached gore joined shadow ragdoll asynchronously: source={(pending.Detached.InitialDeathSpawn ? "initial-death" : "post-mortem")}, " +
 					$"asset={pending.Detached.Root.name}, renderers={pending.EnabledRenderers}/{pending.TotalRenderers}, " +
-					$"bodies=1, colliders={pending.Colliders.Length}, spawn={pending.Detached.SpawnPosition}, " +
-					$"launchSpeed={pending.LaunchVelocity.magnitude:F2}m/s, capturedSpeed={simulationBody.velocity.magnitude:F2}m/s, " +
-					$"externalWorkerMs={pending.Creation.WorkerMilliseconds:F3}, externalEndToEndMs={TicksToMilliseconds(Stopwatch.GetTimestamp() - pending.EnqueuedAt):F3}, " +
+					$"bodies={pending.Detached.SimulationBodies.Count}, joints={pending.Detached.Joints.Count}, spawn={pending.Detached.SpawnPosition}, " +
+					$"launchSpeed={pending.LaunchVelocities[0].magnitude:F2}m/s, capturedSpeed={pending.Detached.SimulationBodies[0].velocity.magnitude:F2}m/s, " +
+					$"externalEndToEndMs={TicksToMilliseconds(Stopwatch.GetTimestamp() - pending.EnqueuedAt):F3}, " +
 					"ccd=continuous, transientConvex=true.");
 			}
 			pending.Completion?.Invoke(true, null);
 		}
 	}
 
+	/// <summary>Cancels a pending local gib's outstanding creations and destroys the segment actors already created.</summary>
+	private static void RetirePendingLocalGibActors(PendingLocalGibActor pending)
+	{
+		for (int segment = 0; segment < pending.Creations.Length; segment++)
+		{
+			IExternalBodyCreation creation = pending.Creations[segment];
+			if (creation == null) continue;
+			creation.Cancel();
+			creation.Dispose();
+			pending.Creations[segment] = null;
+		}
+		foreach (IExternalPhysicsJoint joint in pending.Detached.Joints) _externalRuntime?.DestroyJoint(joint);
+		pending.Detached.Joints.Clear();
+		for (int segment = 0; segment < pending.ExternalBodies.Length; segment++)
+		{
+			if (pending.ExternalBodies[segment] != null) _externalRuntime?.DestroyBody(pending.ExternalBodies[segment]);
+			pending.ExternalBodies[segment] = null;
+		}
+	}
+
+	/// <summary>
+	/// Rotation the knee/elbow limits of <paramref name="gib"/> are centred on: the owning rig's reference for that joint, from its
+	/// live binding or else from the two native bodies, so the gib bends like the corpse it came from. The pose at the cut is
+	/// the fallback when the rig has neither body.
+	/// </summary>
+	private static Quaternion ResolveGibJointReference(ShadowRig rig, DetachedGibAssembly gib)
+	{
+		Transform child = gib.NativeChildBone;
+		Transform parent = gib.NativeParentBone;
+		if (child != null && parent != null)
+		{
+			foreach (ExternalJointBinding binding in rig.ExternalJoints)
+				if (binding?.Body != null && binding.ConnectedBody != null &&
+					binding.Body.NativeTransform == child && binding.ConnectedBody.NativeTransform == parent)
+					return binding.AdmissionRelativeRotation;
+			ShadowBody childBody = null;
+			ShadowBody parentBody = null;
+			foreach (ShadowBody body in rig.Bodies)
+			{
+				if (body?.NativeTransform == null) continue;
+				if (body.NativeTransform == child) childBody = body;
+				else if (body.NativeTransform == parent) parentBody = body;
+			}
+			if (childBody != null && parentBody != null) return ResolveJointReference(rig, childBody, parentBody, null);
+		}
+		return gib.CurrentJointRotation();
+	}
+
+	/// <summary>
+	/// Begins one external transient actor per gib segment. The segments launch as one rigid body: a shared linear velocity plus
+	/// the shared spin about their combined centre of mass. The Unity shells return to parked kinematic presentation before this
+	/// returns; <see cref="ProcessPendingLocalGibActors"/> admits the gib once every actor exists.
+	/// </summary>
+	private static void BeginLocalGibActors(ShadowRig rig, DetachedEffect detached, DetachedGibAssembly gib,
+		Vector3 sourcePosition, Vector3 launchVelocity, Vector3 angularVelocity, float maximumLaunchSpeed,
+		int enabledRenderers, int totalRenderers, bool settledEnvironmentAcquired, Action<bool, string> completion)
+	{
+		if (gib == null || !gib.IsComplete)
+			throw new InvalidOperationException("detached effect proxy DTOs were not supplied by the cut transaction");
+		int count = gib.Segments.Length;
+		PendingLocalGibActor pending = new PendingLocalGibActor
+		{
+			Rig = rig,
+			Detached = detached,
+			Gib = gib,
+			Colliders = new Collider[count][],
+			Creations = new IExternalBodyCreation[count],
+			ExternalBodies = new IExternalPhysicsBody[count],
+			IntendedPositions = new Vector3[count],
+			LaunchVelocities = new Vector3[count],
+			AngularVelocity = angularVelocity,
+			JointReference = gib.Joint != null ? ResolveGibJointReference(rig, gib) : Quaternion.identity,
+			EnabledRenderers = enabledRenderers,
+			TotalRenderers = totalRenderers,
+			SettledEnvironmentAcquired = settledEnvironmentAcquired,
+			Completion = completion,
+			EnqueuedAt = Stopwatch.GetTimestamp()
+		};
+		Vector3 center = gib.CombinedCenterOfMass();
+		if (gib.Joint != null) gib.CentreUnityJointOn(pending.JointReference);
+		float maximumAngularSpeed = gib.Joint != null ? LocalGibJointedMaximumAngularSpeed : LocalGibMaximumAngularSpeed;
+		try
+		{
+			for (int segment = 0; segment < count; segment++)
+			{
+				Rigidbody body = gib.Segments[segment].Body;
+				Vector3 intendedBodyPosition = body.transform.position;
+				Quaternion intendedBodyRotation = body.transform.rotation;
+				if (!IsFinite(intendedBodyPosition) || !IsFinite(intendedBodyRotation) ||
+					Vector3.Distance(intendedBodyPosition, sourcePosition) > LocalGibMaximumRootOffsetFromCut)
+				{
+					throw new InvalidOperationException(
+						$"local gib body pose does not match its cut point (body={intendedBodyPosition}, cut={sourcePosition})");
+				}
+				List<Collider> attached = new List<Collider>();
+				foreach (Collider collider in body.GetComponentsInChildren<Collider>(includeInactive: true))
+					if (collider != null && collider.attachedRigidbody == body && !collider.isTrigger) attached.Add(collider);
+				if (attached.Count == 0) throw new InvalidOperationException("detached gib segment has no query collider");
+				Vector3 segmentVelocity = DetachedGibAssembly.RigidPointVelocity(launchVelocity, angularVelocity, center,
+					body.worldCenterOfMass, maximumLaunchSpeed);
+				// Capture the dynamic state, CCD and pose into the external snapshot, then return the shell to parked presentation.
+				body.isKinematic = false;
+				body.position = intendedBodyPosition;
+				body.rotation = intendedBodyRotation;
+				body.useGravity = true;
+				body.maxAngularVelocity = maximumAngularSpeed;
+				body.maxDepenetrationVelocity = LocalGibMaximumDepenetrationSpeed;
+				body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+				body.velocity = segmentVelocity;
+				body.angularVelocity = angularVelocity;
+				detached.Bodies.Add(body);
+				// Kinematic until admission: a step that runs before every segment and the joint exist must not move any segment.
+				IExternalBodyCreation creation = _externalRuntime.BeginCreateTransientConvexBody(body,
+					gib.Segments[segment].Shapes, rig.ExternalGroup, kinematic: true, ExternalCollisionProfile.EnvironmentOnly,
+					out string bodyFailure);
+				body.collisionDetectionMode = CollisionDetectionMode.Discrete;
+				body.isKinematic = true;
+				if (creation == null)
+					throw new InvalidOperationException("detached effect body could not begin external creation: " + bodyFailure);
+				pending.Creations[segment] = creation;
+				pending.Colliders[segment] = attached.ToArray();
+				pending.IntendedPositions[segment] = intendedBodyPosition;
+				pending.LaunchVelocities[segment] = segmentVelocity;
+			}
+		}
+		catch
+		{
+			RetirePendingLocalGibActors(pending);
+			throw;
+		}
+		PendingLocalGibActors.Add(pending);
+	}
+
 	private static bool TryAttachDetachedEffect(ShadowRig rig, GameObject effectRoot, Vector3 sourcePosition, Vector3 direction,
 		bool initialDeathSpawn, uint eventSequence, byte effectIndex, out bool awaitingEnvironment, bool localEnvironmentOnly = false,
-		ExternalTransientConvexShape[] transientShapes = null, Action<bool, string> completion = null)
+		DetachedGibAssembly gib = null, Action<bool, string> completion = null)
 	{
 		awaitingEnvironment = false;
 		if (rig == null || effectRoot == null || !UsingExternalBackend)
@@ -3132,6 +3330,12 @@ internal static partial class ShadowRagdollWorld
 				spinAxis = Vector3.Cross(outward, Mathf.Abs(Vector3.Dot(outward, Vector3.up)) > 0.9f ? Vector3.right : Vector3.up);
 			Vector3 localGibAngularVelocity = spinAxis.normalized *
 				UnityEngine.Random.Range(LocalGibMinimumAngularSpeed, LocalGibMaximumAngularSpeed);
+			if (localEnvironmentOnly)
+			{
+				BeginLocalGibActors(rig, detached, gib, sourcePosition, launchVelocity, localGibAngularVelocity,
+					maximumLaunchSpeed, enabledRenderers, effectRenderers.Length, settledEnvironmentAcquired, completion);
+				return true;
+			}
 			int deadbodyLayer = LayerMask.NameToLayer("Deadbody");
 			foreach (Rigidbody body in bodies)
 			{
@@ -3147,29 +3351,16 @@ internal static partial class ShadowRagdollWorld
 				// local and avoids a global Physics.SyncTransforms call.
 				Vector3 intendedBodyPosition = body.transform.position;
 				Quaternion intendedBodyRotation = body.transform.rotation;
-				if (localEnvironmentOnly && (!IsFinite(intendedBodyPosition) || !IsFinite(intendedBodyRotation) ||
-					Vector3.Distance(intendedBodyPosition, sourcePosition) > LocalGibMaximumRootOffsetFromCut))
-				{
-					throw new InvalidOperationException(
-						$"local gib body pose does not match its cut point (body={intendedBodyPosition}, cut={sourcePosition})");
-				}
 				body.isKinematic = false;
 				body.position = intendedBodyPosition;
 				body.rotation = intendedBodyRotation;
 				body.useGravity = true;
-				if (localEnvironmentOnly)
-				{
-					body.maxAngularVelocity = LocalGibMaximumAngularSpeed;
-					body.maxDepenetrationVelocity = LocalGibMaximumDepenetrationSpeed;
-				}
 				// Small severed parts are launched fast enough to tunnel through a floor in
 				// one rendered step. Capture ContinuousDynamic into the external body flags
 				// before the Unity shell is returned to a kinematic/discrete presentation role.
 				body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
 				body.velocity = launchVelocity;
-				body.angularVelocity = localEnvironmentOnly
-					? localGibAngularVelocity
-					: UnityEngine.Random.insideUnitSphere * 6f;
+				body.angularVelocity = UnityEngine.Random.insideUnitSphere * 6f;
 				body.WakeUp();
 				detached.Bodies.Add(body);
 				List<Collider> attached = new List<Collider>();
@@ -3179,49 +3370,11 @@ internal static partial class ShadowRagdollWorld
 				}
 				string bodyFailure = null;
 				IExternalPhysicsBody externalBody = null;
-				ExternalCollisionProfile profile = localEnvironmentOnly
-					? ExternalCollisionProfile.EnvironmentOnly
-					: ExternalCollisionProfile.DeadbodyAndEnvironment;
-				if (localEnvironmentOnly)
-				{
-					if (attached.Count == 0 || transientShapes == null || transientShapes.Length == 0)
-						throw new InvalidOperationException("detached effect proxy DTOs were not supplied by the cut transaction");
-					IExternalBodyCreation creation = _externalRuntime.BeginCreateTransientConvexBody(body,
-						transientShapes, rig.ExternalGroup, kinematic: false, profile, out bodyFailure);
-					if (creation == null)
-						throw new InvalidOperationException("detached effect body could not begin external creation: " + bodyFailure);
-					body.collisionDetectionMode = CollisionDetectionMode.Discrete;
-					body.isKinematic = true;
-					PendingLocalGibActors.Add(new PendingLocalGibActor
-					{
-						Rig = rig,
-						Detached = detached,
-						Body = body,
-						Colliders = attached.ToArray(),
-						Creation = creation,
-						IntendedPosition = intendedBodyPosition,
-						LaunchVelocity = launchVelocity,
-						AngularVelocity = body.angularVelocity,
-						EnabledRenderers = enabledRenderers,
-						TotalRenderers = effectRenderers.Length,
-						SettledEnvironmentAcquired = settledEnvironmentAcquired,
-						Completion = completion,
-						EnqueuedAt = Stopwatch.GetTimestamp()
-					});
-					return true;
-				}
+				ExternalCollisionProfile profile = ExternalCollisionProfile.DeadbodyAndEnvironment;
 				if (attached.Count == 0 || !_externalRuntime.TryCreateBody(body, attached, rig.ExternalGroup,
 					kinematic: false, profile, out externalBody, out bodyFailure))
 				{
 					throw new InvalidOperationException("detached effect body could not be created externally: " + (bodyFailure ?? "no supported collider"));
-				}
-				Vector3 capturedBodyPosition = externalBody.Position;
-				if (localEnvironmentOnly && (!IsFinite(capturedBodyPosition) ||
-					Vector3.Distance(capturedBodyPosition, intendedBodyPosition) > 0.05f))
-				{
-					_externalRuntime.DestroyBody(externalBody);
-					throw new InvalidOperationException(
-						$"external gib pose diverged during capture (captured={capturedBodyPosition}, intended={intendedBodyPosition})");
 				}
 				ExternalShadowBodyProxy simulationBody = new ExternalShadowBodyProxy(externalBody, body);
 				// Re-apply motion to the external actor after shape creation. This avoids
@@ -3241,12 +3394,6 @@ internal static partial class ShadowRagdollWorld
 			{
 				if (effectCollider == null || effectCollider.isTrigger)
 				{
-					continue;
-				}
-				if (localEnvironmentOnly)
-				{
-					detached.Contacts.Add(new ColliderContactState(effectCollider));
-					ConfigureLocalGibQueryCollider(effectCollider);
 					continue;
 				}
 				detached.Contacts.Add(new ColliderContactState(effectCollider));
@@ -5124,6 +5271,16 @@ internal static partial class ShadowRagdollWorld
 			$"maxPoseChange={displacement:F3}m/{rotation:F1}deg; retained {rig.CoreBodies.Count} kinematic corpse bodies; independentWeaponAwake={rig.WeaponBody?.Proxy != null && !rig.WeaponBody.Proxy.isKinematic && !rig.WeaponSleeping}.");
 	}
 
+	/// <summary>Destroys a detached effect's external joints, then its external bodies (constraints never outlive their actors).</summary>
+	private static void DestroyDetachedEffectActors(DetachedEffect detached)
+	{
+		foreach (IExternalPhysicsJoint joint in detached.Joints) _externalRuntime?.DestroyJoint(joint);
+		detached.Joints.Clear();
+		foreach (IShadowBodyProxy simulation in detached.SimulationBodies)
+			if (simulation is ExternalShadowBodyProxy externalBody) _externalRuntime?.DestroyBody(externalBody.ExternalBody);
+		detached.SimulationBodies.Clear();
+	}
+
 	private static void SetDetachedEffectsKinematic(ShadowRig rig, bool kinematic, bool clearVelocity)
 	{
 		if (rig == null)
@@ -5135,6 +5292,7 @@ internal static partial class ShadowRagdollWorld
 			DetachedEffect detached = rig.DetachedEffects[effectIndex];
 			if (detached?.Root == null)
 			{
+				if (detached != null) DestroyDetachedEffectActors(detached);
 				rig.DetachedEffects.RemoveAt(effectIndex);
 				continue;
 			}
@@ -5292,10 +5450,7 @@ internal static partial class ShadowRagdollWorld
 		foreach (DetachedEffect detached in rig.DetachedEffects)
 		{
 			if (detached == null) continue;
-			foreach (IShadowBodyProxy simulation in detached.SimulationBodies)
-			{
-				if (simulation is ExternalShadowBodyProxy externalBody) _externalRuntime?.DestroyBody(externalBody.ExternalBody);
-			}
+			DestroyDetachedEffectActors(detached);
 			if (!detached.NativeRestored) DestroyObject(detached.Root);
 		}
 		rig.DetachedEffects.Clear();
@@ -5331,6 +5486,9 @@ internal static partial class ShadowRagdollWorld
 			if (detached == null) continue;
 			foreach (ColliderContactState contact in detached.Contacts) contact.Restore();
 			detached.NativeRestored = true;
+			// A jointed gib keeps its Unity joint between the restored shells; only the external twin goes.
+			foreach (IExternalPhysicsJoint joint in detached.Joints) _externalRuntime?.DestroyJoint(joint);
+			detached.Joints.Clear();
 			int count = Mathf.Min(detached.Bodies.Count, detached.SimulationBodies.Count);
 			for (int index = 0; index < count; index++)
 			{
