@@ -642,6 +642,7 @@ internal static partial class RagdollCoordinator
 		RagdollState state = target.Corpse != null ? GetStateForCorpse(target.Corpse, allowRetired: true) : null;
 		if (state == null && !string.IsNullOrEmpty(target.ProfileId)) StatesByProfile.TryGetValue(target.ProfileId, out state);
 		if (state == null) return Array.Empty<Collider>();
+		EnsureCorpseBodyParts(state);
 		List<Collider> colliders = new List<Collider>();
 		foreach (CachedBodyPartBinding binding in state.BodyParts)
 		{
@@ -664,6 +665,8 @@ internal static partial class RagdollCoordinator
 		LimbSeverLevel level)
 	{
 		Collider[] colliders = GetLimbColliders(target, bodyPart, level);
+		if (colliders.Length == 0)
+			RupturePlugin.Log.LogWarning($"RPT limb sever found no hit colliders for {bodyPart} ({level}) of {target.ProfileId}.");
 		if (target.Corpse == null && target.Player?.HealthController?.IsAlive == true)
 			ShadowRagdollWorld.SeverLivingLeg(target.Player, bodyPart, level);
 		else if (ShadowRagdollWorld.DisableCorpseColliders(target.Corpse, target.ProfileId, colliders)) return;
@@ -2367,7 +2370,25 @@ internal static partial class RagdollCoordinator
 	private static void CaptureBodyParts(RagdollState state, Player player)
 	{
 		state.BodyParts.Clear();
-		BodyPartCollider[] bodyPartColliders = player?.PlayerBones?.BodyPartColliders;
+		AddBodyParts(state, player?.PlayerBones?.BodyPartColliders);
+	}
+
+	/// <summary>
+	/// Binds a corpse's hit colliders from its skeleton when no player registered them. A remote client builds corpses from
+	/// authority packets and never runs the death registration that captures them from the player, so without this every
+	/// limb sever on a client found no colliders and left the severed bodies in its physics.
+	/// </summary>
+	private static void EnsureCorpseBodyParts(RagdollState state)
+	{
+		if (state.BodyParts.Count != 0) return;
+		Transform skeleton = state.SkeletonRoot != null ? state.SkeletonRoot
+			: (state.PlayerBody != null ? state.PlayerBody : state.Ragdoll?._playerBody)?.SkeletonRootJoint?.transform;
+		if (skeleton == null) return;
+		AddBodyParts(state, skeleton.GetComponentsInChildren<BodyPartCollider>(includeInactive: true));
+	}
+
+	private static void AddBodyParts(RagdollState state, BodyPartCollider[] bodyPartColliders)
+	{
 		if (bodyPartColliders == null)
 		{
 			return;
@@ -3517,8 +3538,7 @@ internal static partial class RagdollCoordinator
 		state.PlayerBody = state.Player?.PlayerBody;
 		state.VisualRoot = state.Player != null ? state.Player.Transform?.Original : null;
 		state.SkeletonRoot = null;
-		// A remote client registers the death before the authority's start packet raises the sequence; dropping the bindings
-		// here left every later limb sever on this corpse without colliders, so its physics kept the severed bodies.
+		// Keep the bindings of a known player; corpses without one bind from their skeleton when a limb is severed.
 		CaptureBodyParts(state, state.Player);
 		state.StartReceived = false;
 		state.StartSent = false;
