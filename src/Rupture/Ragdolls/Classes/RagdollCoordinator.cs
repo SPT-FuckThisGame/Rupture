@@ -2360,8 +2360,14 @@ internal static partial class RagdollCoordinator
 		if (state.Head?.Bone == null) state.Head = CorpseHeadContext.Capture(player, state.PlayerBody);
 		state.VisualRoot = player.Transform?.Original ?? state.PlayerBody?.SkeletonRootJoint?.transform;
 		state.IsYourPlayer = player.IsYourPlayer;
+		CaptureBodyParts(state, player);
+	}
+
+	/// <summary>Rebinds the hit colliders a limb sever disables; empty without a player.</summary>
+	private static void CaptureBodyParts(RagdollState state, Player player)
+	{
 		state.BodyParts.Clear();
-		BodyPartCollider[] bodyPartColliders = player.PlayerBones?.BodyPartColliders;
+		BodyPartCollider[] bodyPartColliders = player?.PlayerBones?.BodyPartColliders;
 		if (bodyPartColliders == null)
 		{
 			return;
@@ -3511,7 +3517,9 @@ internal static partial class RagdollCoordinator
 		state.PlayerBody = state.Player?.PlayerBody;
 		state.VisualRoot = state.Player != null ? state.Player.Transform?.Original : null;
 		state.SkeletonRoot = null;
-		state.BodyParts.Clear();
+		// A remote client registers the death before the authority's start packet raises the sequence; dropping the bindings
+		// here left every later limb sever on this corpse without colliders, so its physics kept the severed bodies.
+		CaptureBodyParts(state, state.Player);
 		state.StartReceived = false;
 		state.StartSent = false;
 		state.InitialVelocitySent = false;
