@@ -26,6 +26,12 @@ internal static partial class RagdollCoordinator
 	private const int MaximumAuthorityPlaybackFrames = 64;
 	private const float MaximumAuthorityExtrapolationSeconds = 0.05f;
 	private const float AuthorityCorrectionSeconds = 0.25f;
+	/// <summary>
+	/// How far into the authority's reaction playback joins after a local prediction. The prediction leads the authority
+	/// stream by the round trip plus the playout delay, so joining at the stream's start would replay the reaction the client
+	/// already showed; joining this far in skips it and leaves only the end of the reaction to correct.
+	/// </summary>
+	private const float PredictionHandoverSeconds = 0.5f;
 	private const float AuthorityCorrectionSnapDistance = 1.5f;
 	private const float PredictedEventEchoLifetimeSeconds = 2f;
 
@@ -2691,12 +2697,16 @@ internal static partial class RagdollCoordinator
 		bool justActivated = false;
 		if (!state.AuthorityPlaybackActive)
 		{
-			if (!clock.CanStart(now, frames[0].AuthorityTime) ||
+			// After a local prediction the client keeps its own reaction until the playout target is PredictionHandoverSeconds
+			// into the authority's, then joins there; the frames before it are skipped instead of replayed.
+			bool afterPrediction = state.LocalPredictionStartedAt > 0f;
+			float earliestTakeover = frames[0].AuthorityTime + (afterPrediction ? PredictionHandoverSeconds : 0f);
+			if (!clock.CanStart(now, earliestTakeover) ||
 				!ShadowRagdollWorld.TryCaptureMotionSnapshot(state.Corpse, out RagdollPose[] predicted) || predicted.Length == 0) return;
 			// The first takeover of a death may find the stream already running (the corpse activated late here): play it
 			// from its start and catch up rather than joining mid-fall from the death pose.
 			bool firstTakeover = state.AuthorityTakeovers == 0;
-			clock.Start(now, frames[0].AuthorityTime, latestPlayableTime, catchUp: firstTakeover);
+			clock.Start(now, frames[0].AuthorityTime, latestPlayableTime, catchUp: firstTakeover && !afterPrediction);
 			if (firstTakeover) state.AuthorityCatchUpSeconds = clock.StartLagSeconds;
 			state.AuthorityPlaybackActive = true;
 			state.AuthorityPlaybackLastAppliedTime = float.MinValue;
