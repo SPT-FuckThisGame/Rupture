@@ -15,7 +15,8 @@ public struct RagdollPose
 	public byte IsValid;
 	public byte IsSleeping;
 	public RagdollMotionKind Kind;
-	public byte Reserved;
+	/// <summary>Bit set of <see cref="SeveredFlag"/>; zero from authorities that predate it.</summary>
+	public byte Flags;
 	public byte BodyIndex;
 	public byte EffectIndex;
 	public uint EventSequence;
@@ -23,6 +24,9 @@ public struct RagdollPose
 	public Quaternion Rotation;
 	public Vector3 Velocity;
 	public Vector3 AngularVelocity;
+
+	/// <summary>A core body the authority removed with a severed limb: parked on its anchor, without joints or collision.</summary>
+	public const byte SeveredFlag = 1;
 }
 
 public struct RagdollSettleData

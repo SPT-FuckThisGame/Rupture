@@ -101,6 +101,8 @@ internal static partial class ShadowRagdollWorld
 	private const float SettledCollisionActivationRadius = 16f;
 	/// <summary>Completed step batches a body must report asleep in a row before it counts as asleep.</summary>
 	private const int RequiredSleepingSteps = 3;
+	/// <summary>A dynamic weapon this far below the corpse's lowest body has left the captured environment and would fall forever.</summary>
+	private const float FallenWeaponDepth = 5f;
 	private const int ProximityEnvironmentRefreshIntervalFrames = 4;
 	private const int MaximumProximityAcquiresPerFrame = 2;
 	private const int FullPrebakeRuntimeProbeIntervalFrames = 60;
@@ -260,6 +262,8 @@ internal static partial class ShadowRagdollWorld
 		internal bool WeaponReleased;
 		internal int WeaponSleepingSteps;
 		internal bool WeaponSleeping;
+		/// <summary>Times the weapon was returned to the corpse after falling out of the world.</summary>
+		internal int WeaponRecoveries;
 		internal bool EnvironmentAcquired;
 		internal uint ExternalGroup;
 		internal int NextEnvironmentRefreshFrame;
@@ -1315,7 +1319,10 @@ internal static partial class ShadowRagdollWorld
 		List<RagdollPose> captured = new List<RagdollPose>(count);
 		for (byte index = 0; index < rig.CoreBodies.Count; index++)
 		{
-			captured.Add(CaptureMotion(rig.CoreBodies[index]?.Proxy, RagdollMotionKind.CoreBody, index, 0, 0));
+			ShadowBody core = rig.CoreBodies[index];
+			RagdollPose pose = CaptureMotion(core?.Proxy, RagdollMotionKind.CoreBody, index, 0, 0);
+			if (core != null && rig.PermanentlyDisabledBodies.Contains(core)) pose.Flags |= RagdollPose.SeveredFlag;
+			captured.Add(pose);
 		}
 		if (rig.WeaponBody?.Proxy != null)
 		{
@@ -1351,6 +1358,7 @@ internal static partial class ShadowRagdollWorld
 	private static bool ApplyExactLiveAuthorityPose(ShadowRig rig, RagdollPose[] poses)
 	{
 		if (rig == null || poses == null || !UsingExternalBackend) return false;
+		DisableAuthoritySeveredBodies(rig, poses);
 		bool[] coreSeen = new bool[rig.CoreBodyCount];
 		List<ExternalBodyState> states = new List<ExternalBodyState>(poses.Length);
 		HashSet<ulong> handles = new HashSet<ulong>();
@@ -1382,6 +1390,7 @@ internal static partial class ShadowRagdollWorld
 	private static bool ApplyExactTerminalAuthorityPose(ShadowRig rig, RagdollPose[] poses)
 	{
 		if (rig == null || poses == null || !UsingExternalBackend) return false;
+		DisableAuthoritySeveredBodies(rig, poses);
 		bool[] coreSeen = new bool[rig.CoreBodyCount];
 		List<ExternalBodyState> states = new List<ExternalBodyState>(poses.Length);
 		HashSet<ulong> handles = new HashSet<ulong>();
@@ -1408,6 +1417,29 @@ internal static partial class ShadowRagdollWorld
 		SyncNativeFromProxy(rig);
 		Settle(rig);
 		return true;
+	}
+
+	/// <summary>
+	/// Removes the core bodies the authority reports severed but this rig still simulates. The authority carries a severed limb
+	/// on its anchor without collision, so it can pass through the floor; a client that kept the limb jointed and colliding
+	/// would start its next prediction with the limb inside the floor and throw the corpse out of it. Allocates only when a
+	/// body is newly removed.
+	/// </summary>
+	private static void DisableAuthoritySeveredBodies(ShadowRig rig, RagdollPose[] poses)
+	{
+		List<ShadowBody> severed = null;
+		foreach (RagdollPose pose in poses)
+		{
+			if (pose.IsValid == 0 || pose.Kind != RagdollMotionKind.CoreBody || (pose.Flags & RagdollPose.SeveredFlag) == 0 ||
+				pose.BodyIndex >= rig.CoreBodies.Count) continue;
+			ShadowBody body = rig.CoreBodies[pose.BodyIndex];
+			if (body?.Proxy == null || ReferenceEquals(body, rig.WeaponBody) || rig.PermanentlyDisabledBodies.Contains(body)) continue;
+			(severed ??= new List<ShadowBody>()).Add(body);
+		}
+		if (severed == null) return;
+		DisableSeveredBodies(rig, severed);
+		RupturePlugin.Log.LogWarning($"RPT severed corpse bodies taken from the authority for {GetCorpseName(rig.NativeRagdoll)}: " +
+			$"{string.Join("/", severed.ConvertAll(DescribeBody))}; this client had not removed them from its physics.");
 	}
 
 	private static RagdollPose CaptureMotion(IShadowBodyProxy body, RagdollMotionKind kind, byte bodyIndex, byte effectIndex, uint eventSequence)
@@ -1568,6 +1600,9 @@ internal static partial class ShadowRagdollWorld
 	{
 		if (colliders == null || colliders.Count == 0) return false;
 		profileId ??= corpse?.PlayerProfileID;
+		// A target without its corpse reference still names the profile; its rig may already exist, and a pending disable
+		// only applies to rigs built later.
+		if (corpse == null && TryGetCorpse(profileId, out Corpse built)) corpse = built;
 		if (corpse != null && RigsByCorpse.TryGetValue(corpse, out ShadowRig rig))
 		{
 			PendingColliderDisable immediate = CaptureColliderDisable(colliders);
@@ -1627,12 +1662,27 @@ internal static partial class ShadowRagdollWorld
 				}
 			}
 			if (!matched) continue;
-			rig.PermanentlyDisabledBodies.Add(body);
 			matchedBodies.Add(body);
+		}
+		if (matchedBodies.Count == 0)
+		{
+			RupturePlugin.Log.LogWarning($"RPT limb sever matched no physics body of {GetCorpseName(rig.NativeRagdoll)} " +
+				$"({disabled.Colliders.Count} colliders, {disabled.NativeBodyIds.Count} native bodies).");
+			return;
+		}
+		DisableSeveredBodies(rig, matchedBodies);
+	}
+
+	/// <summary>Removes severed core bodies from the rig: no native hit colliders, parked on their anchor, joints destroyed.</summary>
+	private static void DisableSeveredBodies(ShadowRig rig, List<ShadowBody> bodies)
+	{
+		foreach (ShadowBody body in bodies)
+		{
+			rig.PermanentlyDisabledBodies.Add(body);
 			foreach (Collider nativeCollider in body.NativeColliders)
 				if (nativeCollider != null) nativeCollider.enabled = false;
 		}
-		foreach (ShadowBody body in matchedBodies) ParkSeveredBody(rig, body);
+		foreach (ShadowBody body in bodies) ParkSeveredBody(rig, body);
 		RemoveSeveredBodyJoints(rig);
 	}
 
@@ -4637,6 +4687,7 @@ internal static partial class ShadowRagdollWorld
 		{
 			return;
 		}
+		if (TryRecoverFallenWeapon(rig, weapon)) return;
 		if (!weapon.IsSleeping())
 		{
 			rig.WeaponSleeping = false;
@@ -4650,6 +4701,29 @@ internal static partial class ShadowRagdollWorld
 		}
 		rig.WeaponSleeping = true;
 		_independentWeaponSleepCount++;
+	}
+
+	/// <summary>
+	/// Puts a weapon that fell out of the world back on its corpse, so it stays lootable and stops being simulated in free fall.
+	/// It stays dynamic and comes to rest on the corpse or the floor beside it.
+	/// </summary>
+	private static bool TryRecoverFallenWeapon(ShadowRig rig, IShadowBodyProxy weapon)
+	{
+		float lowest = float.MaxValue;
+		foreach (ShadowBody body in rig.CoreBodies)
+		{
+			if (body?.Proxy == null || rig.PermanentlyDisabledBodies.Contains(body)) continue;
+			lowest = Mathf.Min(lowest, body.Proxy.position.y);
+		}
+		if (lowest == float.MaxValue || weapon.position.y > lowest - FallenWeaponDepth) return false;
+		Vector3 fallenAt = weapon.position;
+		weapon.position = CalculateCenter(rig) + Vector3.up * 0.3f;
+		weapon.velocity = Vector3.zero;
+		weapon.angularVelocity = Vector3.zero;
+		rig.WeaponRecoveries++;
+		RupturePlugin.Log.LogWarning($"RPT corpse weapon fell out of the world for {GetCorpseName(rig.NativeRagdoll)} at {fallenAt}; " +
+			$"returned it to the corpse (return {rig.WeaponRecoveries}).");
+		return true;
 	}
 
 	private static void SyncDetachedEffectsFromProxy(ShadowRig rig, float alpha)
