@@ -62,7 +62,7 @@ internal static class ConfigurationTests
             Check(!(bool)Entry("EnableDebugLogging").BoxedValue, "debug logging is off by default");
 			Check(!(bool)Entry("WeaponColliderWireframe").BoxedValue, "weapon collider wireframes are off by default");
             Check(!(bool)Entry("ForceHeadlessConfiguration").BoxedValue, "headless requester settings remain the default policy");
-            Check(!(bool)Entry("CorpsePrediction").BoxedValue, "corpse prediction is off by default");
+            Check((bool)Entry("CorpsePrediction").BoxedValue, "corpse prediction is on by default");
             var source = new ManualLogSource("Rupture regression");
             int messages = 0; source.LogEvent += (_, _) => messages++;
             Type logType = assembly.GetType("Rupture.RuptureLog", true);
