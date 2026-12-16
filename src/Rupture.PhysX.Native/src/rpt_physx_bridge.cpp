@@ -267,6 +267,25 @@ struct ResidualDrive
     bool force_flag;
 };
 
+// A force or acceleration command received since the previous step batch. PhysX clears accumulated force and torque
+// after every simulate, so these are re-applied before each further substep of the batch.
+struct ContinuousForce
+{
+    uint64_t actor;
+    uint32_t operation;
+    PxForceMode::Enum mode;
+    bool wake;
+    PxVec3 force, position;
+};
+
+// A kinematic target set since the previous step batch. PhysX consumes a target in one simulate, so the batch moves the
+// actor linearly from its pose at the first target toward the target across all substeps.
+struct KinematicMove
+{
+    uint64_t actor;
+    PxTransform start, target;
+};
+
 struct SceneContext
 {
     PxDefaultAllocator allocator;
@@ -290,6 +309,8 @@ struct SceneContext
     HandleStore<PxShape> shapes;
     HandleStore<PxJoint> joints;
     std::vector<ResidualDrive> residual_drives; // at most 256, only during opt-in transitions
+    std::vector<ContinuousForce> continuous_forces; // cleared by every completed step batch
+    std::vector<KinematicMove> kinematic_moves; // cleared by every completed step batch
     uint32_t next_filter_shape_id{ 1 };
     std::vector<std::unique_ptr<MeshResource>> mesh_owners;
     std::vector<PxHeightField*> heightfield_owners;
@@ -383,6 +404,46 @@ void advance_residual(SceneContext& ctx, float dt)
         const float strength = fade * fade;
         set_residual_strength(*joint, entry.stiffness * strength, entry.damping * strength, entry.torque * strength);
         entry.age += dt; // only after capacity validation; never advances on a read/buffer retry
+    }
+}
+
+void forget_continuous_forces(SceneContext& ctx, uint64_t actor)
+{
+    auto& forces = ctx.continuous_forces;
+    forces.erase(std::remove_if(forces.begin(), forces.end(), [actor](const ContinuousForce& f) { return f.actor == actor; }), forces.end());
+}
+void forget_kinematic_move(SceneContext& ctx, uint64_t actor)
+{
+    auto& moves = ctx.kinematic_moves;
+    moves.erase(std::remove_if(moves.begin(), moves.end(), [actor](const KinematicMove& m) { return m.actor == actor; }), moves.end());
+}
+void apply_force_command(PxRigidDynamic& actor, uint32_t operation, const PxVec3& force, const PxVec3& position, PxForceMode::Enum mode, bool wake)
+{
+    if (operation == RPTPX_ADD_FORCE) actor.addForce(force, mode, wake);
+    else if (operation == RPTPX_ADD_TORQUE) actor.addTorque(force, mode, wake);
+    else PxRigidBodyExt::addForceAtPos(actor, force, position, mode, wake);
+}
+void replay_continuous_forces(SceneContext& ctx)
+{
+    for (const ContinuousForce& entry : ctx.continuous_forces)
+    {
+        PxRigidActor* actor = ctx.actors.get(entry.actor);
+        PxRigidDynamic* dynamic = actor ? actor->is<PxRigidDynamic>() : nullptr;
+        if (dynamic && !dynamic->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC))
+            apply_force_command(*dynamic, entry.operation, entry.force, entry.position, entry.mode, entry.wake);
+    }
+}
+void advance_kinematic_moves(SceneContext& ctx, float fraction)
+{
+    for (const KinematicMove& move : ctx.kinematic_moves)
+    {
+        PxRigidActor* actor = ctx.actors.get(move.actor);
+        PxRigidDynamic* dynamic = actor ? actor->is<PxRigidDynamic>() : nullptr;
+        if (!dynamic || !dynamic->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC)) continue;
+        PxQuat target = move.target.q;
+        if (move.start.q.dot(target) < 0.f) target = -target;
+        const PxQuat rotation = (move.start.q * (1.f - fraction) + target * fraction).getNormalized();
+        dynamic->setKinematicTarget(PxTransform(move.start.p + (move.target.p - move.start.p) * fraction, rotation));
     }
 }
 
@@ -1228,8 +1289,20 @@ int32_t RPTPX_CALL rptpx_set_actor_pose(void* scene, uint64_t handle, const RptP
     PxRigidActor* actor = ctx->actors.get(handle);
     if (!actor) return fail(RPTPX_INVALID_HANDLE, "Actor handle is stale");
     PxRigidDynamic* dynamic = actor->is<PxRigidDynamic>();
-    if (kinematic_target && dynamic && (dynamic->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC)) dynamic->setKinematicTarget(to_px(*pose));
-    else actor->setGlobalPose(to_px(*pose), true);
+    if (kinematic_target && dynamic && (dynamic->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC))
+    {
+        const PxTransform target = to_px(*pose);
+        dynamic->setKinematicTarget(target);
+        bool updated = false;
+        for (KinematicMove& move : ctx->kinematic_moves)
+            if (move.actor == handle) { move.target = target; updated = true; }
+        if (!updated) ctx->kinematic_moves.push_back({ handle, dynamic->getGlobalPose(), target });
+    }
+    else
+    {
+        forget_kinematic_move(*ctx, handle);
+        actor->setGlobalPose(to_px(*pose), true);
+    }
     return RPTPX_OK;
 }
 
@@ -1262,6 +1335,8 @@ int32_t RPTPX_CALL rptpx_set_actor_state(void* scene, uint64_t handle, const Rpt
         actor->clearTorque(PxForceMode::eFORCE);
         actor->clearTorque(PxForceMode::eIMPULSE);
     }
+    if (was_kinematic != will_be_kinematic) forget_continuous_forces(*ctx, handle);
+    forget_kinematic_move(*ctx, handle);
     if (will_be_kinematic) clear_residual_for_actor(*ctx, actor);
     actor->setGlobalPose(to_px(state->pose), false);
     if (!will_be_kinematic)
@@ -1540,23 +1615,23 @@ int32_t RPTPX_CALL rptpx_apply_forces(void* scene, const RptPxForceCommand* comm
         if (command.struct_size != sizeof(RptPxForceCommand)) return fail(RPTPX_INVALID_ARGUMENT, "Invalid force command size");
         PxRigidDynamic* actor = ctx->actors.get(command.actor) ? ctx->actors.get(command.actor)->is<PxRigidDynamic>() : nullptr;
         if (!actor) return fail(RPTPX_INVALID_HANDLE, "Force actor handle is stale");
-        const PxForceMode::Enum mode = force_mode(command.mode);
-        if (command.operation == RPTPX_ADD_FORCE)
-            actor->addForce(to_px(command.force), mode, command.wake != 0);
-        else if (command.operation == RPTPX_ADD_TORQUE)
-            actor->addTorque(to_px(command.force), mode, command.wake != 0);
-        else if (command.operation == RPTPX_ADD_FORCE_AT_POSITION)
-            PxRigidBodyExt::addForceAtPos(*actor, to_px(command.force), to_px(command.position), mode, command.wake != 0);
-        else
+        if (command.operation != RPTPX_ADD_FORCE && command.operation != RPTPX_ADD_TORQUE && command.operation != RPTPX_ADD_FORCE_AT_POSITION)
             return fail(RPTPX_INVALID_ARGUMENT, "Unknown force operation");
+        const PxForceMode::Enum mode = force_mode(command.mode);
+        const PxVec3 vector = to_px(command.force);
+        const PxVec3 position = to_px(command.position);
+        apply_force_command(*actor, command.operation, vector, position, mode, command.wake != 0);
+        if (mode == PxForceMode::eFORCE || mode == PxForceMode::eACCELERATION)
+            ctx->continuous_forces.push_back({ command.actor, command.operation, mode, command.wake != 0, vector, position });
     }
     return RPTPX_OK;
 }
 
-int32_t RPTPX_CALL rptpx_step(void* scene, float delta_time, RptPxBodyState* states, uint32_t capacity, uint32_t* written_or_required)
+int32_t RPTPX_CALL rptpx_step(void* scene, float step_seconds, uint32_t step_count, RptPxBodyState* states, uint32_t capacity, uint32_t* written_or_required)
 {
     SceneContext* ctx = context(scene);
-    if (!ctx || !written_or_required || !finite(delta_time) || delta_time <= 0.f) return fail(RPTPX_INVALID_ARGUMENT, "Invalid step arguments");
+    if (!ctx || !written_or_required || !finite(step_seconds) || step_seconds <= 0.f || step_count == 0 || step_count > 16)
+        return fail(RPTPX_INVALID_ARGUMENT, "Invalid step arguments");
     std::lock_guard<std::mutex> lock(ctx->gate);
     if (ctx->simulating) return fail(RPTPX_BUSY, "A simulation step is already in flight");
     uint32_t required = 0;
@@ -1564,14 +1639,25 @@ int32_t RPTPX_CALL rptpx_step(void* scene, float delta_time, RptPxBodyState* sta
     *written_or_required = required;
     if (capacity < required || (required && !states)) return RPTPX_BUFFER_TOO_SMALL;
     ctx->simulating = true;
-    advance_residual(*ctx, delta_time);
-    ctx->scene->simulate(delta_time);
-    const bool fetched = ctx->scene->fetchResults(true);
+    bool fetched = true;
+    for (uint32_t substep = 0; substep < step_count && fetched; ++substep)
+    {
+        // The first substep consumes the commands as submitted; later ones re-apply what PhysX cleared.
+        if (substep > 0) replay_continuous_forces(*ctx);
+        if (step_count > 1) advance_kinematic_moves(*ctx, float(substep + 1) / float(step_count));
+        advance_residual(*ctx, step_seconds);
+        ctx->scene->simulate(step_seconds);
+        fetched = ctx->scene->fetchResults(true);
+        if (!fetched) break;
+        for (size_t i = ctx->residual_drives.size(); i-- > 0;)
+            if (ctx->residual_drives[i].age >= ctx->residual_drives[i].duration) clear_residual(*ctx, i);
+        // Per substep, so casing contact reports keep using the previous substep's velocity as approach speed.
+        if (ctx->casings) ctx->casings->capture();
+    }
     ctx->simulating = false;
+    ctx->continuous_forces.clear();
+    ctx->kinematic_moves.clear();
     if (!fetched) return fail(RPTPX_PHYSX_ERROR, "PxScene::fetchResults failed");
-    for (size_t i = ctx->residual_drives.size(); i-- > 0;)
-        if (ctx->residual_drives[i].age >= ctx->residual_drives[i].duration) clear_residual(*ctx, i);
-    if (ctx->casings) ctx->casings->capture();
     uint32_t written = 0;
     ctx->actors.each_handle([&](uint64_t handle, PxRigidActor* actor) {
         PxRigidDynamic* dynamic = actor->is<PxRigidDynamic>();

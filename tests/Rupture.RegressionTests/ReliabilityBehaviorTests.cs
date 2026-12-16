@@ -22,7 +22,7 @@ internal static class ReliabilityBehaviorTests
 		TestCommit(rupture);
 		TestEvents(rupture);
 		TestEffectLifetimes(rupture);
-		TestElapsedSimulation(rupture);
+		TestFixedSimulationClock(rupture);
 		string sourceRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(rupture.Location), "../../../.."));
 		string configuration = new DirectoryInfo(Path.GetDirectoryName(rupture.Location)).Parent.Name;
 		Assembly backend = Assembly.LoadFrom(Path.Combine(sourceRoot, "Rupture.PhysXBackend/bin", configuration, "netstandard2.1/Rupture.PhysXBackend.dll"));
@@ -32,23 +32,76 @@ internal static class ReliabilityBehaviorTests
 		TestHash(backend);
 	}
 
-	private static void TestElapsedSimulation(Assembly assembly)
+	private static void TestFixedSimulationClock(Assembly assembly)
 	{
-		MethodInfo consume = assembly.GetType("Rupture.Ragdolls.Classes.GraphicalSimulationPolicy", true).GetMethod("TryConsume", Flags);
-		foreach (int fps in new[] { 15, 30, 60 })
+		Type type = assembly.GetType("Rupture.Ragdolls.Classes.SimulationStepPolicy", true);
+		float step = (float)type.GetField("StepSeconds", Flags).GetValue(null);
+		int cap = (int)type.GetField("MaximumStepsPerFrame", Flags).GetValue(null);
+		MethodInfo advance = type.GetMethod("Advance", Flags), completed = type.GetMethod("BatchCompleted", Flags),
+			discard = type.GetMethod("Discard", Flags), alpha = type.GetMethod("PresentationAlpha", Flags);
+		PropertyInfo dropped = type.GetProperty("DroppedSeconds", Flags);
+		object Create() => Activator.CreateInstance(type, true);
+		int Advance(object clock, float delta) => (int)advance.Invoke(clock, new object[] { delta });
+		float Alpha(object clock, bool headless = false) => (float)alpha.Invoke(clock, new object[] { headless });
+		Check(Math.Abs(step - 1f / 60f) < 1e-7f && cap == 4, "every role steps at a fixed 60 Hz with at most four steps per frame");
+
+		foreach (int fps in new[] { 20, 30, 60, 75, 144, 240 })
 		{
-			double simulated = 0;
-			for (int frame = 0; frame < fps * 10; frame++)
-			{
-				object[] args = { 1f / fps, 0f };
-				if ((bool)consume.Invoke(null, args)) simulated += (float)args[1];
-			}
-			Check(Math.Abs(simulated - 10d) < .0001d, "graphical simulation preserves ten elapsed seconds at " + fps + " FPS");
+			object clock = Create();
+			int steps = 0;
+			for (int frame = 0; frame < fps * 10; frame++) steps += Advance(clock, 1f / fps);
+			Check(Math.Abs(steps - 600) <= 1, "ten seconds at " + fps + " FPS owe 600 fixed steps (got " + steps + ")");
 		}
-		object[] stall = { 1.75f, 0f };
-		Check((bool)consume.Invoke(null, stall) && (float)stall[1] == 1.75f, "graphical stall delta is represented before the next wall-clock deadline");
+
+		object stalled = Create();
+		Check(Advance(stalled, 0.5f) == cap && Math.Abs((double)dropped.GetValue(stalled) - (0.5d - cap * step)) < 0.0005d &&
+			Advance(stalled, 0.001f) == 0, "a stalled frame owes four steps and drops the rest instead of catching up");
 		foreach (float invalid in new[] { 0f, -1f, float.NaN, float.PositiveInfinity })
-			Check(!(bool)consume.Invoke(null, new object[] { invalid, 0f }), "invalid graphical step is rejected: " + invalid);
+			Check(Advance(Create(), invalid) == 0, "invalid frame time owes no steps: " + invalid);
+
+		object empty = Create();
+		Advance(empty, 0.05f);
+		Check(Alpha(empty) == 1f, "without batch history bodies present the latest pose");
+		object served = Create();
+		Advance(served, 0.03f);
+		completed.Invoke(served, new object[] { step });
+		Advance(served, 0.005f);
+		Check(Alpha(served) < 1f && Alpha(served, headless: true) == 1f, "the headless always presents the latest batch");
+
+		// Frame loop as in ShadowRagdollWorld.LateUpdate: a batch submitted in one frame completes in the next. The drawn
+		// simulation time (previous batch end + alpha × batch span) must advance by exactly the previous frame's real time.
+		double ContinuityError(float[] deltas)
+		{
+			object clock = Create();
+			int pending = 0;
+			double end = 0, start = 0, lastDrawn = 0, largest = 0;
+			for (int frame = 0; frame < 900; frame++)
+			{
+				int owed = Advance(clock, deltas[frame % deltas.Length]);
+				if (pending > 0)
+				{
+					completed.Invoke(clock, new object[] { pending * step });
+					start = end;
+					end += pending * step;
+				}
+				pending = owed;
+				double drawn = start + Alpha(clock) * (end - start);
+				if (frame > 10) largest = Math.Max(largest, Math.Abs(drawn - lastDrawn - deltas[(frame - 1) % deltas.Length]));
+				lastDrawn = drawn;
+			}
+			return largest;
+		}
+		foreach (float frameDelta in new[] { 1f / 240f, 1f / 144f, 1f / 75f, 1f / 60f, 1f / 45f, 1f / 30f, 1f / 20f })
+			Check(ContinuityError(new[] { frameDelta }) < 0.0005d, "drawn simulation time moves continuously with real time at " + Math.Round(1f / frameDelta) + " FPS");
+		Check(ContinuityError(new[] { 1f / 144f, 1f / 90f, 1f / 144f, 1f / 50f, 1f / 144f, 1f / 120f }) < 0.0005d,
+			"drawn simulation time moves continuously with real time under uneven frame times");
+
+		object idle = Create();
+		Advance(idle, 0.02f);
+		completed.Invoke(idle, new object[] { step });
+		int idleOwed = Advance(idle, 0.02f);
+		discard.Invoke(idle, new object[] { idleOwed });
+		Check(Alpha(idle) == 1f, "discarded idle steps leave no batch history to blend");
 	}
 
 	private static void TestEvents(Assembly assembly)

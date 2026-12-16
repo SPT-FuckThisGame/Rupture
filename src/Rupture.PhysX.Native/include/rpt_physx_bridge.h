@@ -16,7 +16,7 @@
 
 enum : uint32_t
 {
-    RPTPX_ABI_VERSION = 10,
+    RPTPX_ABI_VERSION = 11,
     RPTPX_PHYSX_VERSION = 0x04010200,
 };
 
@@ -379,5 +379,9 @@ RPTPX_API int32_t RPTPX_CALL rptpx_set_d6_drives(void* scene, const RptPxAngular
 RPTPX_API int32_t RPTPX_CALL rptpx_get_d6_drives(void* scene, RptPxAngularDriveState* states, uint32_t count);
 RPTPX_API int32_t RPTPX_CALL rptpx_create_fixed_joint(void* scene, const RptPxFixedJointDesc* desc, uint64_t* joint);
 RPTPX_API int32_t RPTPX_CALL rptpx_create_distance_joint(void* scene, const RptPxDistanceJointDesc* desc, uint64_t* joint);
+// Force and acceleration commands are held for the whole next rptpx_step batch (re-applied before every substep);
+// impulses and velocity changes apply once.
 RPTPX_API int32_t RPTPX_CALL rptpx_apply_forces(void* scene, const RptPxForceCommand* commands, uint32_t count);
-RPTPX_API int32_t RPTPX_CALL rptpx_step(void* scene, float delta_time, RptPxBodyState* states, uint32_t capacity, uint32_t* written_or_required);
+// Runs step_count (1..16) fixed substeps of step_seconds each and reads back body states once at the end. Kinematic
+// targets set since the previous batch are reached linearly across the substeps.
+RPTPX_API int32_t RPTPX_CALL rptpx_step(void* scene, float step_seconds, uint32_t step_count, RptPxBodyState* states, uint32_t capacity, uint32_t* written_or_required);

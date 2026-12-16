@@ -99,7 +99,7 @@ internal static partial class ShadowRagdollWorld
 	private const float EnvironmentPredictionSeconds = 0.5f;
 	private const float MaximumEnvironmentSweepDistance = 12f;
 	private const float SettledCollisionActivationRadius = 16f;
-	private const float HeadlessSimulationInterval = HeadlessSimulationPolicy.MaximumStepRateInterval;
+	/// <summary>Completed step batches a body must report asleep in a row before it counts as asleep.</summary>
 	private const int RequiredSleepingSteps = 3;
 	private const int ProximityEnvironmentRefreshIntervalFrames = 4;
 	private const int MaximumProximityAcquiresPerFrame = 2;
@@ -377,14 +377,23 @@ internal static partial class ShadowRagdollWorld
 	private static long _nextStatusLogTimestamp;
 	private static long _nextPerformanceLogTimestamp;
 	private static bool _performanceLoggingWasEnabled;
-	private static float _headlessSimulationAccumulator;
+	/// <summary>The fixed 60 Hz clock shared by every role.</summary>
+	private static readonly SimulationStepPolicy SimulationClock = new SimulationStepPolicy();
 	private static bool _continuousSceneFailureLogged;
 	private static bool _runtimeAvailable = true;
 	private static IExternalPhysicsRuntime _externalRuntime;
 	private static bool _externalStepSubmitted;
+	/// <summary>Simulated seconds of the in-flight batch (steps × fixed step).</summary>
 	private static float _submittedExternalSimulationDelta;
-	private static float _completedExternalSimulationDelta = HeadlessSimulationInterval;
+	/// <summary>Simulated seconds of the latest completed batch.</summary>
+	private static float _completedExternalSimulationDelta = SimulationStepPolicy.StepSeconds;
 	private static float _completedExternalSimulationTime;
+
+	/// <summary>
+	/// Where visible transforms are drawn between each body's pose at the previous completed batch (0) and the latest one (1).
+	/// Computed once per frame in <see cref="LateUpdate"/> after the clock advance and step completion; always 1 on the headless.
+	/// </summary>
+	internal static float PresentationAlpha { get; private set; } = 1f;
 	private static uint _externalGroupSequence;
 	private static bool _externalFallbackLogged;
 	private static string _externalRaidFailure;
@@ -409,16 +418,20 @@ internal static partial class ShadowRagdollWorld
 	private static readonly TimingMetric ExternalSubmitTiming = new TimingMetric();
 
     private static Func<bool> _localHasWork;
-    private static Action<IExternalPhysicsRuntime> _prepareLocalSimulation, _receiveLocalSimulation;
+    /// <summary>Prepares local (casing) commands for the batch about to be submitted; receives the batch's simulated seconds.</summary>
+    private static Action<IExternalPhysicsRuntime, float> _prepareLocalSimulation;
+    private static Action<IExternalPhysicsRuntime> _receiveLocalSimulation;
     private static Action _resetLocalSimulation, _failLocalSimulation;
+    /// <summary>Per-frame visible pass of the local simulation consumer (casings), given this frame's presentation alpha.</summary>
+    private static Action<float> _presentLocalSimulation;
     internal static IExternalPhysicsRuntime LocalSimulationRuntime => _externalRuntime;
     private static int _localEnvironmentMask;
     internal static int LocalEnvironmentMask => _localEnvironmentMask;
-    internal static void RegisterLocalSimulation(Func<bool> hasWork, Action<IExternalPhysicsRuntime> prepare, Action reset, Action fail,
-        Action<IExternalPhysicsRuntime> receive)
+    internal static void RegisterLocalSimulation(Func<bool> hasWork, Action<IExternalPhysicsRuntime, float> prepare, Action reset, Action fail,
+        Action<IExternalPhysicsRuntime> receive, Action<float> present)
     {
         _localHasWork = hasWork; _prepareLocalSimulation = prepare; _resetLocalSimulation = reset; _failLocalSimulation = fail;
-        _receiveLocalSimulation = receive;
+        _receiveLocalSimulation = receive; _presentLocalSimulation = present;
     }
 
 	internal static bool Enabled => _runtimeAvailable && RuptureConfiguration.LocalizedRagdollPhysics?.Value == true;
@@ -430,9 +443,7 @@ internal static partial class ShadowRagdollWorld
 	internal static void GetAuthoritySimulationTimeline(out float authorityTime, out float simulationDeltaTime)
 	{
 		authorityTime = _completedExternalSimulationTime;
-		simulationDeltaTime = _completedExternalSimulationDelta > 0f
-			? _completedExternalSimulationDelta
-			: HeadlessSimulationInterval;
+		simulationDeltaTime = SimulationStepPolicy.StepSeconds;
 	}
 	internal static void Disable(string reason)
 	{
@@ -446,7 +457,7 @@ internal static partial class ShadowRagdollWorld
 		_externalRuntime = null;
 		_externalStepSubmitted = false;
 		_submittedExternalSimulationDelta = 0f;
-		_completedExternalSimulationDelta = HeadlessSimulationInterval;
+		_completedExternalSimulationDelta = SimulationStepPolicy.StepSeconds;
 		_completedExternalSimulationTime = 0f;
 		_externalFallbackLogged = false;
 		_externalRaidFailure = null;
@@ -687,41 +698,53 @@ internal static partial class ShadowRagdollWorld
 		else FailExternalRaid(reason);
 	}
 
+	/// <summary>
+	/// Advances the fixed 60 Hz clock, runs the frame's simulation boundary and submits the owed steps as one batch, then
+	/// computes <see cref="PresentationAlpha"/>. Every role runs it every raid frame.
+	/// </summary>
 	internal static void LateUpdate(bool inRaid)
 	{
 		if (!inRaid)
 		{
-			_headlessSimulationAccumulator = 0f;
+			SimulationClock.Reset();
+			PresentationAlpha = 1f;
 			return;
 		}
-		if (!MultiplayerRuntime.Current.IsHeadless)
+		bool headless = MultiplayerRuntime.Current.IsHeadless;
+		// Clients and the player host follow real time; the headless keeps following its game time.
+		int steps = SimulationClock.Advance(headless ? Time.deltaTime : Time.unscaledDeltaTime);
+		RefreshPresentationAlpha();
+		if (!Simulate(inRaid, steps) && steps > 0)
 		{
-			_headlessSimulationAccumulator = 0f;
-			if (GraphicalSimulationPolicy.TryConsume(Time.unscaledDeltaTime, out float elapsed))
-				Simulate(inRaid, elapsed, elapsed);
-			return;
+			SimulationClock.Discard(steps);
+			RefreshPresentationAlpha();
 		}
-
-		if (!HeadlessSimulationPolicy.TryConsume(Time.deltaTime, ref _headlessSimulationAccumulator, out float simulationDeltaTime))
-		{
-			ServiceQueuedHandoffs();
-			return;
-		}
-		// The policy submits at most once per Update: fixed 30 Hz while the server is
-		// faster, or one longer elapsed-time step when the AI-heavy server is slower.
-		Simulate(inRaid, simulationDeltaTime, simulationDeltaTime);
 	}
 
-	private static void Simulate(bool inRaid, float requestedDeltaTime, float maximumDeltaTime)
+	/// <summary>
+	/// Re-derives <see cref="PresentationAlpha"/> from the clock after each change in this frame (advance, batch completion,
+	/// discard), so poses presented during the completion already use the frame's final value.
+	/// </summary>
+	private static void RefreshPresentationAlpha()
+	{
+		PresentationAlpha = SimulationClock.PresentationAlpha(MultiplayerRuntime.Current.IsHeadless);
+	}
+
+	/// <summary>
+	/// Completes the in-flight batch, runs the boundary work that must happen between batches every frame (drag, handoff,
+	/// authority playback), and submits <paramref name="steps"/> fixed steps as one batch when any are owed and the scene has work.
+	/// </summary>
+	/// <returns>True when a batch was submitted.</returns>
+	private static bool Simulate(bool inRaid, int steps)
 	{
 		if (!inRaid || !UsingExternalBackend)
 		{
-			return;
+			return false;
 		}
 		// Publish the completed step before deciding whether another is needed.
 		// This delivers sleep/wake transitions and final casing poses without
 		// forcing a perpetual empty step just to drain the preceding result.
-		if (_externalStepSubmitted && !CompleteExternalStep()) return;
+		if (_externalStepSubmitted && !CompleteExternalStep()) return false;
 		ProcessDragBoundary();
 		ProcessHandoffBoundary();
 		bool continuousSimulation = ContinuousSimulationEnabled;
@@ -759,9 +782,8 @@ internal static partial class ShadowRagdollWorld
 		if (!hasActiveRig && !continuousSimulation)
 		{
 			RecordMainThreadWork(MainThreadWork.ExternalIdleSkips, 1);
-			return;
+			return false;
 		}
-		float deltaTime = Mathf.Clamp(requestedDeltaTime, 0.0001f, maximumDeltaTime);
 		_lastSimulationActiveRigs = activeRigs;
 		_lastSimulationActiveBodies = activeBodies;
 		_lastSimulationDormantBodies = dormantBodies;
@@ -775,36 +797,42 @@ internal static partial class ShadowRagdollWorld
 				{
 					HandleExternalEnvironmentFailure("environment transaction failed: " + _externalRuntime.Failure);
 				}
-				return;
+				return false;
 			}
 			if (_externalStepSubmitted && !CompleteExternalStep())
 			{
-				return;
+				return false;
 			}
 			// A received authority snapshot must replace the completed local result,
 			// never race the step that produced it. Apply complete snapshot sets at
 			// this scene-owner boundary before enqueuing the next prediction step.
+			// Runs every frame, also when no step is owed, so client playback keeps presenting smoothly.
 			using (TraceMainThread(MainThreadStage.AuthorityPlayback)) RagdollCoordinator.ApplyPendingAuthorityStatesBeforeSimulation();
-			DriveDragLeases(deltaTime);
+			if (steps <= 0) return false;
+			float batchSeconds = steps * SimulationStepPolicy.StepSeconds;
+			// One drive per batch: the grip target spans the whole batch (the backend moves it linearly across the substeps)
+			// and drag accelerations are continuous forces the backend re-applies in every substep.
+			DriveDragLeases(batchSeconds);
 			ProcessDragBoundary(); // dispose a failed drive before another step can pull it
-			using (TraceMainThread(MainThreadStage.CasingsPrepare)) _prepareLocalSimulation?.Invoke(_externalRuntime);
+			using (TraceMainThread(MainThreadStage.CasingsPrepare)) _prepareLocalSimulation?.Invoke(_externalRuntime, batchSeconds);
 			RootVelocityExperiment.BeforeExternalStep();
 			AngularDriveExperiment.BeforeExternalStep();
 			long submitStarted = BeginTiming();
-			bool submitted = _externalRuntime.SubmitStep(deltaTime, out string submitFailure);
+			bool submitted = _externalRuntime.SubmitStep(SimulationStepPolicy.StepSeconds, steps, out string submitFailure);
 			RecordTiming(ExternalSubmitTiming, submitStarted);
 			if (!submitted)
 			{
 				AbortExternalBackend("step submission failed: " + submitFailure);
-				return;
+				return false;
 			}
-			_submittedExternalSimulationDelta = deltaTime;
+			_submittedExternalSimulationDelta = batchSeconds;
 			LethalImpulseExperiment.ExternalStepSubmitted();
 			RootVelocityExperiment.ExternalStepSubmitted();
 			AngularDriveExperiment.ExternalStepSubmitted();
 			_externalStepSubmitted = true;
-			return;
+			return true;
 		}
+		return false;
 	}
 
 	private static bool CompleteExternalStep()
@@ -834,6 +862,8 @@ internal static partial class ShadowRagdollWorld
 		{
 			_completedExternalSimulationDelta = completedDeltaTime;
 			_completedExternalSimulationTime += completedDeltaTime;
+			SimulationClock.BatchCompleted(completedDeltaTime);
+			RefreshPresentationAlpha();
 		}
 		PublishDragViews((ulong)result.Sequence);
 		PublishLivingPhysics();
@@ -892,9 +922,14 @@ internal static partial class ShadowRagdollWorld
 		FailExternalRaid(reason);
 	}
 
+	/// <summary>
+	/// Per frame: draws every Rupture-owned visible body at <see cref="PresentationAlpha"/> between its previous- and
+	/// latest-batch pose, and re-asserts it over anything that moved the bones since.
+	/// </summary>
 	internal static void LateUpdateVisibleShell()
 	{
 		PresentLivingFalls();
+		_presentLocalSimulation?.Invoke(PresentationAlpha);
 		if (Rigs.Count == 0)
 		{
 			return;
@@ -918,7 +953,7 @@ internal static partial class ShadowRagdollWorld
 				{
 					if (rig.PermanentlyDisabledBodies.Contains(body))
 					{
-						UpdateParkedBodyPose(body, updateVisible: true);
+						UpdateParkedBodyPose(body, updateVisible: true, PresentationAlpha);
 						continue;
 					}
 					ReassertVisiblePose(body?.Proxy, body?.NativeTransform, ref correctedBodies,
@@ -971,14 +1006,29 @@ internal static partial class ShadowRagdollWorld
 		}
 	}
 
+	/// <summary>
+	/// Draws <paramref name="body"/> at this frame's interpolated pose and counts a correction when something else moved
+	/// <paramref name="visible"/> since Rupture last drew it.
+	/// </summary>
 	private static void ReassertVisiblePose(IShadowBodyProxy body, Transform visible, ref int correctedBodies,
 		ref float maximumPositionError, ref float maximumAngleError)
 	{
 		if (body == null || visible == null || !LateVisibleBodies.Add(body)) return;
-		Vector3 targetPosition = body.position;
-		Quaternion targetRotation = body.rotation;
+		Vector3 latestPosition = body.position;
+		Quaternion latestRotation = body.rotation;
+		body.GetPreviousPose(out Vector3 previousPosition, out Quaternion previousRotation);
+		Vector3 targetPosition = latestPosition;
+		Quaternion targetRotation = latestRotation;
+		PresentedPose.Blend(previousPosition, previousRotation, PresentationAlpha, ref targetPosition, ref targetRotation);
 		float positionError = Vector3.Distance(visible.position, targetPosition);
 		float angleError = Quaternion.Angle(visible.rotation, targetRotation);
+		if (positionError > 0.001f || angleError > 0.1f)
+		{
+			// The previous frame drew this body elsewhere on the same previous-to-latest span; only error beyond the span
+			// means another writer (EFT animation, pooling) moved the transform.
+			positionError = Mathf.Max(0f, positionError - Vector3.Distance(previousPosition, latestPosition));
+			angleError = Mathf.Max(0f, angleError - Quaternion.Angle(previousRotation, latestRotation));
+		}
 		if (positionError > 0.001f || angleError > 0.1f)
 		{
 			correctedBodies++;
@@ -1123,9 +1173,10 @@ internal static partial class ShadowRagdollWorld
 		_nextStatusLogTimestamp = 0L;
 		_nextPerformanceLogTimestamp = 0L;
 		_performanceLoggingWasEnabled = false;
-		_headlessSimulationAccumulator = 0f;
+		SimulationClock.Reset();
+		PresentationAlpha = 1f;
 		_submittedExternalSimulationDelta = 0f;
-		_completedExternalSimulationDelta = HeadlessSimulationInterval;
+		_completedExternalSimulationDelta = SimulationStepPolicy.StepSeconds;
 		_completedExternalSimulationTime = 0f;
 		_continuousSceneFailureLogged = false;
 	}
@@ -1699,7 +1750,7 @@ internal static partial class ShadowRagdollWorld
 		body.Proxy.collisionDetectionMode = CollisionDetectionMode.Discrete;
 		body.Proxy.isKinematic = true;
 		if (body.Proxy is ExternalShadowBodyProxy external) external.ExternalBody.CollisionEnabled = false;
-		UpdateParkedBodyPose(body, updateVisible: !IsHandoffHeld(rig.Corpse));
+		UpdateParkedBodyPose(body, updateVisible: !IsHandoffHeld(rig.Corpse), PresentationAlpha);
 	}
 
 	private static ShadowBody FindRetainedParentBody(ShadowRig rig, ShadowBody body)
@@ -1719,7 +1770,11 @@ internal static partial class ShadowRagdollWorld
 		return null;
 	}
 
-	private static void UpdateParkedBodyPose(ShadowBody body, bool updateVisible)
+	/// <summary>
+	/// Keeps a parked (severed) body at its fixed offset from its anchor: the physics pose follows the anchor's latest pose,
+	/// the visible pose its drawn pose at <paramref name="alpha"/>, so the parked shell never drifts from the drawn anchor.
+	/// </summary>
+	private static void UpdateParkedBodyPose(ShadowBody body, bool updateVisible, float alpha = 1f)
 	{
 		if (body?.Proxy == null || body.ParkedAnchor?.Proxy == null) return;
 		IShadowBodyProxy anchor = body.ParkedAnchor.Proxy;
@@ -1730,7 +1785,10 @@ internal static partial class ShadowRagdollWorld
 		body.Proxy.velocity = Vector3.zero;
 		body.Proxy.angularVelocity = Vector3.zero;
 		body.Proxy.isKinematic = true;
-		if (updateVisible && body.NativeTransform != null) body.NativeTransform.SetPositionAndRotation(position, rotation);
+		if (!updateVisible || body.NativeTransform == null) return;
+		PresentedPose.Sample(anchor, alpha, out Vector3 anchorPosition, out Quaternion anchorRotation);
+		body.NativeTransform.SetPositionAndRotation(anchorPosition + anchorRotation * body.ParkedLocalPosition,
+			anchorRotation * body.ParkedLocalRotation);
 	}
 
 	private static void RemoveSeveredBodyJoints(ShadowRig rig)
@@ -2593,7 +2651,8 @@ internal static partial class ShadowRagdollWorld
 			out int playbackFrames, out int predictedEchoes, out int playbackBacklogFramesDiscarded,
 			out int playbackClockResyncs, out int playbackWaitingForCorpse, out int playbackWaitingForLifecycle);
 		RupturePlugin.Log.LogInfo($"RPT shadow physics: enabled={Enabled}, backend=ExternalPhysX, meshExtraction=UnityPhysXExtraction, continuousDebug={ContinuousSimulationEnabled}, statusLogDebug={StatusLoggingEnabled}, performanceLogDebug={PerformanceLoggingEnabled}, sceneValid={(_externalRuntime?.IsRaidReady == true)}, pending={PendingBuilds.Count}, " +
-			$"simulationCadence={(MultiplayerRuntime.Current.IsHeadless ? "headless-variable<=30Hz" : "local-LateUpdate")}, completedSimulationTime={_completedExternalSimulationTime:F3}s, completedStepDelta={_completedExternalSimulationDelta:F4}s, " +
+			$"simulationCadence=fixed-60Hz/max{SimulationStepPolicy.MaximumStepsPerFrame}perFrame, completedSimulationTime={_completedExternalSimulationTime:F3}s, completedBatch={_completedExternalSimulationDelta:F4}s, " +
+			$"droppedSimulation={SimulationClock.DroppedSeconds:F3}s/frames:{SimulationClock.DroppedFrames}, presentationAlpha={PresentationAlpha:F2}, " +
 			$"activeRigs={activeRigs}, activeBodies={dynamicBodies}, clientPrediction={RagdollCoordinator.IsRemoteClient}, dormantRigs={dormantRigs}, retainedSettledRigs={settledRigs}, retainedBodies={retainedBodies}, detachedBodies={detachedBodies}/dynamic:{dynamicDetachedBodies}, independentWeapons={independentWeapons}/dynamic:{dynamicIndependentWeapons}/awake:{awakeIndependentWeapons}, " +
 			$"independentWeaponLifecycle=slept:{_independentWeaponSleepCount}/woke:{_independentWeaponWakeCount}/environmentReacquired:{_independentWeaponEnvironmentReacquireCount}, " +
 			$"poseSnapshots=sent:{snapshotsSent}/received:{snapshotsReceived}/rejected:{snapshotsRejected}/applied:{snapshotsApplied}/chunks:{snapshotChunksSent}:{snapshotChunksReceived}/incompleteDiscarded:{incompleteSnapshotsDiscarded}/sendFailures:{snapshotSendFailures}, " +
@@ -3452,7 +3511,7 @@ internal static partial class ShadowRagdollWorld
 			{
 				if (rig.PermanentlyDisabledBodies.Contains(body))
 				{
-					UpdateParkedBodyPose(body, updateVisible: true);
+					UpdateParkedBodyPose(body, updateVisible: true, PresentationAlpha);
 					continue;
 				}
 				body.Proxy.isKinematic = false;
@@ -4486,15 +4545,23 @@ internal static partial class ShadowRagdollWorld
 		return false;
 	}
 
-	private static void SyncNativeFromProxy(ShadowRig rig)
+	/// <summary>
+	/// Draws the rig's Rupture-owned bodies at this frame's interpolated pose, or at the latest pose when
+	/// <paramref name="final"/>: nothing presents a settled corpse's core again, so its last drawn pose must be the physics pose.
+	/// </summary>
+	private static void SyncNativeFromProxy(ShadowRig rig, bool final = false)
 	{
+		float alpha = final ? 1f : PresentationAlpha;
 		// A held corpse's core bodies belong to the handoff consumer; only the independent weapon and detached effects are presented.
-		if (IsHandoffHeld(rig.Corpse)) { SyncIndependentBodiesFromProxy(rig); return; }
-		PresentRigPose(rig);
+		if (IsHandoffHeld(rig.Corpse)) { SyncIndependentBodiesFromProxy(rig, alpha); return; }
+		PresentRigPose(rig, alpha);
 	}
 
-	// Handoff release presents the final proxy pose through this entry point exactly once, after its lease is live.
-	private static void PresentRigPose(ShadowRig rig)
+	/// <summary>
+	/// Draws the rig's bodies at <paramref name="alpha"/> between their previous- and latest-batch pose. Handoff release presents
+	/// the final proxy pose (alpha 1) through this entry point exactly once, after its lease is live.
+	/// </summary>
+	private static void PresentRigPose(ShadowRig rig, float alpha)
 	{
 		ReleaseInvalidWeapon(rig);
 		LogJointDiagnostic(rig);
@@ -4502,7 +4569,7 @@ internal static partial class ShadowRagdollWorld
 		{
 			if (rig.PermanentlyDisabledBodies.Contains(body))
 			{
-				UpdateParkedBodyPose(body, updateVisible: true);
+				UpdateParkedBodyPose(body, updateVisible: true, alpha);
 				continue;
 			}
 			if (body.NativeTransform == null || body.Proxy == null ||
@@ -4510,9 +4577,9 @@ internal static partial class ShadowRagdollWorld
 			{
 				continue;
 			}
-			SetPresentedPose(body.Proxy, body.NativeTransform);
+			SetPresentedPose(body.Proxy, body.NativeTransform, alpha);
 		}
-		SyncDetachedEffectsFromProxy(rig);
+		SyncDetachedEffectsFromProxy(rig, alpha);
 	}
 
 	private static void LogJointDiagnostic(ShadowRig rig)
@@ -4548,15 +4615,19 @@ internal static partial class ShadowRagdollWorld
 			$"maxAnchorGapMm={largestAnchorGap * 1000f:F2}, body={largestGapBody}, samplesLeft={rig.JointDiagnosticSamples}.");
 	}
 
-	private static void SyncIndependentBodiesFromProxy(ShadowRig rig)
+	/// <summary>Draws the independent weapon and detached effects at this frame's interpolated pose.</summary>
+	private static void SyncIndependentBodiesFromProxy(ShadowRig rig) => SyncIndependentBodiesFromProxy(rig, PresentationAlpha);
+
+	/// <summary>Draws the independent weapon and detached effects at <paramref name="alpha"/>; the core is not Rupture's to draw.</summary>
+	private static void SyncIndependentBodiesFromProxy(ShadowRig rig, float alpha)
 	{
 		ReleaseInvalidWeapon(rig);
 		ShadowBody weapon = rig?.WeaponBody;
 		if (weapon?.NativeTransform != null && weapon.Proxy != null)
 		{
-			SetPresentedPose(weapon.Proxy, weapon.NativeTransform);
+			SetPresentedPose(weapon.Proxy, weapon.NativeTransform, alpha);
 		}
-		SyncDetachedEffectsFromProxy(rig);
+		SyncDetachedEffectsFromProxy(rig, alpha);
 	}
 
 	private static void UpdateIndependentWeaponState(ShadowRig rig)
@@ -4581,7 +4652,7 @@ internal static partial class ShadowRagdollWorld
 		_independentWeaponSleepCount++;
 	}
 
-	private static void SyncDetachedEffectsFromProxy(ShadowRig rig)
+	private static void SyncDetachedEffectsFromProxy(ShadowRig rig, float alpha)
 	{
 		if (rig == null)
 		{
@@ -4596,16 +4667,18 @@ internal static partial class ShadowRagdollWorld
 				Rigidbody native = detached.Bodies[index];
 				IShadowBodyProxy simulation = detached.SimulationBodies[index];
 				if (native == null || simulation == null || simulation.UnityBody != null) continue;
-				SetPresentedPose(simulation, native.transform);
+				SetPresentedPose(simulation, native.transform, alpha);
 			}
 			LogDetachedEffectMotion(detached);
 		}
 	}
 
-	private static void SetPresentedPose(IShadowBodyProxy body, Transform visible)
+	/// <summary>Writes <paramref name="body"/>'s pose at <paramref name="alpha"/> (0 previous batch, 1 latest) to its visible transform.</summary>
+	private static void SetPresentedPose(IShadowBodyProxy body, Transform visible, float alpha)
 	{
 		if (body == null || visible == null) return;
-		visible.SetPositionAndRotation(body.position, body.rotation);
+		PresentedPose.Sample(body, alpha, out Vector3 position, out Quaternion rotation);
+		visible.SetPositionAndRotation(position, rotation);
 	}
 
 	private static void LogDetachedEffectMotion(DetachedEffect detached)
@@ -4953,7 +5026,7 @@ internal static partial class ShadowRagdollWorld
 			return;
 		}
 		LethalImpulseExperiment.End(rig.NativeRagdoll, "settlement");
-		SyncNativeFromProxy(rig);
+		SyncNativeFromProxy(rig, final: true);
 		foreach (ShadowBody body in rig.Bodies)
 		{
 			if (body.Proxy == null || ReferenceEquals(body, rig.WeaponBody))

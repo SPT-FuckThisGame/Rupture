@@ -151,7 +151,7 @@ public sealed partial class ExternalPhysXRuntime
 				if (sliceMilliseconds > _asyncItemMaxMilliseconds) _asyncItemMaxMilliseconds = sliceMilliseconds;
 			}
 			if (sliceMilliseconds >= 100)
-				Log(ExternalLogLevel.Warning, $"External PhysX slow owner operation: name={work.Name}, phase={work.Phase}, executionMs={sliceMilliseconds:F3}, dt={work.DeltaTime:F6}, bodies={work.BodyCount}, joints={work.JointCount}, completed={finished}, quarantined={_ownerThreadUnresponsive}.");
+				Log(ExternalLogLevel.Warning, $"External PhysX slow owner operation: name={work.Name}, phase={work.Phase}, executionMs={sliceMilliseconds:F3}, dt={work.DeltaTime:F6}, steps={work.StepCount}, bodies={work.BodyCount}, joints={work.JointCount}, completed={finished}, quarantined={_ownerThreadUnresponsive}.");
 		}
 		return finished;
 	}
@@ -381,7 +381,7 @@ public sealed partial class ExternalPhysXRuntime
 		}
 		return $"waiting={waiting?.Name}, waitingStarted={waiting?.Stopwatch.IsRunning}, executing={executing?.Name ?? "none"}, " +
 			$"phase={executing?.Phase ?? "none"}, executionMs={executing?.Stopwatch.Elapsed.TotalMilliseconds ?? 0:F3}, " +
-			$"dt={executing?.DeltaTime ?? 0:F6}, bodies={executing?.BodyCount ?? 0}, joints={executing?.JointCount ?? 0}, queued={queued}, queuedAsync={queuedAsync}";
+			$"dt={executing?.DeltaTime ?? 0:F6}, steps={executing?.StepCount ?? 0}, bodies={executing?.BodyCount ?? 0}, joints={executing?.JointCount ?? 0}, queued={queued}, queuedAsync={queuedAsync}";
 	}
 
 	private static string DescribeException(Exception exception)
@@ -421,7 +421,10 @@ public sealed partial class ExternalPhysXRuntime
 		internal string Name;
 		internal volatile string Phase = "operation";
 		internal long Sequence;
+		/// <summary>A step's fixed substep length in seconds; zero for other work.</summary>
 		internal float DeltaTime;
+		/// <summary>A step's number of fixed substeps; zero for other work.</summary>
+		internal int StepCount;
 		internal int BodyCount, JointCount;
 
 		internal bool IsCompleted => _completed.IsSet;
@@ -450,6 +453,7 @@ public sealed partial class ExternalPhysXRuntime
 			Phase = "operation";
 			Sequence = 0;
 			DeltaTime = 0f;
+			StepCount = 0;
 			BodyCount = JointCount = 0;
 			Stopwatch.Reset();
 			_completed.Reset();
@@ -603,7 +607,7 @@ public sealed partial class ExternalPhysXRuntime
 			if (casingFrame != null) scene.CasingCommands(casingFrame);
 			long simulationStarted = casingFrame != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 			Phase = "native simulation and body readback";
-			StepStates = scene.Step(DeltaTime, out PublishedBodies, out AwakeBodies);
+			StepStates = scene.Step(DeltaTime, StepCount, out PublishedBodies, out AwakeBodies);
 			if (casingFrame != null) casingFrame.SimulationMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - simulationStarted) * 1000d / System.Diagnostics.Stopwatch.Frequency;
 			if (casingFrame != null) Phase = "casing readback";
 			if (casingFrame != null) scene.ReadCasings(casingFrame);

@@ -77,15 +77,15 @@ RptPxBodyState find(const std::vector<RptPxBodyState>& states, uint64_t actor)
     return {};
 }
 
-bool step(void* scene, float dt, std::vector<RptPxBodyState>& states)
+bool step(void* scene, float dt, std::vector<RptPxBodyState>& states, uint32_t substeps = 1)
 {
     uint32_t count{};
     states.resize(32);
-    int32_t result = rptpx_step(scene, dt, states.data(), static_cast<uint32_t>(states.size()), &count);
+    int32_t result = rptpx_step(scene, dt, substeps, states.data(), static_cast<uint32_t>(states.size()), &count);
     if (result == RPTPX_BUFFER_TOO_SMALL)
     {
         states.resize(count);
-        result = rptpx_step(scene, dt, states.data(), count, &count);
+        result = rptpx_step(scene, dt, substeps, states.data(), count, &count);
     }
     states.resize(count);
     return result == RPTPX_OK;
@@ -256,6 +256,111 @@ void test_lzma()
 #include "rpt_angular_drive_tests.inl"
 #include "rpt_collider_wireframe_tests.inl"
 
+void* create_substep_scene(uint64_t& material)
+{
+    RptPxSceneDesc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.gravity = { 0.f, -9.81f, 0.f };
+    desc.bounce_threshold_velocity = 2.f;
+    void* scene{};
+    RptPxMaterialDesc material_desc{};
+    material_desc.struct_size = sizeof(material_desc);
+    material_desc.static_friction = 0.6f;
+    material_desc.dynamic_friction = 0.6f;
+    if (rptpx_create_scene(&desc, &scene) != RPTPX_OK || rptpx_create_material(scene, &material_desc, &material) != RPTPX_OK) return nullptr;
+    uint64_t ground{}, ground_shape{};
+    auto ground_desc = body(RPTPX_ACTOR_STATIC, 0.f, -0.5f, 0.f);
+    auto ground_geometry = box_shape(material, 10.f, 0.5f, 10.f, 1);
+    rptpx_create_actor(scene, &ground_desc, &ground);
+    rptpx_attach_shape(scene, ground, &ground_geometry, &ground_shape);
+    return scene;
+}
+
+uint64_t add_substep_box(void* scene, uint64_t material, uint32_t kind, uint32_t flags, float x, float y, uint32_t shape_id)
+{
+    uint64_t actor{}, shape{};
+    auto desc = body(kind, x, y, 0.f);
+    desc.flags = flags;
+    auto geometry = box_shape(material, 0.25f, 0.25f, 0.25f, shape_id);
+    rptpx_create_actor(scene, &desc, &actor);
+    rptpx_attach_shape(scene, actor, &geometry, &shape);
+    return actor;
+}
+
+RptPxForceCommand substep_command(uint64_t actor, uint32_t operation, uint32_t mode, RptPxVec3 force)
+{
+    RptPxForceCommand command{};
+    command.struct_size = sizeof(command);
+    command.operation = operation;
+    command.actor = actor;
+    command.force = force;
+    command.mode = mode;
+    command.wake = 1;
+    return command;
+}
+
+void test_substeps()
+{
+    // Only one PhysX foundation exists per process, so the reference run finishes before the batched scene exists.
+    const float dt = 1.f / 60.f;
+    uint64_t single_material{}, batched_material{};
+    void* single = create_substep_scene(single_material);
+    check(single != nullptr, "single-step reference scene");
+    if (!single) return;
+    const uint64_t single_box = add_substep_box(single, single_material, RPTPX_ACTOR_DYNAMIC, 0, 0.f, 1.5f, 2);
+    std::vector<RptPxBodyState> single_states, batched_states;
+    std::vector<RptPxVec3> reference;
+    bool stepped = true;
+    for (int batch = 0; batch < 30; ++batch)
+    {
+        for (int index = 0; index < 4; ++index) stepped &= step(single, dt, single_states);
+        reference.push_back(find(single_states, single_box).pose.position);
+    }
+    rptpx_destroy_scene(single);
+    void* batched = create_substep_scene(batched_material);
+    check(batched != nullptr, "substep batch scene");
+    if (!batched) return;
+    const uint64_t batched_box = add_substep_box(batched, batched_material, RPTPX_ACTOR_DYNAMIC, 0, 0.f, 1.5f, 2);
+    float worst = 0.f;
+    for (int batch = 0; batch < 30; ++batch)
+    {
+        stepped &= step(batched, dt, batched_states, 4);
+        const auto a = reference[batch];
+        const auto b = find(batched_states, batched_box).pose.position;
+        worst = std::max(worst, std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z));
+    }
+    check(stepped && worst < 0.001f && find(batched_states, batched_box).pose.position.y < 0.5f,
+        "four substeps of dt match four single steps of dt for a falling and landing body");
+
+    const uint64_t pushed = add_substep_box(batched, batched_material, RPTPX_ACTOR_DYNAMIC, 2, 3.f, 3.f, 3);
+    const uint64_t accelerated = add_substep_box(batched, batched_material, RPTPX_ACTOR_DYNAMIC, 2, 5.f, 3.f, 4);
+    const uint64_t kicked = add_substep_box(batched, batched_material, RPTPX_ACTOR_DYNAMIC, 2, 7.f, 3.f, 5);
+    const RptPxForceCommand commands[] = {
+        substep_command(pushed, RPTPX_ADD_FORCE, RPTPX_FORCE, { 1.f, 0.f, 0.f }),
+        substep_command(accelerated, RPTPX_ADD_TORQUE, RPTPX_ACCELERATION, { 0.f, 0.f, 2.f }),
+        substep_command(kicked, RPTPX_ADD_FORCE, RPTPX_IMPULSE, { 1.f, 0.f, 0.f }),
+    };
+    check(rptpx_apply_forces(batched, commands, 3) == RPTPX_OK && step(batched, dt, batched_states, 4) &&
+        std::abs(find(batched_states, pushed).linear_velocity.x - 4.f * dt) < 0.0005f &&
+        std::abs(find(batched_states, accelerated).angular_velocity.z - 8.f * dt) < 0.001f,
+        "continuous force and angular acceleration apply in every substep of a batch");
+    check(std::abs(find(batched_states, kicked).linear_velocity.x - 1.f) < 0.001f, "an impulse applies exactly once per batch");
+    check(step(batched, dt, batched_states, 4) && std::abs(find(batched_states, pushed).linear_velocity.x - 4.f * dt) < 0.0005f,
+        "continuous forces end with the batch that received them");
+
+    const uint64_t mover = add_substep_box(batched, batched_material, RPTPX_ACTOR_KINEMATIC, 0, 9.f, 3.f, 6);
+    const RptPxPose target = pose(13.f, 3.f, 0.f);
+    check(rptpx_set_actor_pose(batched, mover, &target, 1) == RPTPX_OK && step(batched, dt, batched_states, 4) &&
+        std::abs(find(batched_states, mover).pose.position.x - 13.f) < 0.001f,
+        "a kinematic target is reached at the end of a substep batch");
+
+    uint32_t count{};
+    check(rptpx_step(batched, dt, 0, nullptr, 0, &count) == RPTPX_INVALID_ARGUMENT &&
+        rptpx_step(batched, dt, 17, nullptr, 0, &count) == RPTPX_INVALID_ARGUMENT,
+        "step batches outside 1..16 substeps are rejected");
+    rptpx_destroy_scene(batched);
+}
+
 int main(int argc, char** argv)
 {
     if (argc >= 3 && std::string(argv[1]) == "--casing-mixed")
@@ -275,6 +380,7 @@ int main(int argc, char** argv)
     }
     std::cout << std::unitbuf;
     test_lzma();
+    test_substeps();
     test_corpse_drag(1.f / 60.f);
     test_corpse_drag(.1f);
     uint32_t abi{}, physx{};

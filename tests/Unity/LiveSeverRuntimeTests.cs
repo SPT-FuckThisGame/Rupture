@@ -101,6 +101,8 @@ namespace Rupture.Ragdolls.Classes
             float now, out Vector3 boundCenter, out Vector3 boundSweepEnd)
         { boundCenter = center; boundSweepEnd = sweepEnd; return EnvironmentWait.Synchronous; }
         private static bool CorridorCovers(Vector3 center, Vector3 start, Vector3 end) => false;
+        /// <summary>The fixture has no step clock; every body is drawn at its latest pose, as on the headless.</summary>
+        internal static float PresentationAlpha => 1f;
         private static string GetCorpseName(CorpseRagdoll ragdoll) => "fixture corpse";
         private static bool TryBuildWeaponBox(Rigidbody body, IReadOnlyList<Collider> colliders, string profile, out ExternalBoxShape box, out string failure)
             => throw new NotSupportedException("weapon fitting is outside the living/corpse handoff fixture");
@@ -192,7 +194,7 @@ namespace Rupture.Ragdolls.Classes
                 LiveSeverRuntimeTests.Check(gib.GetComponent<Rigidbody>().isKinematic && !gib.GetComponent<Rigidbody>().useGravity,
                     "Unity gib shell remains parked after the gravity-enabled snapshot");
                 for (int i = 0; i < 50; i++) runtime.Step(.02f);
-                PublishLivingPhysics();
+                PublishLivingPhysics(); PresentLivingFalls();
                 LiveSeverRuntimeTests.Check(LivingGibs[0].Body.Velocity.y < -7f && gib.transform.position.y < 2.5f,
                     "upward launched gib falls under captured gravity instead of flying continuously");
                 LiveSeverRuntimeTests.Check(gibShape.enabled && !gibShape.isTrigger && gibShape.excludeLayers.value == ~0,
@@ -638,6 +640,7 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
         public void AddForce(Vector3 force, ForceMode mode) { if (IsValid) Native.AddForce(force, mode); }
         public void AddForceAtPosition(Vector3 force, Vector3 point, ForceMode mode) => Native.AddForceAtPosition(force, point, mode);
         public void AddTorque(Vector3 torque, ForceMode mode) => Native.AddTorque(torque, mode);
+        public void GetPreviousPose(out Vector3 position, out Quaternion rotation) { position = Native.position; rotation = Native.rotation; }
     }
     private sealed class FixtureJoint : IExternalPhysicsJoint
     {
@@ -722,7 +725,7 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
     { var fixture = (FixtureJoint)joint; _joints.Remove(fixture); UnityEngine.Object.DestroyImmediate(fixture.Native); }
     public void IgnoreCollision(Collider a, Collider b) { }
     public bool TryApplyBodyStates(IReadOnlyList<ExternalBodyState> s, out string f) { f = null; return true; }
-    public bool SubmitStep(float delta, out string f) { f = null; Step(delta); return true; }
+    public bool SubmitStep(float stepSeconds, int stepCount, out string f) { f = null; for (int i = 0; i < stepCount; i++) Step(stepSeconds); return true; }
     public bool CompleteStep(int t, out ExternalStepResult r, out string f) { r = default; f = null; return true; }
     public void ResetRaid() { }
     public void QueueCasingFrame(ExternalCasingFrame frame) { }

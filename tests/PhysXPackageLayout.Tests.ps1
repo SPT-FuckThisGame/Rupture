@@ -19,7 +19,7 @@ $delta = @(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object) -Cas
 if ($delta.Count) { throw "Release payload differs from the exact allowlist: $($delta | Out-String)" }
 $plugin = Join-Path $root "BepInEx/plugins/rupture"
 $manifest = Get-Content -LiteralPath (Join-Path $plugin "physx-backend.json") -Raw | ConvertFrom-Json
-if ($manifest.abiVersion -ne 10 -or $manifest.nativeBridge -cne "rpt_physx_bridge.dll" -or $manifest.managedAssembly -cne "Rupture.PhysXBackend.dll") { throw "Backend identity/ABI mismatch." }
+if ($manifest.abiVersion -ne 11 -or $manifest.nativeBridge -cne "rpt_physx_bridge.dll" -or $manifest.managedAssembly -cne "Rupture.PhysXBackend.dll") { throw "Backend identity/ABI mismatch." }
 $identity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "Rupture.dll"))
 if ($identity.Name -cne "Rupture") { throw "Main assembly identity mismatch." }
 $fikaIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "Rupture.Fika.dll"))
@@ -28,4 +28,4 @@ $backendIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin
 if ($backendIdentity.Name -cne "Rupture.PhysXBackend" -or $backendIdentity.Version -ne $identity.Version) { throw "Physics backend identity/version mismatch." }
 $assetsIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "AssetsTools.NET.dll"))
 if ($assetsIdentity.Name -cne "AssetsTools.NET" -or $assetsIdentity.Version.ToString() -ne "3.0.0.0") { throw "Clothing bundle parser identity/version mismatch." }
-Write-Output "PASS: exact ten-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 10."
+Write-Output "PASS: exact ten-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 11."

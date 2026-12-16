@@ -25,6 +25,44 @@ internal interface IShadowBodyProxy
 	void AddTorque(Vector3 torque, ForceMode mode);
 	void AddRelativeTorque(Vector3 torque, ForceMode mode);
 	Vector3 TransformPoint(Vector3 point);
+	/// <summary>Pose at the end of the completed batch before the latest one; the latest pose when nothing is left to blend.</summary>
+	void GetPreviousPose(out Vector3 position, out Quaternion rotation);
+}
+
+/// <summary>
+/// Where visible transforms draw a physics body: between its previous- and latest-batch pose at the frame's presentation alpha.
+/// Gameplay reads the raw latest pose (<see cref="IShadowBodyProxy.position"/>); only visible writes go through here.
+/// </summary>
+internal static class PresentedPose
+{
+	/// <summary>Blends <paramref name="body"/>'s previous- and latest-batch pose at <paramref name="alpha"/> (0 previous, 1 latest).</summary>
+	internal static void Sample(IShadowBodyProxy body, float alpha, out Vector3 position, out Quaternion rotation)
+	{
+		position = body.position;
+		rotation = body.rotation;
+		if (alpha >= 1f) return;
+		body.GetPreviousPose(out Vector3 previousPosition, out Quaternion previousRotation);
+		Blend(previousPosition, previousRotation, alpha, ref position, ref rotation);
+	}
+
+	/// <inheritdoc cref="Sample(IShadowBodyProxy, float, out Vector3, out Quaternion)"/>
+	internal static void Sample(IExternalPhysicsBody body, float alpha, out Vector3 position, out Quaternion rotation)
+	{
+		position = body.Position;
+		rotation = body.Rotation;
+		if (alpha >= 1f) return;
+		body.GetPreviousPose(out Vector3 previousPosition, out Quaternion previousRotation);
+		Blend(previousPosition, previousRotation, alpha, ref position, ref rotation);
+	}
+
+	/// <summary>Moves the latest pose in <paramref name="position"/>/<paramref name="rotation"/> back towards the previous pose by 1 - <paramref name="alpha"/>.</summary>
+	internal static void Blend(Vector3 previousPosition, Quaternion previousRotation, float alpha, ref Vector3 position, ref Quaternion rotation)
+	{
+		// Collapsed bodies (asleep, kinematic, teleported) are the common case and skip the slerp.
+		if (previousPosition == position && previousRotation == rotation) return;
+		position = Vector3.Lerp(previousPosition, position, alpha);
+		rotation = Quaternion.Slerp(previousRotation, rotation, alpha);
+	}
 }
 
 internal sealed class UnityShadowBodyProxy : IShadowBodyProxy
@@ -50,6 +88,12 @@ internal sealed class UnityShadowBodyProxy : IShadowBodyProxy
 	public void AddTorque(Vector3 torque, ForceMode mode) => UnityBody.AddTorque(torque, mode);
 	public void AddRelativeTorque(Vector3 torque, ForceMode mode) => UnityBody.AddRelativeTorque(torque, mode);
 	public Vector3 TransformPoint(Vector3 point) => UnityBody.transform.TransformPoint(point);
+	/// <summary>Unity bodies are presented by Unity itself; they have no batch history.</summary>
+	public void GetPreviousPose(out Vector3 position, out Quaternion rotation)
+	{
+		position = UnityBody.position;
+		rotation = UnityBody.rotation;
+	}
 }
 
 internal sealed class ExternalShadowBodyProxy : IShadowBodyProxy
@@ -99,4 +143,5 @@ internal sealed class ExternalShadowBodyProxy : IShadowBodyProxy
 	{
 		return _body.Position + _body.Rotation * Vector3.Scale(point, _nativeScale);
 	}
+	public void GetPreviousPose(out Vector3 position, out Quaternion rotation) => _body.GetPreviousPose(out position, out rotation);
 }

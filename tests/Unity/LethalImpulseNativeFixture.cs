@@ -25,7 +25,7 @@ internal sealed class LethalImpulseNativeFixture : IDisposable
     [DllImport("rpt_physx_bridge", CallingConvention = CallingConvention.Cdecl)] private static extern int rptpx_destroy_actor(IntPtr scene, ulong actor);
     [DllImport("rpt_physx_bridge", CallingConvention = CallingConvention.Cdecl)] private static extern int rptpx_apply_forces(IntPtr scene, ref Force force, uint count);
     [DllImport("rpt_physx_bridge", CallingConvention = CallingConvention.Cdecl)] private static extern int rptpx_set_actor_state(IntPtr scene, ulong actor, ref State state, uint kinematic, uint wake);
-    [DllImport("rpt_physx_bridge", CallingConvention = CallingConvention.Cdecl)] private static extern int rptpx_step(IntPtr scene, float dt, [In, Out] State[] states, uint capacity, out uint written);
+    [DllImport("rpt_physx_bridge", CallingConvention = CallingConvention.Cdecl)] private static extern int rptpx_step(IntPtr scene, float dt, uint steps, [In, Out] State[] states, uint capacity, out uint written);
     private IntPtr _scene;
     private ulong _actor;
     private State[] _states = new State[1];
@@ -72,7 +72,7 @@ internal sealed class LethalImpulseNativeFixture : IDisposable
     internal void Step()
     {
         if (_states.Length != _sceneOwner._actors.Count) Array.Resize(ref _states, _sceneOwner._actors.Count);
-        Check(rptpx_step(_scene, 1f / 60f, _states, (uint)_states.Length, out uint count));
+        Check(rptpx_step(_scene, 1f / 60f, 1, _states, (uint)_states.Length, out uint count));
         if (count != _states.Length) throw new Exception("native fixture lost actor");
         foreach (var state in _states)
             foreach (var actor in _sceneOwner._actors)

@@ -173,6 +173,11 @@ public interface IExternalPhysicsBody
 	void AddForce(Vector3 force, ForceMode mode);
 	void AddForceAtPosition(Vector3 force, Vector3 worldPosition, ForceMode mode);
 	void AddTorque(Vector3 torque, ForceMode mode);
+	/// <summary>
+	/// The body's pose at the end of the completed batch before the latest one, for drawing it between the two. Equals
+	/// <see cref="Position"/>/<see cref="Rotation"/> when the latest batch did not move the body or a pose write replaced it.
+	/// </summary>
+	void GetPreviousPose(out Vector3 position, out Quaternion rotation);
 }
 
 public interface IExternalPhysicsJoint
@@ -242,7 +247,11 @@ public interface IExternalPhysicsRuntime : IDisposable
 	void DestroyJoint(IExternalPhysicsJoint joint);
 	void DestroyBody(IExternalPhysicsBody body);
 	bool TryApplyBodyStates(IReadOnlyList<ExternalBodyState> states, out string failure);
-	bool SubmitStep(float deltaTime, out string failure);
+	/// <summary>
+	/// Queues one batch of <paramref name="stepCount"/> fixed substeps of <paramref name="stepSeconds"/> each; the completed
+	/// result covers <paramref name="stepSeconds"/> × <paramref name="stepCount"/> of simulated time.
+	/// </summary>
+	bool SubmitStep(float stepSeconds, int stepCount, out string failure);
 	bool CompleteStep(int timeoutMilliseconds, out ExternalStepResult result, out string failure);
 	void ResetRaid();
 }

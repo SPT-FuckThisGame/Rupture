@@ -43,6 +43,13 @@ internal sealed class CasingWorld
         /// <summary>Realtime a new casing first waited for an urgent pending environment cell; negative while it has not.</summary>
         internal float HeldSince = -1f;
         internal Vector3 Position, Velocity;
+        /// <summary>Latest published rotation; <see cref="Position"/> is the latest published position.</summary>
+        internal Quaternion Rotation;
+        /// <summary>Pose before the latest publication, drawn at presentation alpha 0 while the casing is in <see cref="_presenting"/>.</summary>
+        internal Vector3 PreviousPosition;
+        internal Quaternion PreviousRotation;
+        /// <summary>Value of <see cref="_publishedFrames"/> when this casing was last published.</summary>
+        internal int PublishedFrame;
         internal LinkedListNode<Entry> Node;
         internal Collider[] Colliders;
         internal bool[] ColliderEnabled;
@@ -94,9 +101,9 @@ internal sealed class CasingWorld
     /// <summary>How long a not-yet-submitted casing or an impact waits for pending urgent cells before the synchronous capture runs.</summary>
     private const float PendingHoldSeconds = .2f;
     /// <summary>
-    /// Cells the next step can reach must be bound before submission: at least the whole step (the graphical step simulates the full
-    /// unscaled frame time, see <c>GraphicalSimulationPolicy</c>), and three frame intervals within <see cref="MinimumUrgentSeconds"/> and
-    /// <see cref="MaximumUrgentSeconds"/> otherwise, so a long frame never outruns the bound cells.
+    /// Cells the next step batch can reach must be bound before submission: at least the whole batch (up to four fixed 60 Hz steps, see
+    /// <c>SimulationStepPolicy</c>), and three batch durations within <see cref="MinimumUrgentSeconds"/> and
+    /// <see cref="MaximumUrgentSeconds"/> otherwise, so a long batch never outruns the bound cells.
     /// </summary>
     private const float MinimumUrgentSeconds = .05f;
     private const float MaximumUrgentSeconds = .1f;
@@ -139,6 +146,11 @@ internal sealed class CasingWorld
     private readonly Dictionary<Vector3Int, ExposureCell> _exposureCells = new Dictionary<Vector3Int, ExposureCell>();
     private readonly List<Vector3Int> _exposureScratch = new List<Vector3Int>();
     private readonly List<CasingContact> _audible = new List<CasingContact>(512);
+    /// <summary>Casings the latest completed frame published; <see cref="Present"/> draws them between their previous and latest pose.</summary>
+    private List<Entry> _presenting = new List<Entry>();
+    /// <summary>The previous frame's <see cref="_presenting"/>, swapped in so a publication never allocates.</summary>
+    private List<Entry> _presentingSpare = new List<Entry>();
+    private int _publishedFrames;
     private ExternalCasingFrame _frame;
     private IExternalPhysicsRuntime _runtime;
     private Transform _root;
@@ -223,7 +235,7 @@ internal sealed class CasingWorld
         descriptor.CollisionMask = (uint)ShadowRagdollWorld.LocalEnvironmentMask | descriptor.LayerBits;
         while (_order.Count >= RuptureConfiguration.MaximumCasings.Value) Release(_order.First.Value, false);
         var entry = new Entry { Id = descriptor.Id, Visual = visual, Source = source, Descriptor = descriptor,
-            Position = source.Position, Velocity = source.Velocity, Countdown = countdown,
+            Position = source.Position, Rotation = visual.transform.rotation, Velocity = source.Velocity, Countdown = countdown,
             Deadline = Time.realtimeSinceStartup + 2f, Caliber = (ECaliber)NativeCaliber.GetValue(visual.Shell),
             // Read before Publish clears the listener when the casing is committed.
             LocalShooter = CasingAudio.IsLocalShooter(visual.Shell.CollisionListener) };
@@ -318,8 +330,8 @@ internal sealed class CasingWorld
         using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingExposureRelease)) ReleaseIdleExposure(runtime);
     }
 
-    // Invoked after completing the previous scene step, before submitting the next.
-    internal void BeforeStep(IExternalPhysicsRuntime runtime)
+    /// <summary>Invoked after completing the previous step batch, before submitting the next one of <paramref name="batchSeconds"/>.</summary>
+    internal void BeforeStep(IExternalPhysicsRuntime runtime, float batchSeconds)
     {
         long started = Stopwatch.GetTimestamp();
         ReceiveCompleted(runtime);
@@ -348,7 +360,7 @@ internal sealed class CasingWorld
                     if (!entry.Submitted && creates < 128)
                     {
                         bool covered;
-                        try { covered = EnsureCoverage(entry, entry.Position, entry.Velocity, Time.unscaledDeltaTime); }
+                        try { covered = EnsureCoverage(entry, entry.Position, entry.Velocity, batchSeconds); }
                         catch (Exception exception)
                         {
                             Warn("casing admission rejected: " + exception.Message);
@@ -365,7 +377,7 @@ internal sealed class CasingWorld
             {
                 ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingMovingEntries, _moving.Count);
                 foreach (Entry entry in _moving)
-                    if (_entries.ContainsKey(entry.Id)) EnsureCoverage(entry, entry.Position, entry.Velocity, Time.unscaledDeltaTime);
+                    if (_entries.ContainsKey(entry.Id)) EnsureCoverage(entry, entry.Position, entry.Velocity, batchSeconds);
                 _moving.Clear();
             }
             // Environmental coverage must exist before a newly woken actor can travel.
@@ -414,7 +426,7 @@ internal sealed class CasingWorld
                     Vector3 velocity = impact.Kind == 0 ? impact.Direction * 20f :
                         ((entry.Position - impact.Start).normalized + (impact.Kind == 2 ? impact.Direction : Vector3.zero)).normalized * impact.Strength;
                     using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingImpactCoverage))
-                        EnsureCoverage(entry, entry.Position, entry.Velocity + velocity, Time.unscaledDeltaTime);
+                        EnsureCoverage(entry, entry.Position, entry.Velocity + velocity, batchSeconds);
                 }
                 _frame.Impact(impact);
             }
@@ -447,6 +459,11 @@ internal sealed class CasingWorld
         using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingPosePublish))
         {
             ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingPoseStates, frame.StateCount);
+            _publishedFrames++;
+            List<Entry> previouslyPresented = _presenting;
+            _presenting = _presentingSpare;
+            _presentingSpare = previouslyPresented;
+            _presenting.Clear();
             for (int i = 0; i < frame.StateCount; i++)
             {
                 CasingState state = frame.States[i];
@@ -466,12 +483,19 @@ internal sealed class CasingWorld
                 if (!CasingGeometry.Finite(state.Pose.Position) || !CasingGeometry.Finite(state.Velocity)) { Release(entry, false); continue; }
                 bool sleeping = (state.Flags & 1) != 0;
                 if (sleeping != entry.Sleeping) _awake += sleeping ? -1 : 1;
-                entry.Position = state.Pose.Position; entry.Velocity = state.Velocity; entry.Sleeping = sleeping;
+                entry.PreviousPosition = entry.Position; entry.PreviousRotation = entry.Rotation;
+                entry.Position = state.Pose.Position; entry.Rotation = state.Pose.Rotation; entry.Velocity = state.Velocity; entry.Sleeping = sleeping;
+                entry.PublishedFrame = _publishedFrames;
                 if (!entry.AudioArmed && !sleeping && state.Velocity.sqrMagnitude > RearmSpeed * RearmSpeed) entry.AudioArmed = true;
-                entry.Visual.transform.SetPositionAndRotation(state.Pose.Position, state.Pose.Rotation);
+                _presenting.Add(entry);
                 _poses++;
                 _moving.Add(entry); // Includes final sleeping pose, so support coverage follows it.
             }
+            // Casings this frame did not move stop blending and rest at their latest pose.
+            foreach (Entry entry in _presentingSpare)
+                if (entry.PublishedFrame != _publishedFrames && IsPresentable(entry))
+                    entry.Visual.transform.SetPositionAndRotation(entry.Position, entry.Rotation);
+            _presentingSpare.Clear();
         }
         _poseMs = (Stopwatch.GetTimestamp() - started) * 1000d / Stopwatch.Frequency;
         started = Stopwatch.GetTimestamp();
@@ -695,6 +719,23 @@ internal sealed class CasingWorld
         try { prefetch?.CancelEnvironmentPrefetch(_areaConsumer); }
         catch (Exception exception) { Warn("area environment prefetch cancellation failed: " + exception.Message); }
     }
+    /// <summary>
+    /// Per frame: draws the casings the latest completed frame moved at <paramref name="alpha"/> between their previous
+    /// (0) and latest (1) published pose.
+    /// </summary>
+    internal void Present(float alpha)
+    {
+        for (int index = 0; index < _presenting.Count; index++)
+        {
+            Entry entry = _presenting[index];
+            if (!IsPresentable(entry)) continue;
+            entry.Visual.transform.SetPositionAndRotation(Vector3.Lerp(entry.PreviousPosition, entry.Position, alpha),
+                Quaternion.Slerp(entry.PreviousRotation, entry.Rotation, alpha));
+        }
+    }
+    /// <summary>A committed, still retained casing whose visual exists; released and retiring casings are never drawn.</summary>
+    private bool IsPresentable(Entry entry) =>
+        entry.Committed && entry.Visual != null && _entries.TryGetValue(entry.Id, out Entry live) && ReferenceEquals(live, entry);
     private void Release(Entry entry, bool fallback)
     {
         if (!_entries.Remove(entry.Id)) return;
@@ -767,6 +808,7 @@ internal sealed class CasingWorld
         _retiring.Clear();
         // Scene teardown owns any pending native work; never mutate an in-flight frame.
         _runtime = null; _prefetch = null; _frame = null; _frameInFlight = false; _removes.Clear(); _pending.Clear(); _moving.Clear(); _cells.Clear(); _geometry.Clear();
+        _presenting.Clear(); _presentingSpare.Clear();
         CancelAreaPrefetch(); _areaNextCheck = 0f; _prefetchFaulted = false;
         _audioWarm = false;
         _affected.Clear(); _audible.Clear(); _cellScratch.Clear();

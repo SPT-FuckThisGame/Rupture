@@ -60,7 +60,7 @@ public static class CasingRuntimeTests
             manager.Admit(visual, 1);
             return visual;
         }
-        void Tick() { manager.BeforeStep(runtime); runtime.Complete(); }
+        void Tick() { manager.BeforeStep(runtime, 1f / 60f); runtime.Complete(); }
         var live = Spawn(false);
         Check(manager.AllowReturn(live) && !manager.HasWork(), "ejected live round remains native");
         live.transform.Find("patron_556x45_m855_full_LOD0").gameObject.SetActive(true);

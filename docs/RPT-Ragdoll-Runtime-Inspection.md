@@ -4,7 +4,7 @@ Use this checklist with a known build and matched EFT/SPT/Fika installation. It 
 
 ## Establish the run
 
-Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.6.3, impact protocol 18, native physics ABI 10 and nineteen synchronized settings. The canonical package has ten runtime/license files; `rupture-wound.bundle` has four shaders and one compute shader, `rupture-blood.bundle` the procedural blood shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
+Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.6.3, impact protocol 19, native physics ABI 11 and nineteen synchronized settings. The canonical package has ten runtime/license files; `rupture-wound.bundle` has four shaders and one compute shader, `rupture-blood.bundle` the procedural blood shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
 
 Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysicsStatus`, `RPTPhysicsBodies`, `RPTPhysicsScene`, `RPTPhysicsSample`, `RPTShadowStatus` and `RPTHeadWoundStatus` with logs and the profiler. Keep overlays, captures and performance logging explicit in measurements; a visible corpse alone does not prove which solver owns it.
 
@@ -122,7 +122,7 @@ Defaults remain unchanged. These commands add a separate local comparison with *
 
 A postfix of the existing native `Start()` capture records connected bodies' relative orientations before their first simulation. Targets stay fixed; there is no continued animation, pose differencing, pose/velocity overwrite, world-space upright target, foot placement or locomotion controller. Only exact retained core connections mapped to existing native D6 joints qualify. Independent weapons/gibs, missing or removed connections, broken/invalid joints, world anchors and dragged corpses are excluded. Captured poses already more than 45 degrees from admission are excluded. Reliable lethal selection and the existing first-step velocity eligibility must succeed before the angular window closes. Explosions, nonlethal hits, later corpse impacts and multiplayer authority paths retain their ordinary handling.
 
-The optional additive native ABI 10 capability configures each D6 drive in one completed-step owner transaction. Existing interface/descriptor layouts are unchanged; older bridges without the two optional exports continue normal operation and reject the angular experiment. Drive pose conversion accounts for both local joint frames and the captured parent-to-child body orientation. SLERP is used only when all angular axes have freedom; locked-axis joints use available twist/swing drives instead. Joint limits, limit springs, solver iterations and independent-body ownership are unchanged.
+The optional additive native capability (added in ABI 10) configures each D6 drive in one completed-step owner transaction. Existing interface/descriptor layouts are unchanged; older bridges without the two optional exports continue normal operation and reject the angular experiment. Drive pose conversion accounts for both local joint frames and the captured parent-to-child body orientation. SLERP is used only when all angular axes have freedom; locked-axis joints use available twist/swing drives instead. Joint limits, limit springs, solver iterations and independent-body ownership are unchanged.
 
 Resistance ends at 0.45 seconds after the native start capture, including admission delay. The native scene owner applies a quadratic fade to spring, damping and torque limits over the remaining simulation window. A wall-clock deadline independently cancels at the next boundary, so stalled simulation cannot postpone resistance into a later corpse hit. There are no wake calls or active-lifetime extensions. Sleeping/kinematic islands, removed actors, destroyed joints and broken connections stop their drives natively. Core lifecycle cancellation covers off, live role changes, invalidated lethal selection, dragging, dormancy, settlement and reset. Failed cleanup remains queued for retry with a single warning, rather than losing the transaction.
 
@@ -136,7 +136,7 @@ Validation includes the production native API loader, captured joint frames, ang
 
 ## Cadence and Fika motion
 
-Graphical and headless submission runs in `LateUpdate`: complete the prior step, apply authority state, then submit the next step. Graphical delta uses full unscaled frame time; headless cadence accumulates delta at up to approximately 30 Hz. The later player-loop pass reasserts visible transforms without stepping.
+Graphical and headless submission runs in `LateUpdate`: complete the prior step, apply authority state, then submit the next step. Every role steps in fixed 1/60 s steps, at most four per frame in one native batch; graphical peers draw bodies interpolated between the last two batches. The status line reports `simulationCadence=fixed-60Hz/max4perFrame`, dropped simulation time and `presentationAlpha`. The later player-loop pass reasserts visible transforms without stepping.
 
 Run solo, graphical host/client and headless host/client cases:
 

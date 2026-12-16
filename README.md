@@ -47,7 +47,7 @@ Use the BepInEx configuration menu or edit `BepInEx/config/com.rootdarkarchon.ru
 
 In Fika, a graphical host controls shared settings. A headless host normally adopts the requesting client's settings for that raid and distributes them to other clients. Enable **Force Headless Configuration** on headless to use its own settings instead; changes take effect next raid. These temporary overrides preserve saved preferences. Diagnostics, machine-specific settings, **Enable Corpse Prediction**, **Blood Stream Pressure**, **Exit Wound Spatter Enabled**, **Entry Back Spatter Enabled** and the procedural environment blood settings remain local.
 
-**Enable Corpse Prediction** (Multiplayer, off by default) makes a Fika client simulate its hits on corpses immediately, until the host's corpse motion arrives. With a headless host, a corpse lying at rest can then jump or fold for a moment when shot, because the headless simulates corpses in coarser steps than a client. Off, corpses show only the host's motion and react about 0.15-0.2 s after the hit, while blood, wounds and dismemberment stay immediate.
+**Enable Corpse Prediction** (Multiplayer, off by default) makes a Fika client simulate its hits on corpses immediately, until the host's corpse motion arrives. Off, corpses show only the host's motion and react about 0.15-0.2 s after the hit, while blood, wounds and dismemberment stay immediate.
 
 ## Limitations and troubleshooting
 

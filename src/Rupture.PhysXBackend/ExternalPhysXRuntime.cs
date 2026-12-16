@@ -26,6 +26,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	// The full-raid native build legitimately runs for seconds on the owner, so it
 	// is polled across frames instead of sharing the 500 ms synchronous watchdog.
 	private const int InitialBakeWatchdogMilliseconds = 120000;
+	/// <summary>Largest substep count rptpx_step accepts in one batch.</summary>
+	private const int MaximumStepBatch = 16;
 	private readonly object _ownerGate = new object();
 	private readonly Queue<OwnerWork> _ownerQueue = new Queue<OwnerWork>();
 	private readonly AutoResetEvent _ownerSignal = new AutoResetEvent(false);
@@ -95,6 +97,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	private int _deferredUnityShapeAuditIndex;
 	private long _stepSequence;
 	private long _completedSequence;
+	/// <summary>Main thread: sequence of the latest completed step batch; bodies published by it carry an interpolation pose.</summary>
+	internal long CompletedSequence => _completedSequence;
 	private int _initialColliderCount;
 	private int _initialActorCount;
 	private int _lateSceneAdditions;
@@ -792,10 +796,15 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		return true;
 	}
 
-	public bool SubmitStep(float deltaTime, out string failure)
+	public bool SubmitStep(float stepSeconds, int stepCount, out string failure)
 	{
 		failure = null;
-		if (!IsRaidReady || deltaTime <= 0f)
+		if (!(stepSeconds > 0f) || stepCount < 1 || stepCount > MaximumStepBatch)
+		{
+			failure = $"invalid step batch: {stepCount} x {stepSeconds:F6} s";
+			return false;
+		}
+		if (!IsRaidReady)
 		{
 			failure = Failure ?? "external scene is not ready";
 			return false;
@@ -815,7 +824,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			work.Reset();
 			work.Name = nameof(SubmitStep);
 			work.Sequence = ++_stepSequence;
-			work.DeltaTime = deltaTime;
+			work.DeltaTime = stepSeconds;
+			work.StepCount = stepCount;
 			work.CommandVersion = _activity.Version;
 			work.QueuedBehindAsync = _asyncSliceRunning;
 			work.QueuedTimestamp = Stopwatch.GetTimestamp();
@@ -864,7 +874,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		for (int i = 0; i < work.PublishedBodies; i++)
 		{
 			NativeApi.BodyState state = work.StepStates[i];
-			if (_bodies.TryGetValue(state.Actor, out ExternalBody body)) body.Publish(state);
+			if (_bodies.TryGetValue(state.Actor, out ExternalBody body)) body.Publish(state, work.Sequence);
 		}
 		_activity.Complete(work.CommandVersion, work.AwakeBodies);
 		_completedCasingFrame = work.CasingFrame;

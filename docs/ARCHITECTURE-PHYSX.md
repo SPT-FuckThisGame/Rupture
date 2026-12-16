@@ -15,7 +15,7 @@
 
 The manifest is package metadata, not a substitute for runtime native export/ABI validation. Do not change native structures, handle semantics or exported signatures independently of the managed declarations, ABI and tests. The standalone SDK owns only its own objects; pointers borrowed from Unity are never released by this bridge.
 
-The same DLL also packages the independent `rptpx_lzma_decode_v1` clothing decoder. Its additive versioned export does not change physics ABI 10 or require a scene; the clothing loader owns a separate process-lifetime library reference. See the [external LZMA decision](ARCHITECTURE.md#external-lzma-decoder-decision) for codec ownership and fallback behavior.
+The same DLL also packages the independent `rptpx_lzma_decode_v1` clothing decoder. Its additive versioned export does not change the physics ABI or require a scene; the clothing loader owns a separate process-lifetime library reference. See the [external LZMA decision](ARCHITECTURE.md#external-lzma-decoder-decision) for codec ownership and fallback behavior.
 
 ## Why isolate corpse simulation
 
@@ -82,7 +82,9 @@ Cancellation also closes/takes that publication slot. If an actor already arrive
 
 Completed results update proxy caches, native shells, sleep state and authority snapshot publication. A committed bootstrap rig can publish an initial authority pose immediately, without waiting for the next scheduled simulation tick.
 
-Graphical peers use the full unscaled frame delta. Headless peers accumulate `Time.deltaTime` and run at most approximately 30 eligible steps per second; a slow frame uses its accumulated larger delta. This is not a universal 1/30-second clamp and not an `Update`-versus-`LateUpdate` split between roles. [GraphicalSimulationPolicy and HeadlessSimulationPolicy](../src/Rupture/Ragdolls/Classes/SimulationStepPolicy.cs) define the cadence.
+Every role steps the scene in fixed 1/60 s steps ([SimulationStepPolicy](../src/Rupture/Ragdolls/Classes/SimulationStepPolicy.cs)). Graphical peers accumulate unscaled frame time, the headless `Time.deltaTime`. Each frame submits the steps it owes, at most four, as one batch: `rptpx_step` runs them back to back in one call and reads body states back once. Time owed beyond four steps is dropped, so below 15 FPS physics runs slower than real time instead of taking longer steps. Continuous forces and accelerations recorded since the previous batch are reapplied before every substep, impulses apply once, and kinematic targets are reached linearly across the substeps. PhysX results depend on the step length, so this is what lets a client and the headless agree on a corpse at rest.
+
+Graphical peers draw every physics body, casing, gib and living-fall bone between its pose at the end of the previous batch and the latest batch, at `ShadowRagdollWorld.PresentationAlpha` (drawn time = owed simulation time minus one step, so one frame plus one step behind). Gameplay code reads the latest pose. Any explicit pose write collapses a body's history, so teleports, playback snaps and spawns never sweep. The headless always presents the latest pose, because EFT's hit detection there uses the same bone transforms. Client authority playback runs on its own real-time playout clock and is drawn directly.
 
 [ShadowVisiblePosePlayerLoop](../src/Rupture/Ragdolls/Classes/ShadowVisiblePosePlayerLoop.cs) reasserts native visible poses after the targeted late graphics player-loop stage. It does not submit or complete another simulation step. Client authority playback sets complete body states kinematically; it is separate from locally integrated prediction. Do not add a late pose fix that covertly advances the scene twice.
 

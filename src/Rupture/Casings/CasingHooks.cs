@@ -41,7 +41,7 @@ internal static class CasingHooks
             Post(Target(typeof(Grenade), "Explosion", typeof(Grenade), typeof(IExplosiveItem), typeof(Vector3), typeof(string),
                 typeof(EFT.Ballistics.IBallisticsCalculator), typeof(EFT.InventoryLogic.Item), typeof(Vector3), typeof(bool)), nameof(Explosion));
             Pre(Target(typeof(GameWorld), "Dispose"), nameof(Disposing));
-            Rupture.Ragdolls.Classes.ShadowRagdollWorld.RegisterLocalSimulation(World.HasWork, World.BeforeStep, World.Reset, World.BackendFailed, World.ReceiveCompleted);
+            Rupture.Ragdolls.Classes.ShadowRagdollWorld.RegisterLocalSimulation(World.HasWork, World.BeforeStep, World.Reset, World.BackendFailed, World.ReceiveCompleted, World.Present);
         }
         catch (Exception exception)
         {

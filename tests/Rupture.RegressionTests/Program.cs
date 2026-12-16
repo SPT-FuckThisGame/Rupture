@@ -9,7 +9,6 @@ internal static class Program
     private const string PhysicsMathTypeName = "Rupture.Ragdolls.Classes.PhysicsMath";
     private const string CorpseSleepPolicyTypeName = "Rupture.Ragdolls.Classes.CorpseSleepPolicy";
     private const string SequencePolicyTypeName = "Rupture.Ragdolls.Classes.RagdollSequencePolicy";
-    private const string HeadlessSimulationPolicyTypeName = "Rupture.Ragdolls.Classes.HeadlessSimulationPolicy";
     private const string HeadWoundBallisticsTypeName = "Rupture.Dismemberment.Classes.HeadWounds.HeadWoundBallistics";
     private const string ProceduralLimbGeometryTypeName = "Rupture.Dismemberment.Classes.Limbs.ProceduralLimbCutGeometry";
     private const string ProceduralLimbWoundTypeName = "Rupture.Dismemberment.Classes.Limbs.ProceduralLimbWoundGeometry";
@@ -36,6 +35,7 @@ internal static class Program
 		PoseAssemblyTests.Run(assembly);
 		AuthorityPlaybackClockTests.Run();
 		D6JointLimitsTests.Run();
+		BatchPoseHistoryTests.Run();
 		CorpseDragAbiTests.Run(assembly);
 		CorpseHandoffAbiTests.Run(assembly);
 		BotSeverTests.Run(assembly, Bridge);
@@ -265,58 +265,6 @@ internal static class Program
             return 1;
         }
         Console.WriteLine("PASS: ten-second pending lifecycle expiry boundaries");
-
-        var headlessPolicyType = assembly.GetType(HeadlessSimulationPolicyTypeName, throwOnError: false);
-        var tryConsumeHeadlessStep = headlessPolicyType?.GetMethod("TryConsume", BindingFlags.Static | BindingFlags.NonPublic);
-        if (headlessPolicyType == null || tryConsumeHeadlessStep == null)
-        {
-            Console.Error.WriteLine("FAIL: variable-rate headless simulation policy is unavailable.");
-            return 1;
-        }
-
-        float accumulator = 0f;
-        if (ConsumeHeadlessStep(tryConsumeHeadlessStep, 1f / 60f, ref accumulator, out _) ||
-            !ConsumeHeadlessStep(tryConsumeHeadlessStep, 1f / 60f, ref accumulator, out float thirtyHzDelta) ||
-            Math.Abs(thirtyHzDelta - 1f / 30f) > 0.0001f || Math.Abs(accumulator) > 0.0001f)
-        {
-            Console.Error.WriteLine("FAIL: a 60 Hz authority was not capped to one 30 Hz simulation step.");
-            return 1;
-        }
-
-        accumulator = 0f;
-        if (!ConsumeHeadlessStep(tryConsumeHeadlessStep, 1f / 20f, ref accumulator, out float twentyHzDelta) ||
-            Math.Abs(twentyHzDelta - 1f / 20f) > 0.0001f || Math.Abs(accumulator) > 0.0001f)
-        {
-            Console.Error.WriteLine("FAIL: a 20 Hz authority did not carry its full 50 ms frame delta.");
-            return 1;
-        }
-
-        accumulator = 0f;
-        if (ConsumeHeadlessStep(tryConsumeHeadlessStep, 0.02f, ref accumulator, out _) ||
-            !ConsumeHeadlessStep(tryConsumeHeadlessStep, 0.05f, ref accumulator, out float hitchDelta) ||
-            Math.Abs(hitchDelta - 0.07f) > 0.0001f || Math.Abs(accumulator) > 0.0001f)
-        {
-            Console.Error.WriteLine("FAIL: a low-Hz update discarded accumulated simulation time or requested catch-up work.");
-            return 1;
-        }
-
-        accumulator = 0f;
-        int steps = 0;
-        float simulatedTime = 0f;
-        for (int index = 0; index < 10; index++)
-        {
-            if (ConsumeHeadlessStep(tryConsumeHeadlessStep, 0.01f, ref accumulator, out float stepDelta))
-            {
-                steps++;
-                simulatedTime += stepDelta;
-            }
-        }
-        if (steps != 3 || Math.Abs(simulatedTime + accumulator - 0.1f) > 0.0001f)
-        {
-            Console.Error.WriteLine("FAIL: a 100 Hz authority did not preserve time while remaining capped to 30 Hz.");
-            return 1;
-        }
-        Console.WriteLine("PASS: headless simulation follows Update below 30 Hz without time loss or extra submissions");
 
 		if (!RunProceduralLimbGeometryTests(assembly)) return 1;
 		if (!RunClothingBoundaryTests(assembly)) return 1;
@@ -862,15 +810,6 @@ internal static class Program
 			if (BitConverter.SingleToInt32Bits(left[index]) != BitConverter.SingleToInt32Bits(right[index])) return false;
 		return true;
 	}
-
-    private static bool ConsumeHeadlessStep(MethodInfo method, float frameDeltaTime, ref float accumulator, out float simulationDeltaTime)
-    {
-        object[] arguments = { frameDeltaTime, accumulator, 0f };
-        bool consumed = (bool)method.Invoke(null, arguments);
-        accumulator = (float)arguments[1];
-        simulationDeltaTime = (float)arguments[2];
-        return consumed;
-    }
 
     private static bool TryCalculateHeadWound(MethodInfo method, float massGrams, float velocity, float diameter,
         float penetration, string caliber, out HeadWoundResult result)

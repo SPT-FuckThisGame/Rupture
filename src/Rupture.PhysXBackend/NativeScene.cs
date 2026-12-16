@@ -245,13 +245,14 @@ internal sealed class NativeScene : IDisposable
 
 	private NativeApi.BodyState[] _bodyStates = Array.Empty<NativeApi.BodyState>();
 	private readonly BodyStatePublication _publication = new BodyStatePublication();
-	internal NativeApi.BodyState[] Step(float deltaTime, out int published, out bool awake)
+	/// <summary>Runs <paramref name="stepCount"/> fixed substeps of <paramref name="stepSeconds"/> in one native call and reads the body states back once.</summary>
+	internal NativeApi.BodyState[] Step(float stepSeconds, int stepCount, out int published, out bool awake)
 	{
 		// Exactly one step is in flight. CompleteStep consumes this array before
 		// the next submission, so stable populations can reuse their publication.
 		while (true)
 		{
-			int result = _api.Step(_handle, deltaTime, _bodyStates, (uint)_bodyStates.Length, out uint written);
+			int result = _api.Step(_handle, stepSeconds, (uint)stepCount, _bodyStates, (uint)_bodyStates.Length, out uint written);
 			if (result == NativeApi.BufferTooSmall)
 			{
 				Array.Resize(ref _bodyStates, checked((int)written));

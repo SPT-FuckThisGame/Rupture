@@ -345,22 +345,39 @@ internal static partial class ShadowRagdollWorld
         // The native prone controller resolves remaining local contact on resume.
         return root;
     }
+    /// <summary>Copies completed living-fall poses for snapshots, recovery and death handover; drawing is <see cref="PresentLivingFalls"/>.</summary>
     private static void PublishLivingPhysics()
     {
         foreach (LivingRig rig in LivingRigs.Values)
             if (!rig.Remote && rig.Phase == BotFallPhase.Falling)
                 foreach (LivingBody body in rig.Bodies) if (body.External?.IsValid == true)
                 { body.Position = body.External.Position; body.Rotation = body.External.Rotation; }
-        foreach (LivingGib gib in LivingGibs) if (gib.Root != null && gib.Body?.IsValid == true)
-            gib.Root.transform.SetPositionAndRotation(gib.Body.Position, gib.Body.Rotation);
     }
+    /// <summary>
+    /// Per frame: draws locally simulated fall bones and living gibs between their previous- and latest-batch pose at
+    /// <see cref="PresentationAlpha"/>; remote falls draw the authority's snapshot pose as received.
+    /// </summary>
     private static void PresentLivingFalls()
     {
+        float alpha = PresentationAlpha;
+        foreach (LivingGib gib in LivingGibs) if (gib.Root != null && gib.Body?.IsValid == true)
+        {
+            PresentedPose.Sample(gib.Body, alpha, out Vector3 gibPosition, out Quaternion gibRotation);
+            gib.Root.transform.SetPositionAndRotation(gibPosition, gibRotation);
+        }
         foreach (LivingRig rig in LivingRigs.Values)
             foreach (LivingBody body in rig.Bodies)
             {
                 if (body.Bone == null) continue;
-                if (rig.Phase == BotFallPhase.Falling) body.Bone.SetPositionAndRotation(body.Position, body.Rotation);
+                if (rig.Phase == BotFallPhase.Falling)
+                {
+                    if (!rig.Remote && body.External?.IsValid == true)
+                    {
+                        PresentedPose.Sample(body.External, alpha, out Vector3 position, out Quaternion rotation);
+                        body.Bone.SetPositionAndRotation(position, rotation);
+                    }
+                    else body.Bone.SetPositionAndRotation(body.Position, body.Rotation);
+                }
                 else
                 {
                     float blend = Mathf.Clamp01(1f - (rig.BlendEndsAt - Time.realtimeSinceStartup) / BotSeverPolicy.BlendSeconds);

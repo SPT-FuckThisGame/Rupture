@@ -272,8 +272,8 @@ public class RupturePlugin : BaseUnityPlugin
 		try
 		{
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.LatePhysics, raidSimulationActive)) ShadowRagdollWorld.LateUpdate(raidSimulationActive);
-			// Retain the correction pass for dormant and remote authority-driven rigs.
-			// Locally simulated active rigs were already presented by LateUpdate above.
+			// Draws every visible physics body once per frame at the presentation alpha LateUpdate
+			// just computed, and re-asserts dormant and remote authority-driven rigs.
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.VisibleShell, raidSimulationActive)) ShadowRagdollWorld.LateUpdateVisibleShell();
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.FracturesLate, raidSimulationActive)) FractureSystem.LateUpdate();
 		}

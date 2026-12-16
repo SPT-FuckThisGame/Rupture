@@ -8,7 +8,7 @@ namespace Rupture.PhysXBackend;
 
 internal sealed class NativeApi : IDisposable
 {
-	internal const uint AbiVersion = 10;
+	internal const uint AbiVersion = 11;
 	internal const uint PhysXVersion = 0x04010200;
 	internal const int Ok = 0;
 	internal const int InvalidArgument = 1;
@@ -237,7 +237,7 @@ internal sealed class NativeApi : IDisposable
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CreateFixedJointDelegate(IntPtr scene, ref FixedJointDesc desc, out ulong joint);
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CreateDistanceJointDelegate(IntPtr scene, ref DistanceJointDesc desc, out ulong joint);
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int ApplyForcesDelegate(IntPtr scene, [In] ForceCommand[] commands, uint count);
-	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int StepDelegate(IntPtr scene, float deltaTime, [Out] BodyState[] states, uint capacity, out uint writtenOrRequired);
+	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int StepDelegate(IntPtr scene, float stepSeconds, uint stepCount, [Out] BodyState[] states, uint capacity, out uint writtenOrRequired);
 
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CasingAudioDelegate(IntPtr scene, Vector3 listener, uint enabled);
 	[UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate int CasingCommandsDelegate(IntPtr scene,

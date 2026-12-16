@@ -23,7 +23,7 @@ void benchmark_casing_mixed(uint32_t population, float dt)
     std::vector<RptPxCasingState> states(population + 1); RptPxCasingContact contacts[512]; uint32_t n{}, a{}, ordinary{};
     for (int i = 0; i < 360; ++i)
     {
-        rptpx_step(scene, 1.f/60, nullptr, 0, &ordinary);
+        rptpx_step(scene, 1.f/60, 1, nullptr, 0, &ordinary);
         rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &n, contacts, 512, &a);
     }
     std::vector<uint64_t> actors; std::vector<RptPxBodyState> initial;
@@ -61,7 +61,7 @@ void benchmark_casing_mixed(uint32_t population, float dt)
     for (int i = 0; i < 180; ++i)
     {
         before = std::chrono::steady_clock::now();
-        int status = rptpx_step(scene, dt, bodies.data(), uint32_t(bodies.size()), &ordinary);
+        int status = rptpx_step(scene, dt, 1, bodies.data(), uint32_t(bodies.size()), &ordinary);
         double ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-before).count();
         maximum = std::max(maximum, ms); total += ms;
         rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &n, contacts, 512, &a);
@@ -107,7 +107,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     for (int i = 0; i < steps; ++i)
     {
         auto phase = std::chrono::steady_clock::now();
-        valid &= rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary) == 0 && ordinary == 0;
+        valid &= rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary) == 0 && ordinary == 0;
         double step_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - phase).count();
         simulation_ms += step_ms; max_step_ms = std::max(max_step_ms, step_ms);
         if (i >= steps - 60) last_second_ms += step_ms;
@@ -124,7 +124,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     for (uint32_t i = 1; i <= population; ++i) { sleeping += (latest[i].flags & 1) != 0; min_y = std::min(min_y, latest[i].pose.position.y); }
     check(valid && min_y > -.01f, "capsules stay above thin floor and do not enter corpse snapshots");
     if (!pile) check(sleeping == population, "dispersed casings naturally sleep");
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
     if (!pile) check(count == 0, "sleeping casings publish no repeated poses");
     RptPxCasingImpact impact{}; impact.event_id = 1; impact.kind = 1; impact.start = { 0, .2f, 0 }; impact.radius = 10; impact.strength = 12;
@@ -132,7 +132,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &impact, 1);
     const double explosion_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - explosion_started).count();
     const auto wake_started = std::chrono::steady_clock::now();
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
     const double wake_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wake_started).count();
     check(count > 0, "radial impact wakes retained casings");
@@ -147,7 +147,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     impact = {}; impact.event_id = 2; impact.start = { 9, 3, 0 }; impact.end = { 11, 3, 0 }; impact.direction = { 1, 0, 0 }; impact.strength = 1;
     rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &impact, 1);
     rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &impact, 1);
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
     float speed{}; for (uint32_t i = 0; i < count; ++i) if (states[i].id == single.id) speed = states[i].velocity.x;
     check(speed > 19 && speed <= 20.01f, "direct bullet impulse bounded and deduplicated");
@@ -157,14 +157,14 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
         RptPxCasingState last{};
         for (int tick = 0; tick < 1920; ++tick)
         {
-            rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+            rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
             rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
             for (uint32_t i = 0; i < count; ++i) if (states[i].id == single.id) last = states[i];
         }
         impact.start = impact.end = last.pose.position;
         impact.start.x -= 1; impact.end.x += 1;
         rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &impact, 1);
-        rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+        rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
         rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
         float after = last.velocity.x;
         for (uint32_t i = 0; i < count; ++i) if (states[i].id == single.id) after = states[i].velocity.x;
@@ -172,7 +172,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     }
     std::vector<uint64_t> removes(population + 1); for (uint32_t i = 0; i <= population; ++i) removes[i] = i + 1;
     rptpx_casing_commands(scene, nullptr, 0, removes.data(), uint32_t(removes.size()), nullptr, 0);
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states.data(), uint32_t(states.size()), &count, audio, 512, &audio_count);
     check(count == 0, "removed casings never publish stale poses");
     std::cout << "CASING_BENCH count=" << population << " box=" << box << " pile=" << pile
@@ -221,7 +221,7 @@ void benchmark_casing_fire(uint32_t population)
             create_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
         auto start = std::chrono::steady_clock::now();
-        valid &= rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary) == 0;
+        valid &= rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary) == 0;
         double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         simulation_ms += elapsed; max_ms = std::max(max_ms, elapsed);
         start = std::chrono::steady_clock::now();
@@ -314,7 +314,7 @@ void test_casing_contacts_and_occlusion()
     RptPxCasingImpact blast{}; blast.event_id = 1; blast.kind = 1; blast.start = { -.2f, .5f, 0 }; blast.radius = 2; blast.strength = 12;
     rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &blast, 1);
     uint32_t n{}, a{}, ordinary{}; RptPxCasingState states[8]; RptPxCasingContact audio[512];
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states, 8, &n, audio, 512, &a);
     float visible{}, hidden{};
     for (uint32_t i = 0; i < n; ++i) { if (states[i].id == 1) visible = states[i].velocity.x; else hidden = states[i].velocity.x; }
@@ -324,7 +324,7 @@ void test_casing_contacts_and_occlusion()
     rptpx_casing_commands(scene, cs, 2, nullptr, 0, nullptr, 0);
     blast.event_id = 2; blast.kind = 2; blast.radius = .35f; blast.strength = 2; blast.direction = { 0, 1, 0 };
     rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, &blast, 1);
-    rptpx_step(scene, 1.f / 60, nullptr, 0, &ordinary);
+    rptpx_step(scene, 1.f / 60, 1, nullptr, 0, &ordinary);
     rptpx_casing_read(scene, states, 8, &n, audio, 512, &a);
     visible = hidden = 0;
     for (uint32_t i = 0; i < n; ++i) { if (states[i].id == 1) visible = states[i].velocity.y; else hidden = states[i].velocity.y; }

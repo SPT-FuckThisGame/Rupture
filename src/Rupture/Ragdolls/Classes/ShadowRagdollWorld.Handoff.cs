@@ -235,23 +235,6 @@ internal static partial class ShadowRagdollWorld
 		HandoffSnapshot.Clear();
 	}
 
-	// The graphical path steps every frame; headless steps at most every 1/30 s. A queued release is bounded in
-	// rendered frames, so headless services it between steps once the in-flight step is published.
-	private static void ServiceQueuedHandoffs()
-	{
-		if (HandoffByCorpse.Count == 0 || !UsingExternalBackend) return;
-		bool queued = false;
-		foreach (HandoffLease lease in HandoffByCorpse.Values)
-		{
-			if (lease.Stage != HandoffStage.Queued) continue;
-			queued = true;
-			break;
-		}
-		if (!queued) return;
-		if (_externalStepSubmitted && !CompleteExternalStep()) return;
-		ProcessHandoffBoundary();
-	}
-
 	private static void StepHandoff(HandoffLease lease, float now, int frame)
 	{
 		if (HandoffInvalid(lease, out bool backendFailure))
@@ -319,7 +302,8 @@ internal static partial class ShadowRagdollWorld
 	// Native bodies stay kinematic and unsupported: no NativeWasKinematic restore and no SupportRigidbody.
 	private static void QuiesceRigForHandoff(ShadowRig rig)
 	{
-		PresentRigPose(rig);
+		// The consumer takes over the visible bones at the physics pose; nothing draws the core afterwards.
+		PresentRigPose(rig, 1f);
 		foreach (ShadowBody body in rig.Bodies)
 		{
 			if (body?.Proxy == null || ReferenceEquals(body, rig.WeaponBody)) continue;

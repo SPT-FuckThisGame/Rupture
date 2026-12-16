@@ -18,6 +18,7 @@ internal sealed class ExternalBody : IExternalPhysicsBody, IExternalColliderDebu
 	private bool _collisionEnabled = true;
 	private Vector3 _centerOfMass;
 	private Vector3 _physicalCenterOfMass;
+	private BatchPoseHistory _poseHistory;
 	private ulong _handle;
 	private bool _bound;
 	internal readonly Dictionary<int, ulong> ShapeHandlesByCollider = new Dictionary<int, ulong>();
@@ -68,8 +69,8 @@ internal sealed class ExternalBody : IExternalPhysicsBody, IExternalColliderDebu
 	private static InvalidOperationException NotBound() =>
 		new InvalidOperationException("The external body has no native handle until its creation batch is disposed.");
 
-	public Vector3 Position { get => _position; set { _position = value; _runtime.QueueBodyState(this, false); } }
-	public Quaternion Rotation { get => _rotation; set { _rotation = value; _runtime.QueueBodyState(this, false); } }
+	public Vector3 Position { get => _position; set { _position = value; _poseHistory.Collapse(); _runtime.QueueBodyState(this, false); } }
+	public Quaternion Rotation { get => _rotation; set { _rotation = value; _poseHistory.Collapse(); _runtime.QueueBodyState(this, false); } }
 	public Vector3 Velocity { get => _velocity; set { _velocity = value; _runtime.QueueBodyState(this, true); } }
 	public Vector3 AngularVelocity { get => _angularVelocity; set { _angularVelocity = value; _runtime.QueueBodyState(this, true); } }
 	public Vector3 CenterOfMass => _centerOfMass;
@@ -84,6 +85,8 @@ internal sealed class ExternalBody : IExternalPhysicsBody, IExternalColliderDebu
 	public void AddForce(Vector3 force, ForceMode mode) => _runtime.QueueForce(this, 1, force, Vector3.zero, mode);
 	public void AddForceAtPosition(Vector3 force, Vector3 worldPosition, ForceMode mode) => _runtime.QueueForce(this, 2, force, worldPosition, mode);
 	public void AddTorque(Vector3 torque, ForceMode mode) => _runtime.QueueForce(this, 3, torque, Vector3.zero, mode);
+	public void GetPreviousPose(out Vector3 position, out Quaternion rotation) =>
+		_poseHistory.GetPrevious(_runtime.CompletedSequence, _position, _rotation, out position, out rotation);
 
 	internal NativeApi.BodyState SnapshotNativeState() => new NativeApi.BodyState
 	{
@@ -91,8 +94,10 @@ internal sealed class ExternalBody : IExternalPhysicsBody, IExternalColliderDebu
 		Pose = new NativeApi.Pose(_position, _rotation), LinearVelocity = new NativeApi.Vec3(_velocity), AngularVelocity = new NativeApi.Vec3(_angularVelocity), Sleeping = _sleeping ? 1u : 0u
 	};
 
-	internal void Publish(NativeApi.BodyState state)
+	/// <summary>Main thread: publishes the body's pose from completed batch <paramref name="batch"/> and keeps the outgoing pose for interpolation.</summary>
+	internal void Publish(NativeApi.BodyState state, long batch)
 	{
+		_poseHistory.Publish(_position, _rotation, batch);
 		_position = state.Pose.Position.ToUnity();
 		_rotation = state.Pose.Rotation.ToUnity();
 		_velocity = state.LinearVelocity.ToUnity();
@@ -100,8 +105,10 @@ internal sealed class ExternalBody : IExternalPhysicsBody, IExternalColliderDebu
 		_sleeping = state.Sleeping != 0;
 	}
 
+	/// <summary>Main thread: replaces the body state outright; an explicit pose is drawn as is, never blended from the old pose.</summary>
 	internal void PublishAuthoritative(ExternalBodyState state)
 	{
+		_poseHistory.Collapse();
 		_position = state.Position;
 		_rotation = state.Rotation;
 		_velocity = state.Velocity;
