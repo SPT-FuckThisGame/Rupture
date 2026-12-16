@@ -21,6 +21,8 @@ internal sealed class NativeScene : IDisposable
 	internal long MeshMemoryHits { get; private set; }
 	internal long MeshDiskHits { get; private set; }
 	internal long MeshCooks { get; private set; }
+	/// <summary>Cooked meshes that could not be written to the disk cache; the scene still uses them, they are only cooked again next time.</summary>
+	internal long MeshCacheWriteFailures { get; private set; }
 	internal long CookedBytes { get; private set; }
 	/// <summary>Geometries a sliced creation loaded in a preload step (one per owner turn).</summary>
 	internal long GeometryPreloads { get; private set; }
@@ -418,22 +420,43 @@ internal sealed class NativeScene : IDisposable
 		else
 		{
 			cooked = Cook(geometry);
-			string temporary = cachePath + ".tmp-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Thread.CurrentThread.ManagedThreadId;
-			File.WriteAllBytes(temporary, cooked);
-			try
-			{
-				if (!File.Exists(cachePath)) File.Move(temporary, cachePath);
-			}
-			finally
-			{
-				if (File.Exists(temporary)) File.Delete(temporary);
-			}
+			if (!TryPersistCookedMesh(cachePath, cooked)) MeshCacheWriteFailures++;
 			MeshCooks++;
 		}
 		_api.Check(_api.CreateMeshFromCooked(_handle, geometry.Convex ? 1u : 0u, cooked, (uint)cooked.Length, out handle), "rptpx_create_mesh_from_cooked");
 		_meshes.Add(key, handle);
 		CookedBytes += cooked.Length;
 		return handle;
+	}
+
+	/// <summary>
+	/// Writes a cooked mesh to the disk cache through a temporary file. Entries are content-addressed, so when another writer
+	/// (a second game process sharing the BepInEx folder, such as a Fika headless next to a client) lands the same key first,
+	/// its file is equally valid. The cache is only an optimisation: no write failure may fail the scene build.
+	/// </summary>
+	private static bool TryPersistCookedMesh(string cachePath, byte[] cooked)
+	{
+		string temporary = cachePath + ".tmp-" + System.Diagnostics.Process.GetCurrentProcess().Id + "-" + Thread.CurrentThread.ManagedThreadId;
+		try
+		{
+			File.WriteAllBytes(temporary, cooked);
+			if (!File.Exists(cachePath)) File.Move(temporary, cachePath);
+			return true;
+		}
+		catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+		{
+			return File.Exists(cachePath);
+		}
+		finally
+		{
+			try
+			{
+				if (File.Exists(temporary)) File.Delete(temporary);
+			}
+			catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+			{
+			}
+		}
 	}
 
 	private ulong GetHeightField(HeightFieldGeometry geometry)

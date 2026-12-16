@@ -159,7 +159,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 				$"environmentShapes={shapes}/disabled:{disabledShapes}/deferredUnityShapes:{_deferredUnityShapeIds.Count}/noNativeShape:{_noNativeShapeUntilFrame.Count}, bodies={_bodies.Count}, joints={_joints.Count}, materials={scene?.MaterialCount ?? 0}, movablePoseUpdates={_movablePoseUpdates}, scaleRebuilds={_scaleRebuilds}, " +
 				$"movablePolling=4Hz/polls:{_movablePolls}/rootChecks:{_movableRootChecks}, " +
 				graphicalBodies + DescribePipeline() + $"lateSceneAdditions={_lateSceneAdditions}, runtimeSpawnAdditions={_runtimeSpawnAdditions}, " +
-				$"cache=memory:{scene?.MeshMemoryHits ?? 0}/disk:{scene?.MeshDiskHits ?? 0}/cooked:{scene?.MeshCooks ?? 0}/rawBytes:{_rawGeometryBytes}/cookedBytes:{scene?.CookedBytes ?? 0}, " +
+				$"cache=memory:{scene?.MeshMemoryHits ?? 0}/disk:{scene?.MeshDiskHits ?? 0}/cooked:{scene?.MeshCooks ?? 0}/writeFailures:{scene?.MeshCacheWriteFailures ?? 0}/rawBytes:{_rawGeometryBytes}/cookedBytes:{scene?.CookedBytes ?? 0}, " +
 				$"initialColliders={_initialColliderCount}, initialActors={_initialActorCount}, bakeMs={_bakeMilliseconds:F1}, bakeFailures={_bakeFailures}, failure={Failure ?? "none"}";
 		}
 	}
