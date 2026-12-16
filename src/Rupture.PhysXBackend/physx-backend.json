@@ -8,5 +8,5 @@
   "architecture": "win-x64",
   "nativeRuntime": "static-crt",
   "optional": true,
-  "cacheDirectory": "cache"
+  "cacheDirectory": "BepInEx/cache/Rupture"
 }

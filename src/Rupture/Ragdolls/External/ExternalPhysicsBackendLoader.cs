@@ -42,7 +42,7 @@ internal static class ExternalPhysicsBackendLoader
 				throw new FileNotFoundException("The opt-in external backend is not installed.", managedPath);
 			}
 			options.BackendRoot = backendRoot;
-			options.CacheRoot = Path.Combine(backendRoot, "cache");
+			options.CacheRoot = ResolveCacheRoot(backendRoot);
 			Assembly assembly = Assembly.LoadFrom(managedPath);
 			Type runtimeType = assembly.GetType(RuntimeTypeName, throwOnError: true, ignoreCase: false);
 			if (!typeof(IExternalPhysicsRuntime).IsAssignableFrom(runtimeType))
@@ -65,6 +65,43 @@ internal static class ExternalPhysicsBackendLoader
 			failure = _failure;
 			return false;
 		}
+	}
+
+	/// <summary>
+	/// The cooked-mesh cache lives in <c>BepInEx/cache/Rupture</c>. Builds before 1.7.0 kept it in the plugin folder's
+	/// <c>cache</c>; that folder is moved over once (files the new cache already has are dropped). A failed move only costs
+	/// recooking, so it is logged and the new location is used regardless.
+	/// </summary>
+	private static string ResolveCacheRoot(string backendRoot)
+	{
+		string cacheParent = BepInEx.Paths.CachePath;
+		string cacheRoot = Path.Combine(cacheParent, "Rupture");
+		string legacyRoot = Path.Combine(backendRoot, "cache");
+		if (!Directory.Exists(legacyRoot)) return cacheRoot;
+		try
+		{
+			if (!Directory.Exists(cacheRoot))
+			{
+				Directory.CreateDirectory(cacheParent);
+				Directory.Move(legacyRoot, cacheRoot);
+			}
+			else
+			{
+				foreach (string file in Directory.GetFiles(legacyRoot))
+				{
+					string target = Path.Combine(cacheRoot, Path.GetFileName(file));
+					if (File.Exists(target)) File.Delete(file);
+					else File.Move(file, target);
+				}
+				Directory.Delete(legacyRoot, recursive: true);
+			}
+			RupturePlugin.Log.LogInfo($"Moved the PhysX mesh cache from {legacyRoot} to {cacheRoot}.");
+		}
+		catch (Exception exception)
+		{
+			RupturePlugin.Log.LogWarning($"Could not move the PhysX mesh cache from {legacyRoot} to {cacheRoot}; meshes missing there are cooked again. {exception.GetType().Name}: {exception.Message}");
+		}
+		return cacheRoot;
 	}
 
 	internal static void ResetRaid()

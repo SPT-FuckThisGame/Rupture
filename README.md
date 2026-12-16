@@ -20,7 +20,7 @@ Current version: **1.7.0**.
 
 1. Download the release ZIP for your SPT version.
 2. Extract it into your SPT installation folder.
-3. Check that `Rupture.dll` and its accompanying files are directly inside `BepInEx/plugins/rupture/`.
+3. Check that `Rupture.dll` and its accompanying files are directly inside `BepInEx/plugins/rupture/`. Rupture keeps its PhysX mesh cache in `BepInEx/cache/Rupture/`; on first start it moves the cache older versions kept in `BepInEx/plugins/rupture/cache/` there.
 4. Launch the game.
 
 For **Fika**, install the **same Rupture release on every client and the host or headless instance** for synchronized visuals. Mixed installs still work: a client without Rupture, or with another release, joins and plays normally but does not see Rupture's synchronized effects. A Rupture client whose host or headless instance lacks a compatible Rupture runs Rupture locally, with its own corpses, wounds and blood and nothing synchronized: no living bot leg severing, headgear throws or other shared changes. Integration activates automatically. The included `Rupture.Fika.dll` can remain installed when playing solo; Fika is optional.
