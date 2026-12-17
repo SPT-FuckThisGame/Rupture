@@ -7,7 +7,7 @@ foreach ($directory in @('Assets/Rupture','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
 Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
-Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.imageconversion":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0","com.unity.modules.assetbundle":"1.0.0"}}'
+Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.imageconversion":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0","com.unity.modules.assetbundle":"1.0.0"}}'
 $sources = Join-Path $repo 'unity/RuptureWound/Assets/Rupture'
 foreach ($directory in @('HeadWounds','BloodStreams','Limbs')) {
     Copy-Item -LiteralPath (Join-Path $sources $directory) -Destination (Join-Path $project 'Assets/Rupture') -Recurse -Force

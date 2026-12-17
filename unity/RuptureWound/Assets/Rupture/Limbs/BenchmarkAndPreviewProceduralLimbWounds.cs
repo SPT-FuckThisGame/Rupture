@@ -258,6 +258,7 @@ namespace Rupture.Dismemberment.Classes.Limbs
 			mesh.SetVertices(surface.Vertices.Select(item => item.Position + offset).ToList());
 			mesh.SetNormals(surface.Vertices.Select(item => item.Normal).ToList());
 			mesh.SetUVs(0, surface.Vertices.Select(item => item.Uv).ToList());
+			mesh.SetUVs(3, surface.Vertices.Select(item => item.Anatomy).ToList());
 			mesh.SetColors(surface.Vertices.Select(item => item.Mask).ToList());
 			if (wire)
 			{

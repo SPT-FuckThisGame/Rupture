@@ -19,6 +19,10 @@ internal static partial class ProceduralLimbWoundGeometry
     // Alpha zero is reserved for cloth on GENERATED wound vertices. All legacy
     // tissue/bone masks have positive wetness; source garment colors are untouched.
     private static Color ClothMask => new Color(0.7f, 0f, 0.85f, 0f);
+    /// <summary>Anatomy channel of every generated cloth vertex; the shader keeps cloth on its alpha-zero path.</summary>
+    private static Vector2 ClothAnatomy => new Vector2(0f, AnatomyLayer.Cloth);
+    /// <summary>The recess tube is the limb's skin wall under the garment: flesh face at rim distance zero.</summary>
+    private static Vector2 SkinWallAnatomy => new Vector2(0f, AnatomyLayer.FleshFace);
 
     internal static bool TryGenerate(Request request, out Surface surface, out string failure)
     {
@@ -172,13 +176,15 @@ internal static partial class ProceduralLimbWoundGeometry
         {
             Vector3 inward = -radial[i].normalized;
             seam[i] = builder.Add(new GeneratedVertex(folded[i].Position, (normal + inward).normalized,
-                new Vector2((float)i / count, 0), ClothMask, folded[i].Weight, i, Feature.ClothLip));
+                new Vector2((float)i / count, 0), ClothMask, folded[i].Weight, i, Feature.ClothLip, ClothAnatomy));
             lip[i] = builder.Add(new GeneratedVertex(recessed[i], (normal + inward).normalized,
-                new Vector2((float)i / count, 1), ClothMask, inner[i].Weight, i, Feature.ClothLip));
+                new Vector2((float)i / count, 1), ClothMask, inner[i].Weight, i, Feature.ClothLip, ClothAnatomy));
             tubeStart[i] = builder.Add(new GeneratedVertex(recessed[i], radial[i].normalized,
-                new Vector2((float)i / count, 0), FleshMask(.88f, .55f, .55f, request.Seed, i + 5000), inner[i].Weight, i, Feature.LimbTube));
+                new Vector2((float)i / count, 0), FleshMask(.88f, .55f, .55f, request.Seed, i + 5000), inner[i].Weight, i, Feature.LimbTube,
+                SkinWallAnatomy));
             tubeEnd[i] = builder.Add(new GeneratedVertex(inner[i].Position, radial[i].normalized,
-                new Vector2((float)i / count, 1), FleshMask(.83f, .45f, .65f, request.Seed, i + 6000), inner[i].Weight, i, Feature.LimbTube));
+                new Vector2((float)i / count, 1), FleshMask(.83f, .45f, .65f, request.Seed, i + 6000), inner[i].Weight, i, Feature.LimbTube,
+                SkinWallAnatomy));
         }
         // The lip faces out through the opening; the tube faces radially out.
         ConnectEqualRings(builder, seam, lip, normal);
@@ -299,7 +305,7 @@ internal static partial class ProceduralLimbWoundGeometry
             Vector3 radial = Vector3.ProjectOnPlane(outer[i].Position-center,normal);
             float movement = Mathf.Min(Mathf.Max(0,radial.magnitude-radius)*.1f, radius*.04f);
             folded[i] = new BoundaryVertex(outer[i].Position-radial.normalized*movement,outer[i].Normal,outer[i].Weight);
-            a[i] = builder.Add(new GeneratedVertex(folded[i].Position,normal,new Vector2((float)i/a.Length,0),ClothMask,outer[i].Weight,i,Feature.ClothLip));
+            a[i] = builder.Add(new GeneratedVertex(folded[i].Position,normal,new Vector2((float)i/a.Length,0),ClothMask,outer[i].Weight,i,Feature.ClothLip,ClothAnatomy));
         }
         for (int i = 0; i < b.Length; i++)
         {
@@ -311,7 +317,7 @@ internal static partial class ProceduralLimbWoundGeometry
                 float d=(transform.MultiplyPoint3x4(v.Position)-ring[i]).sqrMagnitude;
                 if (d<distance) { original=v; distance=d; }
             }
-            b[i] = builder.Add(new GeneratedVertex(ring[i],normal,new Vector2((float)i/b.Length,1),ClothMask,Remap(original.Weight),Nearest(ring[i]),Feature.ClothLip));
+            b[i] = builder.Add(new GeneratedVertex(ring[i],normal,new Vector2((float)i/b.Length,1),ClothMask,Remap(original.Weight),Nearest(ring[i]),Feature.ClothLip,ClothAnatomy));
         }
         float[] pa = Phases(folded.Select(v => v.Position).ToArray()), pb = Phases(ring);
         int ai = 0, bi = 0;
@@ -325,7 +331,7 @@ internal static partial class ProceduralLimbWoundGeometry
         if (request.AddAnatomicalDetails) foreach (var v in template.Vertices)
         {
             Vector3 p = transform.MultiplyPoint3x4(v.Position);
-            builder.Add(new GeneratedVertex(p,Normal(v.Normal),v.Uv,v.Mask,Remap(v.Weight),Nearest(p),v.Feature));
+            builder.Add(new GeneratedVertex(p,Normal(v.Normal),v.Uv,v.Mask,Remap(v.Weight),Nearest(p),v.Feature,v.Anatomy));
         }
         if (request.AddAnatomicalDetails) builder.Triangles.AddRange(template.Triangles.Select(i => i+first));
         if (missingWeight) return FoldFallback(diagnostic,"shared core bone is absent from this renderer palette");
@@ -373,7 +379,7 @@ internal static partial class ProceduralLimbWoundGeometry
         var a = new int[folded.Length]; var b = new int[ring.Length];
         for (int i = 0; i < a.Length; i++)
             a[i] = builder.Add(new GeneratedVertex(folded[i].Position, normal, new Vector2((float)i/a.Length,0),
-                ClothMask, folded[i].Weight, i, Feature.ClothLip));
+                ClothMask, folded[i].Weight, i, Feature.ClothLip, ClothAnatomy));
         for (int i = 0; i < b.Length; i++)
         {
             int nearest = 0; float distance = float.PositiveInfinity;
@@ -383,7 +389,7 @@ internal static partial class ProceduralLimbWoundGeometry
                 if (d < distance) { nearest = j; distance = d; }
             }
             b[i] = builder.Add(new GeneratedVertex(ring[i], normal, new Vector2((float)i/b.Length,1),
-                ClothMask, folded[nearest].Weight, nearest, Feature.ClothLip));
+                ClothMask, folded[nearest].Weight, nearest, Feature.ClothLip, ClothAnatomy));
         }
         int ai = 0, bi = 0;
         while (ai < a.Length || bi < b.Length)
@@ -412,7 +418,7 @@ internal static partial class ProceduralLimbWoundGeometry
         if (!TryGenerateTissue(request, out surface, out string failure))
             return FoldFallback(diagnostic, "accessory closure: " + failure);
         surface.Vertices = surface.Vertices.Select(v => new GeneratedVertex(v.Position, v.Normal, v.Uv,
-            ClothMask, v.Weight, v.BoundarySource, Feature.ClothLip)).ToArray();
+            ClothMask, v.Weight, v.BoundarySource, Feature.ClothLip, ClothAnatomy)).ToArray();
         surface.FleshVertexCount = 0;
         diagnostic.Status = "accessory-cloth";
         return true;

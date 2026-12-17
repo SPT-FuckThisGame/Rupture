@@ -157,6 +157,8 @@ internal static partial class LimbDismembermentSystem
 		internal readonly HashSet<SourceRendererState> PrimarySources = new HashSet<SourceRendererState>();
 		internal LimbClothingProfiles.Core BodyClothCore, GibClothCore;
 
+		internal bool IsLeg => BodyPart == EBodyPart.LeftLeg || BodyPart == EBodyPart.RightLeg;
+
 		internal ProceduralLimbCutGeometry.CutSpec ToSpec(SourceRendererState source) => new ProceduralLimbCutGeometry.CutSpec
 		{
 			ProximalStart = Frame.ProximalStart,
@@ -164,7 +166,7 @@ internal static partial class LimbDismembermentSystem
 			DistalEnd = Frame.DistalEnd,
 			LimbRoot = LimbRoot,
 			Level = Level,
-			IsLeg = BodyPart == EBodyPart.LeftLeg || BodyPart == EBodyPart.RightLeg,
+			IsLeg = IsLeg,
 			Seed = Seed,
 			FractionOffset = FractionOffset,
 			SharedBodyClothCore = BodyClothCore,
@@ -966,14 +968,15 @@ internal static partial class LimbDismembermentSystem
 			{
 				item.SocketRenderer = CreateSkinnedRenderer(state.Host.transform, source, item.SocketMesh,
 					new[] { woundMaterial }, "_RPT_BloodySocket");
-				LimbSeverMaterialProvider.ApplyVariation(item.SocketRenderer, 0, newCut.Seed, gibSide: false);
+				LimbSeverMaterialProvider.ApplyVariation(item.SocketRenderer, 0, newCut.Seed, gibSide: false,
+					isLeg: newCut.IsLeg);
 			}
 			if (item.IncludeInGib)
 			{
 				item.DistalRenderer = CreateSkinnedRenderer(state.Host.transform, source, item.DistalMesh,
 					AppendMaterial(source.sharedMaterials, woundMaterial), "_RPT_DistalBakeSource");
 				LimbSeverMaterialProvider.ApplyVariation(item.DistalRenderer, source.sharedMaterials.Length,
-					newCut.Seed, gibSide: true);
+					newCut.Seed, gibSide: true, isLeg: newCut.IsLeg);
 			}
 			if (item.DebugMesh != null)
 			{

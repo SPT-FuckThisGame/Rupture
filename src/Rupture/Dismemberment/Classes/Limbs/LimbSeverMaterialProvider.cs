@@ -47,7 +47,11 @@ internal static class LimbSeverMaterialProvider
 		return true;
 	}
 
-	internal static void ApplyVariation(Renderer renderer, int materialIndex, uint seed, bool gibSide)
+	/// <summary>
+	/// Per-cut <c>_VariationOffset</c>: xy seeded texture offset, z gib side, w leg (thicker fat band in
+	/// LimbSeverSurface's cross section).
+	/// </summary>
+	internal static void ApplyVariation(Renderer renderer, int materialIndex, uint seed, bool gibSide, bool isLeg)
 	{
 		if (renderer == null || materialIndex < 0) return;
 		uint branch = seed ^ (gibSide ? 0xB5297A4Du : 0x68E31DA4u);
@@ -55,7 +59,7 @@ internal static class LimbSeverMaterialProvider
 		float y = ((branch >> 16) & 0xFFFFu) / 65535f * 17f;
 		MaterialPropertyBlock block = _variationBlock ??= new MaterialPropertyBlock();
 		renderer.GetPropertyBlock(block, materialIndex);
-		block.SetVector(VariationOffsetId, new Vector4(x, y, gibSide ? 1f : 0f, 0f));
+		block.SetVector(VariationOffsetId, new Vector4(x, y, gibSide ? 1f : 0f, isLeg ? 1f : 0f));
 		renderer.SetPropertyBlock(block, materialIndex);
 	}
 

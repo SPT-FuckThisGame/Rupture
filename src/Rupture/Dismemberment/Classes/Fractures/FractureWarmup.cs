@@ -171,6 +171,7 @@ internal static class FractureWarmup
             probe.SetVertices(vertices);
             probe.SetNormals(normals);
             probe.SetUVs(0, uv);
+            probe.SetUVs(3, uv);
             probe.SetColors(colors);
             probe.boneWeights = weights.ToArray();
             probe.bindposes = new[] { Matrix4x4.identity };
@@ -181,7 +182,7 @@ internal static class FractureWarmup
         {
             UnityEngine.Object.Destroy(probe);
         }
-        LimbSeverMaterialProvider.ApplyVariation(_renderer, 0, 1u, false);
+        LimbSeverMaterialProvider.ApplyVariation(_renderer, 0, 1u, false, false);
         LOD[] lods = _group.GetLODs();
         var renderers = new List<Renderer>(lods[0].renderers);
         renderers.Remove(_renderer);

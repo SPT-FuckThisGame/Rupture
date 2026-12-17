@@ -4,28 +4,28 @@
   "samples": [
     {
       "wounds": 1,
-      "initializationMs": 81.8361,
-      "meanFrameCpuMs": 0.0020708333333333308,
-      "p99FrameCpuMs": 0.0436,
-      "gpuReadbackWaitMs": 1.2289,
+      "initializationMs": 72.3552,
+      "meanFrameCpuMs": 0.0019233333333333294,
+      "p99FrameCpuMs": 0.046700000000000005,
+      "gpuReadbackWaitMs": 0.615,
       "allocatedBytes": 0,
       "textureBytes": 196608
     },
     {
       "wounds": 8,
-      "initializationMs": 509.9646,
-      "meanFrameCpuMs": 0.022536666666666667,
-      "p99FrameCpuMs": 0.1603,
-      "gpuReadbackWaitMs": 3.6276,
+      "initializationMs": 517.7599,
+      "meanFrameCpuMs": 0.01857666666666666,
+      "p99FrameCpuMs": 0.2404,
+      "gpuReadbackWaitMs": 2.9173,
       "allocatedBytes": 0,
       "textureBytes": 1572864
     },
     {
       "wounds": 24,
-      "initializationMs": 1506.9259000000002,
-      "meanFrameCpuMs": 0.04506499999999998,
-      "p99FrameCpuMs": 0.9912000000000001,
-      "gpuReadbackWaitMs": 11.365400000000001,
+      "initializationMs": 1507.1823000000002,
+      "meanFrameCpuMs": 0.034806666666666645,
+      "p99FrameCpuMs": 0.6222,
+      "gpuReadbackWaitMs": 14.865,
       "allocatedBytes": 0,
       "textureBytes": 4718592
     }
@@ -69,5 +69,5 @@
   "gpuSourceSha256": "8E2483BBB4AB5477A05B78BF52FD9B7908CC0D7AFDB22461878D5D1D656CF86C",
   "computeSourceSha256": "FD656C0BA3C8F27A5BF6B685FD57A386F442E4916D59BF31C5C8A735963A7BC0",
   "shaderSourceSha256": "FE529B78C2DCD3A29C7FE9E0C6329B31AFA516D7E104BA43EC92E0EA49C9469A",
-  "bundleSha256": "D2896A4FCCF2DD61BAE494F97298D56575C464D7A81BB96F37EB917E5D6AED0A"
+  "bundleSha256": "1C886E3F276C2FCE05C41B25A64BCFFD949F6ADFBC2D3DD67BD1B213F7EC3135"
 }

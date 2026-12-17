@@ -28,6 +28,7 @@ internal sealed class FractureVisual : IDisposable
         _poses = new FractureSurface.PoseSample[appearance.BoneCount];
         var vertices = new List<Vector3>(); var normals = new List<Vector3>(); var uv = new List<Vector2>();
         var colors = new List<Color>(); var weights = new List<BoneWeight>(); var triangles = new List<int>();
+        var anatomy = new List<Vector2>();
         Vector3 direction = owner.Direction, tangent = owner.Tangent, up = Vector3.Cross(direction, tangent).normalized;
         // The surface ray still chooses the covering. Ends rise only 20-30
         // degrees out of the limb axis, with the optional end facing proximally.
@@ -39,7 +40,7 @@ internal sealed class FractureVisual : IDisposable
         float halfHeight = Mathf.Max(primary.y, secondary.y) * 1.15f / owner.Scale + 0.006f / owner.Scale;
         const int sides = 20;
         // Three overlapping concentric rings plus a filled bloody center conceal the intact source.
-        AddCollar(owner.Origin, new Vector2(0.5f, 0.5f), 0.003f);
+        AddCollar(owner.Origin, new Vector2(0.5f, 0.5f), 0.003f, 1f);
         for (int ring = 0; ring < 3; ring++)
         {
             float radius = ring == 0 ? 0.45f : ring == 1 ? 0.78f : 1f;
@@ -49,7 +50,8 @@ internal sealed class FractureVisual : IDisposable
                 float irregular = 1f + Mathf.Sin(angle * 5f + (appearance.ShapeSeed & 255u)) * 0.06f;
                 float x = Mathf.Cos(angle) * radius * irregular, y = Mathf.Sin(angle) * radius * irregular;
                 AddCollar(owner.Origin + tangent * (x * halfWidth) + up * (y * halfHeight),
-                    new Vector2(x, y) * 0.5f + Vector2.one * 0.5f, ring == 1 ? 0.004f : ring == 2 ? 0.0008f : 0.003f);
+                    new Vector2(x, y) * 0.5f + Vector2.one * 0.5f, ring == 1 ? 0.004f : ring == 2 ? 0.0008f : 0.003f,
+                    1f - radius);
             }
         }
         for (int i = 0; i < sides; i++)
@@ -76,7 +78,7 @@ internal sealed class FractureVisual : IDisposable
             {
                 vertices.Add(owner.FromBone.MultiplyPoint3x4(vertex.Position));
                 normals.Add(owner.ToBone.transpose.MultiplyVector(vertex.Normal).normalized);
-                uv.Add(vertex.Uv); colors.Add(vertex.Mask); weights.Add(vertex.Weight);
+                uv.Add(vertex.Uv); colors.Add(vertex.Mask); weights.Add(vertex.Weight); anatomy.Add(vertex.Anatomy);
             }
             foreach (int index in surface.Triangles) triangles.Add(index + offset);
             BoneCount++;
@@ -96,7 +98,7 @@ internal sealed class FractureVisual : IDisposable
                 binds[owner.Bones.Length + i] = Matrix4x4.Translate(-_roots[i].Point) * owner.ToBone;
             }
             _mesh = new Mesh { name = "RPT fracture collar and rigid bone", hideFlags = HideFlags.HideAndDontSave };
-            _mesh.SetVertices(vertices); _mesh.SetNormals(normals); _mesh.SetUVs(0, uv); _mesh.SetColors(colors);
+            _mesh.SetVertices(vertices); _mesh.SetNormals(normals); _mesh.SetUVs(0, uv); _mesh.SetUVs(3, anatomy); _mesh.SetColors(colors);
             _mesh.boneWeights = weights.ToArray(); _mesh.bindposes = binds; _mesh.SetTriangles(triangles, 0); _mesh.RecalculateBounds();
             var host = new GameObject("RPT fracture") { hideFlags = HideFlags.HideAndDontSave, layer = owner.Renderer.gameObject.layer };
             host.transform.SetParent(owner.Renderer.transform, false);
@@ -106,18 +108,20 @@ internal sealed class FractureVisual : IDisposable
             Renderer.updateWhenOffscreen = owner.Renderer.updateWhenOffscreen;
             Bounds bounds = owner.Renderer.localBounds; bounds.Encapsulate(_mesh.bounds); bounds.Expand(0.1f / owner.Scale);
             Renderer.localBounds = bounds;
-            LimbSeverMaterialProvider.ApplyVariation(Renderer, 0, appearance.ShapeSeed, false);
+            LimbSeverMaterialProvider.ApplyVariation(Renderer, 0, appearance.ShapeSeed, false, appearance.IsLeg);
             _group = owner.Renderer.GetComponentInParent<LODGroup>();
             ChangeLodMembership(true);
         }
         catch { Dispose(); throw; }
 
-        void AddCollar(Vector3 ray, Vector2 texture, float lift)
+        // rimDistance is the collar's flesh-face rim distance: 0 on the outer skin edge, 1 at the centre.
+        void AddCollar(Vector3 ray, Vector2 texture, float lift, float rimDistance)
         {
             if (!owner.Raycast(ray, out var hit)) throw new InvalidOperationException("fracture collar extends beyond outer covering");
             vertices.Add(owner.FromBone.MultiplyPoint3x4(hit.Point + hit.Normal * (lift / owner.Scale)));
             normals.Add(owner.ToBone.transpose.MultiplyVector(hit.Normal).normalized);
             uv.Add(texture); colors.Add(new Color(0.92f, 0f, 0.7f, 0.85f)); weights.Add(hit.Weight);
+            anatomy.Add(new Vector2(rimDistance, ProceduralLimbWoundGeometry.AnatomyLayer.FleshFace));
         }
         void Triangle(int a, int b, int c)
         {

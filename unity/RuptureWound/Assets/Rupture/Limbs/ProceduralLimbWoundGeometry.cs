@@ -51,6 +51,20 @@ internal static partial class ProceduralLimbWoundGeometry
 		}
 	}
 
+	/// <summary>
+	/// Layer ids carried in <see cref="GeneratedVertex.Anatomy"/>.y (mesh TEXCOORD3). Zero means a source-mesh
+	/// vertex or an assembly without the channel; LimbSeverSurface then keeps its plain flesh/blood look.
+	/// </summary>
+	internal static class AnatomyLayer
+	{
+		internal const float FleshFace = 1f;
+		internal const float BoneShaft = 2f;
+		internal const float BoneEndCap = 3f;
+		internal const float Flap = 4f;
+		internal const float Cord = 5f;
+		internal const float Cloth = 6f;
+	}
+
 	internal readonly struct GeneratedVertex
 	{
 		internal readonly Vector3 Position;
@@ -61,8 +75,17 @@ internal static partial class ProceduralLimbWoundGeometry
 		internal readonly int BoundarySource;
 		internal readonly Feature Feature;
 
+		/// <summary>
+		/// Cross-section coordinates for the sever shader, uploaded as TEXCOORD3. <c>y</c> is an
+		/// <see cref="AnatomyLayer"/> id. <c>x</c> depends on the layer: flesh face = rim distance (0 at the exact
+		/// seam and outside it, 1 on the plateau); bone = normalized radius within the cross-section (1 on the
+		/// shaft and the cap rim, 0 at each cap centre, since shaft and cap share their rim vertices); flap and
+		/// cord = position along the piece (0 root, 1 tip); cloth = 0.
+		/// </summary>
+		internal readonly Vector2 Anatomy;
+
 		internal GeneratedVertex(Vector3 position, Vector3 normal, Vector2 uv, Color mask,
-			BoneWeight weight, int boundarySource, Feature feature)
+			BoneWeight weight, int boundarySource, Feature feature, Vector2 anatomy)
 		{
 			Position = position;
 			Normal = normal;
@@ -71,6 +94,7 @@ internal static partial class ProceduralLimbWoundGeometry
 			Weight = weight;
 			BoundarySource = boundarySource;
 			Feature = feature;
+			Anatomy = anatomy;
 		}
 	}
 
@@ -401,13 +425,17 @@ internal static partial class ProceduralLimbWoundGeometry
 			Vector3 shoulderNormal = (normal * 0.76f + radialNormal * 0.52f).normalized;
 			Vector3 crownNormal = (normal * 0.88f + radialNormal * 0.31f).normalized;
 			apron[index] = AddSurfaceVertex(builder, apronPosition, normal, center, axisU, axisV, radius,
-				FleshMask(0.78f, 0.30f, 0.66f, request.Seed, index), source.Weight, index, Feature.Apron, center, maximumReach);
+				FleshMask(0.78f, 0.30f, 0.66f, request.Seed, index), source.Weight, index, Feature.Apron,
+				new Vector2(0f, AnatomyLayer.FleshFace), center, maximumReach);
 			exact[index] = AddSurfaceVertex(builder, source.Position, normal, center, axisU, axisV, radius,
-				FleshMask(0.92f, 0.22f, 0.88f, request.Seed, index + 1000), source.Weight, index, Feature.ExactSeam, center, maximumReach);
+				FleshMask(0.92f, 0.22f, 0.88f, request.Seed, index + 1000), source.Weight, index, Feature.ExactSeam,
+				new Vector2(0f, AnatomyLayer.FleshFace), center, maximumReach);
 			shoulder[index] = AddSurfaceVertex(builder, shoulderPosition, shoulderNormal, center, axisU, axisV, radius,
-				FleshMask(0.76f, 0.44f, 0.72f, request.Seed, index + 2000), source.Weight, index, Feature.Mound, center, maximumReach);
+				FleshMask(0.76f, 0.44f, 0.72f, request.Seed, index + 2000), source.Weight, index, Feature.Mound,
+				new Vector2(RimDistance(shoulderPosition, center, normal, radial), AnatomyLayer.FleshFace), center, maximumReach);
 			crown[index] = AddSurfaceVertex(builder, crownPosition, crownNormal, center, axisU, axisV, radius,
-				FleshMask(0.62f, 0.68f, 0.58f, request.Seed, index + 3000), source.Weight, index, Feature.Mound, center, maximumReach);
+				FleshMask(0.62f, 0.68f, 0.58f, request.Seed, index + 3000), source.Weight, index, Feature.Mound,
+				new Vector2(RimDistance(crownPosition, center, normal, radial), AnatomyLayer.FleshFace), center, maximumReach);
 			if (index % Mathf.Max(1, count / 12) == 0)
 			{
 				moundDebug.Add(shoulderPosition);
@@ -431,7 +459,7 @@ internal static partial class ProceduralLimbWoundGeometry
 			Vector3 plateauNormal = (normal + axisU * random.Signed() * 0.08f + axisV * random.Signed() * 0.08f).normalized;
 			plateau[index] = AddSurfaceVertex(builder, position, plateauNormal, center, axisU, axisV, radius,
 				FleshMask(0.55f, 0.77f, 0.50f, request.Seed, index + 4000), averageWeight,
-				boundarySource, Feature.Mound, center, maximumReach);
+				boundarySource, Feature.Mound, new Vector2(1f, AnatomyLayer.FleshFace), center, maximumReach);
 			moundDebug.Add(position);
 		}
 		ConnectDifferentRings(builder, crown, plateau, normal);
@@ -530,7 +558,7 @@ internal static partial class ProceduralLimbWoundGeometry
 
 	private static int AddSurfaceVertex(Builder builder, Vector3 position, Vector3 normal, Vector3 center,
 		Vector3 axisU, Vector3 axisV, float radius, Color mask, BoneWeight weight, int boundarySource,
-		Feature feature, Vector3 reachCenter, float maximumReach)
+		Feature feature, Vector2 anatomy, Vector3 reachCenter, float maximumReach)
 	{
 		Vector3 facing = normal.normalized;
 		float reach = Vector3.Dot(position - reachCenter, facing);
@@ -539,7 +567,18 @@ internal static partial class ProceduralLimbWoundGeometry
 		Vector2 uv = new Vector2(Vector3.Dot(offset, axisU), Vector3.Dot(offset, axisV)) /
 			Mathf.Max(0.0001f, radius * 2f) + new Vector2(0.5f, 0.5f);
 		return builder.Add(new GeneratedVertex(position, normal.normalized, uv, mask, weight,
-			boundarySource, feature));
+			boundarySource, feature, anatomy));
+	}
+
+	/// <summary>
+	/// Rim distance of a mound ring vertex: one minus its in-plane distance from the cut centre relative to the
+	/// exact seam vertex it was built from (<paramref name="seamRadial"/>), so 0 at the seam rising inwards.
+	/// </summary>
+	private static float RimDistance(Vector3 position, Vector3 center, Vector3 normal, Vector3 seamRadial)
+	{
+		float seam = seamRadial.magnitude;
+		if (seam <= 0.000001f) return 1f;
+		return Mathf.Clamp01(1f - Vector3.ProjectOnPlane(position - center, normal).magnitude / seam);
 	}
 
 	private static void ConnectEqualRings(Builder builder, int[] inner, int[] outer, Vector3 normal)
@@ -649,17 +688,20 @@ internal static partial class ProceduralLimbWoundGeometry
 				Color mask = new Color(ring == 0 ? 0.82f : 0.20f + random.Unit() * 0.20f,
 					1f, 0.28f + random.Unit() * 0.45f, 0.32f + random.Unit() * 0.36f);
 				rings[ring][side] = AddSurfaceVertex(builder, position, radial.normalized, root, axisU, axisV,
-					limbRadius, mask, weight, 0, Feature.Bone, reachCenter, maximumReach);
+					limbRadius, mask, weight, 0, Feature.Bone, new Vector2(1f, AnatomyLayer.BoneShaft),
+					reachCenter, maximumReach);
 			}
 		}
 		bool? tubeReverse = null;
 		for (int ring = 0; ring + 1 < rings.Length; ring++)
 			tubeReverse = ConnectTubeRings(builder, rings[ring], rings[ring + 1], ringCenters[ring], ringCenters[ring + 1], tubeReverse);
 		AddRingCap(builder, rings[0], ringCenters[0] - normal * (0.0008f / scale), -normal, root, axisU, axisV,
-			limbRadius, new Color(0.72f, 1f, 0.35f, 0.45f), weight, Feature.Bone, reachCenter, maximumReach,
+			limbRadius, new Color(0.72f, 1f, 0.35f, 0.45f), weight, Feature.Bone,
+			new Vector2(0f, AnatomyLayer.BoneEndCap), reachCenter, maximumReach,
 			reverseRingWinding: !tubeReverse.GetValueOrDefault());
 		AddRingCap(builder, rings[2], ringCenters[2], normal, root, axisU, axisV, limbRadius,
-			new Color(0.38f, 1f, 0.72f, 0.34f), weight, Feature.Bone, reachCenter, maximumReach,
+			new Color(0.38f, 1f, 0.72f, 0.34f), weight, Feature.Bone,
+			new Vector2(0f, AnatomyLayer.BoneEndCap), reachCenter, maximumReach,
 			reverseRingWinding: tubeReverse.GetValueOrDefault());
 		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
 		return new BoneBuildMetrics((fractureMaximum - fractureMinimum) * scale, embeddedDepth * scale,
@@ -698,20 +740,20 @@ internal static partial class ProceduralLimbWoundGeometry
 			rootRing[side] = AddSurfaceVertex(builder, embeddedRoot + rootRadial,
 				rootRadial.normalized, center, axisU, axisV, radius,
 				FleshMask(0.86f, 0.34f, 0.82f, request.Seed, 5000 + flapIndex * 10 + side), weight, 0,
-				Feature.Flap, center, maximumReach);
+				Feature.Flap, new Vector2(0f, AnatomyLayer.Flap), center, maximumReach);
 			tipRing[side] = AddSurfaceVertex(builder, tipCenter + tipRadial,
 				tipRadial.normalized, center, axisU, axisV, radius,
 				FleshMask(0.70f, 0.58f, 0.62f, request.Seed, 5100 + flapIndex * 10 + side), weight, 0,
-				Feature.Flap, center, maximumReach);
+				Feature.Flap, new Vector2(1f, AnatomyLayer.Flap), center, maximumReach);
 		}
 		bool tubeReverse = ConnectTubeRings(builder, rootRing, tipRing, embeddedRoot, tipCenter);
 		AddRingCap(builder, rootRing, embeddedRoot - normal * (0.0008f / request.WorldScale), -normal,
 			center, axisU, axisV, radius,
-			new Color(0.84f, 0f, 0.40f, 0.74f), weight, Feature.Flap, center, maximumReach,
-			reverseRingWinding: !tubeReverse);
+			new Color(0.84f, 0f, 0.40f, 0.74f), weight, Feature.Flap, new Vector2(0f, AnatomyLayer.Flap),
+			center, maximumReach, reverseRingWinding: !tubeReverse);
 		AddRingCap(builder, tipRing, tipCenter + normal * width * 0.08f, normal, center, axisU, axisV, radius,
-			new Color(0.62f, 0f, 0.72f, 0.58f), weight, Feature.Flap, center, maximumReach,
-			reverseRingWinding: tubeReverse);
+			new Color(0.62f, 0f, 0.72f, 0.58f), weight, Feature.Flap, new Vector2(1f, AnatomyLayer.Flap),
+			center, maximumReach, reverseRingWinding: tubeReverse);
 		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
 		return embeddedDepth * request.WorldScale;
 	}
@@ -753,7 +795,7 @@ internal static partial class ProceduralLimbWoundGeometry
 				rings[ring][side] = AddSurfaceVertex(builder, path + ringRadial, ringRadial.normalized,
 					center, axisU, axisV, radius,
 					FleshMask(0.74f, 0.46f, 0.78f, request.Seed, 6000 + cordIndex * 30 + ring * 6 + side),
-					weight, 0, Feature.Cord, center, maximumReach);
+					weight, 0, Feature.Cord, new Vector2(t, AnatomyLayer.Cord), center, maximumReach);
 			}
 		}
 		bool? tubeReverse = null;
@@ -761,11 +803,11 @@ internal static partial class ProceduralLimbWoundGeometry
 			tubeReverse = ConnectTubeRings(builder, rings[ring], rings[ring + 1], ringCenters[ring], ringCenters[ring + 1], tubeReverse);
 		AddRingCap(builder, rings[0], ringCenters[0] - normal * (0.0006f / request.WorldScale), -normal,
 			center, axisU, axisV, radius,
-			new Color(0.88f, 0f, 0.46f, 0.86f), weight, Feature.Cord, center, maximumReach,
-			reverseRingWinding: !tubeReverse.GetValueOrDefault());
+			new Color(0.88f, 0f, 0.46f, 0.86f), weight, Feature.Cord, new Vector2(0f, AnatomyLayer.Cord),
+			center, maximumReach, reverseRingWinding: !tubeReverse.GetValueOrDefault());
 		AddRingCap(builder, rings[3], ringCenters[3], normal, center, axisU, axisV, radius,
-			new Color(0.58f, 0f, 0.76f, 0.63f), weight, Feature.Cord, center, maximumReach,
-			reverseRingWinding: tubeReverse.GetValueOrDefault());
+			new Color(0.58f, 0f, 0.76f, 0.63f), weight, Feature.Cord, new Vector2(1f, AnatomyLayer.Cord),
+			center, maximumReach, reverseRingWinding: tubeReverse.GetValueOrDefault());
 		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
 		return embeddedDepth * request.WorldScale;
 	}
@@ -797,12 +839,13 @@ internal static partial class ProceduralLimbWoundGeometry
 		return moundHeight * Mathf.Lerp(0.34f, 0.04f, (radius - 0.77f) / 0.23f);
 	}
 
+	/// <summary>Closes a tube ring with a fan around one new centre vertex carrying <paramref name="anatomy"/>.</summary>
 	private static void AddRingCap(Builder builder, int[] ring, Vector3 centerPosition, Vector3 facing,
 		Vector3 uvCenter, Vector3 axisU, Vector3 axisV, float radius, Color color, BoneWeight weight,
-		Feature feature, Vector3 reachCenter, float maximumReach, bool reverseRingWinding)
+		Feature feature, Vector2 anatomy, Vector3 reachCenter, float maximumReach, bool reverseRingWinding)
 	{
 		int center = AddSurfaceVertex(builder, centerPosition, facing, uvCenter, axisU, axisV, radius,
-			color, weight, 0, feature, reachCenter, maximumReach);
+			color, weight, 0, feature, anatomy, reachCenter, maximumReach);
 		for (int side = 0; side < ring.Length; side++)
 		{
 			int next = (side + 1) % ring.Length;

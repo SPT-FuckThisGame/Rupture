@@ -92,7 +92,7 @@ namespace Rupture.Dismemberment.Classes.Limbs
     {
         internal static Material Material;
         internal static bool TryGet(out Material material, out string failure) { material = Material; failure = "fixture material unavailable"; return material != null; }
-        internal static void ApplyVariation(Renderer renderer, int index, uint seed, bool gib) { }
+        internal static void ApplyVariation(Renderer renderer, int index, uint seed, bool gib, bool leg) { }
     }
 }
 namespace Rupture.Dismemberment.Classes.BloodStreams

@@ -651,7 +651,9 @@ internal static partial class ProceduralLimbCutGeometry
 				HasUv0 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv0),
 				HasUv1 = SourceHasUv(_source.Uv1),
 				HasUv2 = SourceHasUv(_source.Uv2),
-				HasUv3 = SourceHasUv(_source.Uv3),
+				// Generated wound vertices carry their anatomy layer in TEXCOORD3; the channel is otherwise
+				// unused by EFT's limb shaders, and source vertices keep zero there when the source had none.
+				HasUv3 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv3),
 				HasColors = _requiresGeneratedSurfaceAttributes || SourceHasColors
 			};
 		}
@@ -2138,7 +2140,8 @@ internal static partial class ProceduralLimbCutGeometry
 				int index = wound.ExactSeamVertexIndices[i];
 				var vertex = wound.Vertices[index];
 				wound.Vertices[index] = new ProceduralLimbWoundGeometry.GeneratedVertex(wound.ReplacementBoundary[i].Position,
-					vertex.Normal, vertex.Uv, vertex.Mask, vertex.Weight, vertex.BoundarySource, vertex.Feature);
+					vertex.Normal, vertex.Uv, vertex.Mask, vertex.Weight, vertex.BoundarySource, vertex.Feature,
+					vertex.Anatomy);
 			}
 		}
 		if (primary && !TryMoveDecalsOntoRetainedTriangles(wound, boundarySource, loop,
@@ -2159,6 +2162,8 @@ internal static partial class ProceduralLimbCutGeometry
 					Mathf.Abs(generated.Normal.z) < 0.8f ? Vector3.forward : Vector3.right).normalized;
 			vertex.Tangent = new Vector4(tangent.x, tangent.y, tangent.z, 1f);
 			vertex.Uv0 = generated.Uv;
+			// Cross-section layer for LimbSeverSurface (TEXCOORD3); source vertices keep their own channel.
+			vertex.Uv3 = generated.Anatomy;
 			vertex.Color = generated.Mask;
 			vertex.Weight = generated.Weight;
 			destination.Add(vertex);
