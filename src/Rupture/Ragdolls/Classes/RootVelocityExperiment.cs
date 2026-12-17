@@ -87,26 +87,34 @@ internal static class RootVelocityExperiment
         else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}, groundedFallDropped={record.GroundedFall}");
         return record;
     }
+    /// <summary>Reused by <see cref="IsNearGround"/> to walk the lowest body's bones without allocating per death.</summary>
+    private static readonly List<Transform> GroundProbeBones = new List<Transform>(32);
+
     /// <summary>
-    /// Whether corpse-collidable environment lies within <see cref="GroundReach"/> below the lowest ragdoll bone. Probed
-    /// geometrically because EFT's grounded flag is unreliable for exactly the characters that report bogus fall speed.
+    /// Whether corpse-collidable environment lies within <see cref="GroundReach"/> below the lowest point of the skeleton.
+    /// Probed geometrically because EFT's grounded flag is unreliable for exactly the characters that report bogus fall
+    /// speed. The ragdoll has no foot bodies, and a calf body's origin is the knee, about 0.5 m above the floor of a
+    /// standing character, so the probe starts from the lowest bone below the lowest body (the foot or toe).
     /// </summary>
     private static bool IsNearGround(CorpseRagdoll ragdoll)
     {
         int mask = ShadowRagdollWorld.LocalEnvironmentMask;
         RigidbodySpawner[] spawners = ragdoll._rigidbodySpawners;
         if (mask == 0 || spawners == null) return false;
-        bool found = false;
-        Vector3 lowest = default;
+        Transform lowestBody = null;
         foreach (RigidbodySpawner spawner in spawners)
         {
             if (spawner == null) continue;
-            Vector3 position = spawner.transform.position;
-            if (found && position.y >= lowest.y) continue;
-            lowest = position;
-            found = true;
+            Transform body = spawner.transform;
+            if (lowestBody == null || body.position.y < lowestBody.position.y) lowestBody = body;
         }
-        return found && Physics.Raycast(lowest + Vector3.up * GroundProbeLift, Vector3.down,
+        if (lowestBody == null) return false;
+        Vector3 lowest = lowestBody.position;
+        lowestBody.GetComponentsInChildren(includeInactive: true, GroundProbeBones);
+        foreach (Transform bone in GroundProbeBones)
+            if (bone.position.y < lowest.y) lowest = bone.position;
+        GroundProbeBones.Clear();
+        return Physics.Raycast(lowest + Vector3.up * GroundProbeLift, Vector3.down,
             GroundProbeLift + GroundReach, mask, QueryTriggerInteraction.Ignore);
     }
     internal static void AfterStart(Record record, Vector3 seed, bool ran)
