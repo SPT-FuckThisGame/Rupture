@@ -101,6 +101,8 @@ namespace Rupture.Dismemberment.Classes.Limbs
 				(true, LimbSeverLevel.Distal, "lower-leg")
 			};
 			uint[] seeds = { 0x10203040u, 0x55667788u, 0xC0FFEE11u };
+			// The budget is per generation; one untimed pair keeps the process's one-off JIT out of the first case.
+			TryPair(false, LimbSeverLevel.Distal, 0x0BADF00Du, false, out _, out _, out _);
 			foreach (var cut in cuts)
 				foreach (uint seed in seeds) cases.Add(RunCase(cut.Name, cut.Leg, cut.Level, seed));
 			Report report = new Report

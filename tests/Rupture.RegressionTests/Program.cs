@@ -757,7 +757,7 @@ internal static class Program
 	private static bool ValidWoundMetrics(float[] metrics, int expectedBones, int expectedDecals)
 	{
 		return metrics != null && metrics.Length >= 21 && metrics[0] > 0f && metrics[1] > 0f &&
-			metrics[2] == expectedBones && metrics[3] > 0f && metrics[4] >= 3f && metrics[4] <= 7f &&
+			metrics[2] == expectedBones && metrics[3] > 0f && metrics[4] >= 2f && metrics[4] <= 5f &&
 			metrics[5] >= 2f && metrics[5] <= 4f && metrics[6] > 0f && metrics[7] <= 0.04201f &&
 			metrics[8] == 1f && metrics[9] == expectedDecals && metrics[10] == 18f && metrics[11] > 0.0005f &&
 			metrics[12] > 0.001f && metrics[12] < metrics[6] && metrics[13] >= 0.00399f &&

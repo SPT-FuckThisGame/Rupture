@@ -46,6 +46,8 @@ namespace Rupture.StumpCapture
         [Serializable] private sealed class CaseReport
         {
             public string Name, Garment, GarmentId, Level, EffectiveLevel, Status = "Pending", Reason;
+            /// <summary>Body socket mesh size and the gib's wound submesh triangles, summed over LOD0 renderers.</summary>
+            public int SocketVertices, SocketTriangles, GibWoundTriangles, FleshVertices, FlapCount, CordCount;
             public List<string> Clothing = new List<string>();
         }
 
@@ -205,6 +207,16 @@ namespace Rupture.StumpCapture
                 work.Result = batch[index].Built;
                 if (!work.Result.TryMaterialize(out failure)) throw new InvalidOperationException("mesh upload failed: " + failure);
                 report.EffectiveLevel = work.Result.EffectiveLevel.ToString();
+                if (work.Result.BodySocket != null)
+                {
+                    report.SocketVertices += work.Result.BodySocket.vertexCount;
+                    report.SocketTriangles += (int)(work.Result.BodySocket.GetIndexCount(0) / 3);
+                }
+                if (work.Result.NewDistal != null)
+                    report.GibWoundTriangles += (int)(work.Result.NewDistal.GetIndexCount(work.Result.NewDistal.subMeshCount - 1) / 3);
+                report.FleshVertices += work.Result.FleshVertexCount;
+                report.FlapCount += work.Result.FlapCount;
+                report.CordCount += work.Result.CordCount;
                 if (work.Result.Clothing != null)
                     foreach (ProceduralLimbWoundGeometry.FoldDiagnostic diagnostic in work.Result.Clothing)
                         report.Clothing.Add(work.Fixture.Renderer + " " + diagnostic.Face + ": " + diagnostic.Status +
@@ -293,15 +305,26 @@ namespace Rupture.StumpCapture
             return item;
         }
 
+        /// <summary>
+        /// LimbSeverMaterialProvider's per-cut offset. Uses the geometry's shared function when the build has it,
+        /// so capture baselines of older sources still compile and match their own runtime.
+        /// </summary>
+        private static Vector2 SurfaceVariationOffset(uint seed, bool gibSide)
+        {
+            MethodInfo shared = typeof(ProceduralLimbWoundGeometry).GetMethod("SurfaceVariationOffset",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            if (shared != null) return (Vector2)shared.Invoke(null, new object[] { seed, gibSide });
+            uint branch = seed ^ (gibSide ? 0xB5297A4Du : 0x68E31DA4u);
+            return new Vector2((branch & 0xFFFFu) / 65535f * 17f, ((branch >> 16) & 0xFFFFu) / 65535f * 17f);
+        }
+
         /// <summary>Same per-cut offset as LimbSeverMaterialProvider.ApplyVariation.</summary>
         private static void ApplyVariation(Renderer renderer, int materialIndex, uint seed, bool gibSide, bool leg)
         {
-            uint branch = seed ^ (gibSide ? 0xB5297A4Du : 0x68E31DA4u);
-            float x = (branch & 0xFFFFu) / 65535f * 17f;
-            float y = ((branch >> 16) & 0xFFFFu) / 65535f * 17f;
+            Vector2 offset = SurfaceVariationOffset(seed, gibSide);
             var block = new MaterialPropertyBlock();
             renderer.GetPropertyBlock(block, materialIndex);
-            block.SetVector("_VariationOffset", new Vector4(x, y, gibSide ? 1f : 0f, leg ? 1f : 0f));
+            block.SetVector("_VariationOffset", new Vector4(offset.x, offset.y, gibSide ? 1f : 0f, leg ? 1f : 0f));
             renderer.SetPropertyBlock(block, materialIndex);
         }
 

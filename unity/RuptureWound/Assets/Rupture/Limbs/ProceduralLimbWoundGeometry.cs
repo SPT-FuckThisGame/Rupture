@@ -402,69 +402,81 @@ internal static partial class ProceduralLimbWoundGeometry
 		int count = request.Boundary.Length;
 		int[] apron = new int[count];
 		int[] exact = new int[count];
-		int[] shoulder = new int[count];
-		int[] crown = new int[count];
-		Vector2 shoulderOffset = new Vector2(random.Signed(), random.Signed()).normalized * radius * 0.055f;
+		Vector3[] seamRadial = new Vector3[count];
+		float[] seamDepth = new float[count];
 		Vector2 crownOffset = new Vector2(random.Signed(), random.Signed()).normalized * radius * 0.105f;
+		FaceField face = new FaceField(request, center, normal, axisU, axisV, radius, moundHeight, crownOffset, ref random);
 		List<Vector3> moundDebug = new List<Vector3>();
 		for (int index = 0; index < count; index++)
 		{
 			BoundaryVertex source = request.Boundary[index];
 			Vector3 radial = Vector3.ProjectOnPlane(source.Position - center, normal);
-			float irregular = 1f + 0.035f * Noise01(request.Seed, index, request.GibSide ? 19 : 7);
+			seamRadial[index] = radial;
 			// Selection interfaces can contain an axial edge. Flattening both ends
 			// into a plane collapses the apron into a zero-area triangle. Follow the
 			// actual seam in depth and taper that depth through the inner rings.
-			float seamDepth = Vector3.Dot(source.Position - center, normal);
+			seamDepth[index] = Vector3.Dot(source.Position - center, normal);
 			Vector3 apronPosition = source.Position + radial * (ApronScale - 1f) - normal * (ApronDepthWorld / scale);
-			Vector3 shoulderPosition = center + radial * (0.77f * irregular) +
-				axisU * shoulderOffset.x + axisV * shoulderOffset.y + normal * (seamDepth * 0.77f + moundHeight * (0.34f + 0.13f * Noise01(request.Seed, index, 31)));
-			Vector3 crownPosition = center + radial * (0.45f * irregular) +
-				axisU * crownOffset.x + axisV * crownOffset.y + normal * (seamDepth * 0.45f + moundHeight * (0.72f + 0.17f * Noise01(request.Seed, index, 47)));
-			Vector3 radialNormal = radial.sqrMagnitude > 0.000001f ? radial.normalized : normal;
-			Vector3 shoulderNormal = (normal * 0.76f + radialNormal * 0.52f).normalized;
-			Vector3 crownNormal = (normal * 0.88f + radialNormal * 0.31f).normalized;
 			apron[index] = AddSurfaceVertex(builder, apronPosition, normal, center, axisU, axisV, radius,
 				FleshMask(0.78f, 0.30f, 0.66f, request.Seed, index), source.Weight, index, Feature.Apron,
 				new Vector2(0f, AnatomyLayer.FleshFace), center, maximumReach);
 			exact[index] = AddSurfaceVertex(builder, source.Position, normal, center, axisU, axisV, radius,
 				FleshMask(0.92f, 0.22f, 0.88f, request.Seed, index + 1000), source.Weight, index, Feature.ExactSeam,
 				new Vector2(0f, AnatomyLayer.FleshFace), center, maximumReach);
-			shoulder[index] = AddSurfaceVertex(builder, shoulderPosition, shoulderNormal, center, axisU, axisV, radius,
-				FleshMask(0.76f, 0.44f, 0.72f, request.Seed, index + 2000), source.Weight, index, Feature.Mound,
-				new Vector2(RimDistance(shoulderPosition, center, normal, radial), AnatomyLayer.FleshFace), center, maximumReach);
-			crown[index] = AddSurfaceVertex(builder, crownPosition, crownNormal, center, axisU, axisV, radius,
-				FleshMask(0.62f, 0.68f, 0.58f, request.Seed, index + 3000), source.Weight, index, Feature.Mound,
-				new Vector2(RimDistance(crownPosition, center, normal, radial), AnatomyLayer.FleshFace), center, maximumReach);
-			if (index % Mathf.Max(1, count / 12) == 0)
-			{
-				moundDebug.Add(shoulderPosition);
-				moundDebug.Add(crownPosition);
-			}
 		}
 		if (!request.OmitApron) ConnectEqualRings(builder, apron, exact, normal);
-		ConnectEqualRings(builder, exact, shoulder, normal);
-		ConnectEqualRings(builder, shoulder, crown, normal);
 
-		int plateauCount = Mathf.Clamp(count / 3, 5, 8);
-		int[] plateau = new int[plateauCount];
-		for (int index = 0; index < plateauCount; index++)
+		// Face grid: a rolled skin lip just inside the seam, then rings inward over the lobed muscle face.
+		// Inner rings resample the seam by fraction, so ring j of n starts at the same boundary phase.
+		int[] previous = exact;
+		for (int ring = 0; ring < FaceRingFractions.Length; ring++)
 		{
-			float angle = Mathf.PI * 2f * index / plateauCount;
-			float plateauRadius = radius * (0.16f + random.Unit() * 0.055f);
-			float height = moundHeight * (0.91f + random.Signed() * 0.09f);
-			Vector3 position = center + axisU * (crownOffset.x + Mathf.Cos(angle) * plateauRadius) +
-				axisV * (crownOffset.y + Mathf.Sin(angle) * plateauRadius) + normal * height;
-			int boundarySource = Mathf.FloorToInt((float)index * count / plateauCount) % count;
-			Vector3 plateauNormal = (normal + axisU * random.Signed() * 0.08f + axisV * random.Signed() * 0.08f).normalized;
-			plateau[index] = AddSurfaceVertex(builder, position, plateauNormal, center, axisU, axisV, radius,
-				FleshMask(0.55f, 0.77f, 0.50f, request.Seed, index + 4000), averageWeight,
-				boundarySource, Feature.Mound, new Vector2(1f, AnatomyLayer.FleshFace), center, maximumReach);
-			moundDebug.Add(position);
+			int ringCount = ring < 2 ? count : Mathf.Max(FaceRingMinimumCounts[ring],
+				Mathf.RoundToInt(count * FaceRingDensities[ring]));
+			int[] current = new int[ringCount];
+			for (int index = 0; index < ringCount; index++)
+			{
+				float phase = (float)index * count / ringCount;
+				int a = Mathf.FloorToInt(phase) % count;
+				int b = (a + 1) % count;
+				float t = phase - Mathf.Floor(phase);
+				int nearest = t < 0.5f ? a : b;
+				Vector3 radial = Vector3.Lerp(seamRadial[a], seamRadial[b], t);
+				float depth = Mathf.Lerp(seamDepth[a], seamDepth[b], t);
+				float fraction = FaceRingFractions[ring];
+				float extra = 0f;
+				if (ring == 0 && Noise01(request.Seed, index, request.GibSide ? 61 : 53) > 0.45f)
+				{
+					// Ragged notch: the lip tears back inwards and sinks a little.
+					fraction = 0.955f;
+					extra = -0.0007f / scale;
+				}
+				else if (ring >= 2) fraction *= 1f + 0.035f * Noise01(request.Seed, index + ring * 977, request.GibSide ? 19 : 7);
+				Vector3 position = face.Point(radial, depth, fraction, extra);
+				BoneWeight weight = ring < 2 ? request.Boundary[nearest].Weight :
+					LerpWeights(request.Boundary[a].Weight, request.Boundary[b].Weight, t);
+				Vector4 tone = FaceRingTones[ring];
+				// Faces are added with the cut normal (reach is limited along the cut axis) and
+				// receive smooth surface normals once the grid is complete.
+				current[index] = AddSurfaceVertex(builder, position, normal, center, axisU, axisV, radius,
+					FleshMask(tone.x, tone.y, tone.z, request.Seed, index + 2000 + ring * 1000), weight, nearest,
+					Feature.Mound, new Vector2(RimDistance(position, center, normal, radial), AnatomyLayer.FleshFace),
+					center, maximumReach);
+				if (index % Mathf.Max(1, ringCount / 12) == 0) moundDebug.Add(position);
+			}
+			if (previous.Length == current.Length) ConnectEqualRings(builder, previous, current, normal);
+			else ConnectDifferentRings(builder, previous, current, normal);
+			previous = current;
 		}
-		ConnectDifferentRings(builder, crown, plateau, normal);
-		for (int index = 1; index + 1 < plateau.Length; index++)
-			builder.Triangle(plateau[0], plateau[index], plateau[index + 1], normal);
+		int[] plateau = previous;
+		Vector3 hubPosition = face.Point(Vector3.zero, 0f, 0f, 0f);
+		int hub = AddSurfaceVertex(builder, hubPosition, normal, center, axisU, axisV, radius,
+			FleshMask(0.55f, 0.77f, 0.50f, request.Seed, 4000), averageWeight, 0, Feature.Mound,
+			new Vector2(1f, AnatomyLayer.FleshFace), center, maximumReach);
+		moundDebug.Add(hubPosition);
+		for (int index = 0; index < plateau.Length; index++)
+			builder.Triangle(hub, plateau[index], plateau[(index + 1) % plateau.Length], normal);
+		SmoothFaceNormals(builder, normal);
 
 		int fleshVertices = builder.Vertices.Count;
 		List<Vector3> boneRoots = new List<Vector3>();
@@ -495,17 +507,17 @@ internal static partial class ProceduralLimbWoundGeometry
 				minimumAdornmentEmbed = Mathf.Min(minimumAdornmentEmbed, bone.EmbeddedDepthWorld);
 				boneRadii.Add(bone.RadiiWorld);
 			}
-			flapCount = random.Range(3, 8);
+			flapCount = random.Range(2, 6);
 			for (int index = 0; index < flapCount; index++)
 				minimumAdornmentEmbed = Mathf.Min(minimumAdornmentEmbed,
-					AddFlap(builder, request, ref random, center, normal, axisU, axisV, radius, moundHeight,
-						averageWeight, index, flapCount, maximumReach));
+					AddFlap(builder, request, ref random, face, seamRadial, seamDepth, center, normal, axisU, axisV,
+						radius, averageWeight, index, flapCount, maximumReach));
 
 			cordCount = random.Range(2, 5);
 			for (int index = 0; index < cordCount; index++)
 				minimumAdornmentEmbed = Mathf.Min(minimumAdornmentEmbed,
-					AddCord(builder, request, ref random, center, normal, axisU, axisV, radius, moundHeight,
-						averageWeight, index, cordCount, maximumReach));
+					AddCord(builder, request, ref random, face, seamRadial, seamDepth, boneRoots, center, normal,
+						axisU, axisV, radius, averageWeight, index, cordCount, maximumReach));
 		}
 
 		if (!ValidateFiniteAndNondegenerate(builder, out failure)) return false;
@@ -708,108 +720,377 @@ internal static partial class ProceduralLimbWoundGeometry
 			exposedReach * scale, radiiWorld);
 	}
 
-	private static float AddFlap(Builder builder, Request request, ref DeterministicRandom random,
-		Vector3 center, Vector3 normal, Vector3 axisU, Vector3 axisV, float radius, float moundHeight,
-		BoneWeight weight, int flapIndex, int flapCount, float maximumReach)
+	/// <summary>
+	/// A torn tissue ribbon: a thin, closed, double-sided strip rooted a few millimetres inside the rim that
+	/// rises out of the face, curls over the skin lip and droops down the outside of the limb (or, inside a
+	/// garment opening, only just over the edge). Skin ribbons carry skin on their convex side and muscle on
+	/// the other, with fat along the torn edges. Returns the embedded root depth in world units.
+	/// </summary>
+	private static float AddFlap(Builder builder, Request request, ref DeterministicRandom random, FaceField face,
+		Vector3[] seamRadial, float[] seamDepth, Vector3 center, Vector3 normal, Vector3 axisU, Vector3 axisV,
+		float radius, BoneWeight weight, int flapIndex, int flapCount, float maximumReach)
 	{
 		int rangeStart = builder.Triangles.Count;
-		float angle = Mathf.PI * 2f * (flapIndex + random.Unit() * 0.65f) / flapCount;
-		Vector3 radialDirection = axisU * Mathf.Cos(angle) + axisV * Mathf.Sin(angle);
-		Vector3 tangent = Vector3.Cross(normal, radialDirection).normalized;
-		float rootRadius = radius * Mathf.Lerp(0.60f, 0.88f, random.Unit());
-		float width = Mathf.Clamp(radius * Mathf.Lerp(0.08f, 0.16f, random.Unit()), 0.002f / request.WorldScale, radius * 0.22f);
-		float surfaceHeight = EstimateMoundSurfaceHeight(moundHeight, rootRadius / Mathf.Max(0.0001f, radius));
-		float embeddedDepth = Mathf.Clamp(width * 1.15f, 0.005f / request.WorldScale, 0.012f / request.WorldScale);
-		Vector3 surfaceRoot = center + radialDirection * rootRadius + normal * surfaceHeight;
-		Vector3 embeddedRoot = surfaceRoot - normal * embeddedDepth;
-		float availableReach = Mathf.Max(0.005f / request.WorldScale,
-			maximumReach - surfaceHeight - 0.002f / request.WorldScale);
-		float length = Mathf.Min(availableReach,
-			Mathf.Min(maximumReach * 0.62f, radius * Mathf.Lerp(0.24f, 0.50f, random.Unit())));
-		Vector3 tipCenter = surfaceRoot + normal * length + tangent * random.Signed() * width * 0.45f +
-			radialDirection * random.Signed() * width * 0.22f;
-		int[] rootRing = new int[6];
-		int[] tipRing = new int[6];
-		for (int side = 0; side < 6; side++)
+		float mm = 0.001f / request.WorldScale;
+		int count = seamRadial.Length;
+		int seamIndex = Mathf.FloorToInt((flapIndex + random.Unit() * 0.7f) / flapCount * count) % count;
+		Vector3 radial = seamRadial[seamIndex];
+		float seam = Mathf.Max(radial.magnitude, mm);
+		Vector3 outward = radial / seam;
+		Vector3 around = Vector3.Cross(normal, outward).normalized;
+		float depth = seamDepth[seamIndex];
+		float length = Mathf.Lerp(10f, 18f, random.Unit()) * mm;
+		float halfWidth = Mathf.Lerp(5f, 9f, random.Unit()) * mm;
+		float halfThickness = Mathf.Lerp(0.7f, 1.2f, random.Unit()) * mm;
+		float embed = 5f * mm;
+		float side = random.Signed();
+		bool skin = random.Unit() < 0.6f;
+		float rootFraction = 1f - Mathf.Clamp(Mathf.Lerp(4f, 8f, random.Unit()) * mm / seam, 0.05f, 0.2f);
+		Vector3[] controls = new Vector3[5];
+		controls[0] = face.Point(radial, depth, rootFraction, 0f) - normal * embed;
+		controls[1] = face.Point(radial, depth, Mathf.Lerp(rootFraction, 1f, 0.55f), 0f) + normal * (halfThickness * 1.1f);
+		if (!request.OmitApron)
 		{
-			float a = Mathf.PI * 2f * side / 6f;
-			Vector3 rootRadial = tangent * (Mathf.Cos(a) * width) + radialDirection * (Mathf.Sin(a) * width * 0.55f);
-			float tipIrregularity = 0.82f + random.Unit() * 0.28f;
-			Vector3 tipRadial = (tangent * (Mathf.Cos(a) * width * 0.42f) +
-				radialDirection * (Mathf.Sin(a) * width * 0.23f)) * tipIrregularity;
-			rootRing[side] = AddSurfaceVertex(builder, embeddedRoot + rootRadial,
-				rootRadial.normalized, center, axisU, axisV, radius,
-				FleshMask(0.86f, 0.34f, 0.82f, request.Seed, 5000 + flapIndex * 10 + side), weight, 0,
-				Feature.Flap, new Vector2(0f, AnatomyLayer.Flap), center, maximumReach);
-			tipRing[side] = AddSurfaceVertex(builder, tipCenter + tipRadial,
-				tipRadial.normalized, center, axisU, axisV, radius,
-				FleshMask(0.70f, 0.58f, 0.62f, request.Seed, 5100 + flapIndex * 10 + side), weight, 0,
-				Feature.Flap, new Vector2(1f, AnatomyLayer.Flap), center, maximumReach);
+			float hanging = Mathf.Max(5f * mm, length - (seam * (1f - rootFraction) + 3f * mm));
+			// Over the lip, then hanging close along the outside of the limb.
+			controls[2] = center + radial + outward * (1.2f * mm) + normal * (depth + 1.7f * mm);
+			controls[3] = center + radial + outward * (2.2f * mm) + normal * (depth - hanging * 0.45f) +
+				around * (side * hanging * 0.12f);
+			controls[4] = center + radial + outward * (2.4f * mm) + normal * (depth - hanging * 0.9f) +
+				around * (side * hanging * 0.22f);
 		}
-		bool tubeReverse = ConnectTubeRings(builder, rootRing, tipRing, embeddedRoot, tipCenter);
-		AddRingCap(builder, rootRing, embeddedRoot - normal * (0.0008f / request.WorldScale), -normal,
-			center, axisU, axisV, radius,
-			new Color(0.84f, 0f, 0.40f, 0.74f), weight, Feature.Flap, new Vector2(0f, AnatomyLayer.Flap),
-			center, maximumReach, reverseRingWinding: !tubeReverse);
-		AddRingCap(builder, tipRing, tipCenter + normal * width * 0.08f, normal, center, axisU, axisV, radius,
-			new Color(0.62f, 0f, 0.72f, 0.58f), weight, Feature.Flap, new Vector2(1f, AnatomyLayer.Flap),
-			center, maximumReach, reverseRingWinding: tubeReverse);
-		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
-		return embeddedDepth * request.WorldScale;
-	}
-
-	private static float AddCord(Builder builder, Request request, ref DeterministicRandom random,
-		Vector3 center, Vector3 normal, Vector3 axisU, Vector3 axisV, float radius, float moundHeight,
-		BoneWeight weight, int cordIndex, int cordCount, float maximumReach)
-	{
-		int rangeStart = builder.Triangles.Count;
-		float angle = Mathf.PI * 2f * (cordIndex + random.Unit() * 0.75f) / cordCount;
-		Vector3 radial = axisU * Mathf.Cos(angle) + axisV * Mathf.Sin(angle);
-		Vector3 tangent = Vector3.Cross(normal, radial).normalized;
-		float rootRadius = radius * Mathf.Lerp(0.22f, 0.56f, random.Unit());
-		float cordRadius = Mathf.Clamp(radius * Mathf.Lerp(0.025f, 0.055f, random.Unit()),
-			0.0012f / request.WorldScale, 0.0045f / request.WorldScale);
-		float surfaceHeight = EstimateMoundSurfaceHeight(moundHeight, rootRadius / Mathf.Max(0.0001f, radius));
-		float embeddedDepth = Mathf.Clamp(cordRadius * 2f, 0.004f / request.WorldScale, 0.010f / request.WorldScale);
-		Vector3 surfaceRoot = center + radial * rootRadius + normal * surfaceHeight;
-		Vector3 embeddedRoot = surfaceRoot - normal * embeddedDepth;
-		float availableReach = Mathf.Max(0.005f / request.WorldScale,
-			maximumReach - surfaceHeight - 0.002f / request.WorldScale);
-		float length = Mathf.Min(availableReach,
-			Mathf.Min(maximumReach * 0.82f, Mathf.Lerp(0.012f, 0.032f, random.Unit()) / request.WorldScale));
-		int[][] rings = new int[4][];
-		Vector3[] ringCenters = new Vector3[4];
-		for (int ring = 0; ring < rings.Length; ring++)
+		else
 		{
-			float t = ring / 3f;
-			Vector3 path = Vector3.Lerp(embeddedRoot, surfaceRoot + normal * length, t) +
-				tangent * length * 0.24f * Mathf.Sin(t * Mathf.PI) +
-				radial * length * 0.12f * t * random.Signed();
-			ringCenters[ring] = path;
-			float taper = Mathf.Lerp(1f, 0.34f, t);
-			rings[ring] = new int[6];
-			for (int side = 0; side < 6; side++)
+			// Inside a garment opening the cloth lip sits just outside the rim: curl over the edge and stop.
+			controls[2] = center + radial * 0.995f + normal * (depth + 2.2f * mm);
+			controls[3] = center + radial + outward * (1.2f * mm) + normal * (depth + 0.4f * mm) + around * (side * 1.5f * mm);
+			controls[4] = center + radial + outward * (1.8f * mm) + normal * (depth - 2.5f * mm) + around * (side * 3f * mm);
+		}
+
+		const int rings = 7;
+		const int sides = 6;
+		int[][] ring = new int[rings][];
+		Vector3[] ringCenters = new Vector3[rings];
+		for (int index = 0; index < rings; index++)
+			ringCenters[index] = CatmullRom(controls, index / (rings - 1f));
+		Vector4 tone = skin ? new Vector4(0.78f, 0.36f, 0.72f, 0f) : new Vector4(0.84f, 0.42f, 0.80f, 0f);
+		for (int index = 0; index < rings; index++)
+		{
+			float u = index / (rings - 1f);
+			Vector3 tangent = (ringCenters[Mathf.Min(rings - 1, index + 1)] - ringCenters[Mathf.Max(0, index - 1)]).normalized;
+			// Twist about the path (Rodrigues; Quaternion.AngleAxis is a native call outside the player).
+			Vector3 flat = Vector3.ProjectOnPlane(around, tangent).normalized;
+			float twist = side * u * 12f * Mathf.Deg2Rad;
+			Vector3 width = flat * Mathf.Cos(twist) + Vector3.Cross(tangent, flat) * Mathf.Sin(twist);
+			Vector3 thickness = Vector3.Cross(tangent, width).normalized;
+			float ragged = index == 0 ? 1f : Mathf.Lerp(0.72f, 1.22f, random.Unit());
+			float w = halfWidth * ragged * Mathf.Lerp(1f, 0.6f, u * u);
+			float t = halfThickness * Mathf.Lerp(1f, 0.65f, u);
+			ring[index] = new int[sides];
+			for (int corner = 0; corner < sides; corner++)
 			{
-				float a = Mathf.PI * 2f * side / 6f;
-				Vector3 ringRadial = axisU * Mathf.Cos(a) * cordRadius * taper + axisV * Mathf.Sin(a) * cordRadius * taper;
-				rings[ring][side] = AddSurfaceVertex(builder, path + ringRadial, ringRadial.normalized,
-					center, axisU, axisV, radius,
-					FleshMask(0.74f, 0.46f, 0.78f, request.Seed, 6000 + cordIndex * 30 + ring * 6 + side),
-					weight, 0, Feature.Cord, new Vector2(t, AnatomyLayer.Cord), center, maximumReach);
+				// Lens-shaped section: two torn edges, two vertices on each face.
+				float across = corner == 0 ? -1f : corner == 3 ? 1f : corner == 1 || corner == 5 ? -0.35f : 0.35f;
+				float up = corner == 1 || corner == 2 ? 1f : corner == 4 || corner == 5 ? -1f : 0f;
+				Vector3 position = ringCenters[index] + width * (across * w) + thickness * (up * t);
+				Vector3 vertexNormal = up != 0f ? thickness * up : width * across;
+				float rim = skin ? (up > 0f ? 0f : up < 0f ? 0.55f : 0.1f) : (up == 0f ? 0.5f : 0.6f);
+				ring[index][corner] = AddFreeVertex(builder, position, vertexNormal, normal, center, axisU, axisV,
+					radius, FleshMask(tone.x, tone.y, tone.z, request.Seed, 5000 + flapIndex * 50 + index * sides + corner),
+					weight, seamIndex, Feature.Flap, new Vector2(rim, AnatomyLayer.FleshFace), maximumReach);
 			}
 		}
-		bool? tubeReverse = null;
-		for (int ring = 0; ring + 1 < rings.Length; ring++)
-			tubeReverse = ConnectTubeRings(builder, rings[ring], rings[ring + 1], ringCenters[ring], ringCenters[ring + 1], tubeReverse);
-		AddRingCap(builder, rings[0], ringCenters[0] - normal * (0.0006f / request.WorldScale), -normal,
-			center, axisU, axisV, radius,
-			new Color(0.88f, 0f, 0.46f, 0.86f), weight, Feature.Cord, new Vector2(0f, AnatomyLayer.Cord),
-			center, maximumReach, reverseRingWinding: !tubeReverse.GetValueOrDefault());
-		AddRingCap(builder, rings[3], ringCenters[3], normal, center, axisU, axisV, radius,
-			new Color(0.58f, 0f, 0.76f, 0.63f), weight, Feature.Cord, new Vector2(1f, AnatomyLayer.Cord),
-			center, maximumReach, reverseRingWinding: tubeReverse.GetValueOrDefault());
+		bool? reverse = null;
+		for (int index = 0; index + 1 < rings; index++)
+			reverse = ConnectTubeRings(builder, ring[index], ring[index + 1], ringCenters[index], ringCenters[index + 1], reverse);
+		Vector3 rootFacing = (ringCenters[0] - ringCenters[1]).normalized;
+		Vector3 tipFacing = (ringCenters[rings - 1] - ringCenters[rings - 2]).normalized;
+		AddRingCap(builder, ring[0], ringCenters[0] + rootFacing * (0.3f * mm), rootFacing, center, axisU, axisV, radius,
+			new Color(0.84f, 0f, 0.40f, 0.74f), weight, Feature.Flap, new Vector2(0.6f, AnatomyLayer.FleshFace),
+			center, maximumReach, reverseRingWinding: !reverse.GetValueOrDefault());
+		AddRingCap(builder, ring[rings - 1], ringCenters[rings - 1] + tipFacing * (0.4f * mm), tipFacing, center, axisU, axisV,
+			radius, new Color(0.70f, 0f, 0.66f, 0.62f), weight, Feature.Flap, new Vector2(0.3f, AnatomyLayer.FleshFace),
+			center, maximumReach, reverseRingWinding: reverse.GetValueOrDefault());
 		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
-		return embeddedDepth * request.WorldScale;
+		return embed * request.WorldScale;
+	}
+
+	/// <summary>
+	/// A cut vessel or tendon end: a short closed stub standing at most a few millimetres proud of the face,
+	/// placed on a fascia border of the shader's compartments and clear of the bones. Vessels carry anatomy x
+	/// 0.6 on their walls rising to 1 at the end-cap centre (LimbSeverSurface draws the lumen); tendons 0.15/0.3.
+	/// Returns the embedded root depth in world units.
+	/// </summary>
+	private static float AddCord(Builder builder, Request request, ref DeterministicRandom random, FaceField face,
+		Vector3[] seamRadial, float[] seamDepth, List<Vector3> boneRoots, Vector3 center, Vector3 normal,
+		Vector3 axisU, Vector3 axisV, float radius, BoneWeight weight, int cordIndex, int cordCount, float maximumReach)
+	{
+		int rangeStart = builder.Triangles.Count;
+		float mm = 0.001f / request.WorldScale;
+		int count = seamRadial.Length;
+		bool vessel = random.Unit() < 0.6f;
+		float stubRadius = Mathf.Lerp(vessel ? 1.4f : 1.2f, vessel ? 2.6f : 2.2f, random.Unit()) * mm;
+		float clearance = (request.IsLeg ? 0.022f : 0.016f) / request.WorldScale + stubRadius;
+		Vector3 bestRadial = seamRadial[0];
+		float bestDepth = seamDepth[0], bestFraction = 0.5f, bestScore = float.PositiveInfinity;
+		for (int attempt = 0; attempt < 10; attempt++)
+		{
+			int seamIndex = Mathf.FloorToInt((cordIndex + random.Unit()) / cordCount * count) % count;
+			float fraction = Mathf.Lerp(0.28f, 0.72f, random.Unit());
+			Vector3 point = face.Point(seamRadial[seamIndex], seamDepth[seamIndex], fraction, 0f);
+			float score = face.FasciaBorder(point);
+			foreach (Vector3 bone in boneRoots)
+				if (Vector3.ProjectOnPlane(point - bone, normal).magnitude < clearance) score += 10f;
+			if (score >= bestScore) continue;
+			bestScore = score;
+			bestRadial = seamRadial[seamIndex];
+			bestDepth = seamDepth[seamIndex];
+			bestFraction = fraction;
+		}
+		Vector3 surface = face.Point(bestRadial, bestDepth, bestFraction, 0f);
+		Vector3 axis = (normal + axisU * (random.Signed() * 0.22f) + axisV * (random.Signed() * 0.22f)).normalized;
+		float proud = Mathf.Lerp(1.5f, vessel ? 3.5f : 4.5f, random.Unit()) * mm;
+		float embed = 5f * mm;
+		Vector3 spread = Vector3.ProjectOnPlane(axisU * random.Signed() + axisV * random.Signed(), axis);
+		Vector3 major = spread.sqrMagnitude > 0.000001f ? spread.normalized : Vector3.ProjectOnPlane(axisU, axis).normalized;
+		Vector3 minor = Vector3.Cross(axis, major).normalized;
+		float flatten = vessel ? 0.85f : 0.55f;
+		Vector3[] ringCenters = { surface - axis * embed, surface - axis * (0.5f * mm), surface + axis * proud };
+		float[] ringScale = { 1f, 1.06f, vessel ? 0.95f : 0.8f };
+		float wall = vessel ? 0.6f : 0.15f;
+		const int sides = 6;
+		int[][] rings = new int[ringCenters.Length][];
+		for (int ring = 0; ring < rings.Length; ring++)
+		{
+			rings[ring] = new int[sides];
+			for (int corner = 0; corner < sides; corner++)
+			{
+				float angle = Mathf.PI * 2f * corner / sides;
+				float jag = ring == 2 ? Mathf.Lerp(0.85f, 1.1f, random.Unit()) : 1f;
+				Vector3 offset = (major * Mathf.Cos(angle) + minor * (Mathf.Sin(angle) * flatten)) *
+					(stubRadius * ringScale[ring] * jag);
+				rings[ring][corner] = AddFreeVertex(builder, ringCenters[ring] + offset, offset.normalized, normal, center,
+					axisU, axisV, radius, FleshMask(0.70f, 0.40f, 0.82f, request.Seed, 6000 + cordIndex * 30 + ring * sides + corner),
+					weight, 0, Feature.Cord, new Vector2(wall, AnatomyLayer.Cord), maximumReach);
+			}
+		}
+		bool? reverse = null;
+		for (int ring = 0; ring + 1 < rings.Length; ring++)
+			reverse = ConnectTubeRings(builder, rings[ring], rings[ring + 1], ringCenters[ring], ringCenters[ring + 1], reverse);
+		AddRingCap(builder, rings[0], ringCenters[0] - axis * (0.3f * mm), -axis, center, axisU, axisV, radius,
+			new Color(0.88f, 0f, 0.46f, 0.86f), weight, Feature.Cord, new Vector2(wall, AnatomyLayer.Cord),
+			center, maximumReach, reverseRingWinding: !reverse.GetValueOrDefault());
+		// Vessel ends dip into their lumen; tendon ends dome slightly.
+		AddRingCap(builder, rings[2], ringCenters[2] + axis * ((vessel ? -0.4f : 0.35f) * mm), axis, center, axisU, axisV,
+			radius, new Color(0.50f, 0f, 0.60f, 0.80f), weight, Feature.Cord,
+			new Vector2(vessel ? 1f : 0.3f, AnatomyLayer.Cord), center, maximumReach,
+			reverseRingWinding: reverse.GetValueOrDefault());
+		builder.ClosedRanges.Add((rangeStart, builder.Triangles.Count));
+		return embed * request.WorldScale;
+	}
+
+	/// <summary>
+	/// Adds a free-standing decoration vertex: <paramref name="vertexNormal"/> shades it, while the adornment reach
+	/// is limited along the cut normal (a radial vertex normal would misread the limb radius as reach).
+	/// </summary>
+	private static int AddFreeVertex(Builder builder, Vector3 position, Vector3 vertexNormal, Vector3 cutNormal,
+		Vector3 center, Vector3 axisU, Vector3 axisV, float radius, Color mask, BoneWeight weight, int boundarySource,
+		Feature feature, Vector2 anatomy, float maximumReach)
+	{
+		float reach = Vector3.Dot(position - center, cutNormal);
+		if (reach > maximumReach) position -= cutNormal * (reach - maximumReach);
+		Vector3 offset = position - center;
+		Vector2 uv = new Vector2(Vector3.Dot(offset, axisU), Vector3.Dot(offset, axisV)) /
+			Mathf.Max(0.0001f, radius * 2f) + new Vector2(0.5f, 0.5f);
+		Vector3 shading = vertexNormal.sqrMagnitude > 0.000001f ? vertexNormal.normalized : cutNormal;
+		return builder.Add(new GeneratedVertex(position, shading, uv, mask, weight, boundarySource, feature, anatomy));
+	}
+
+	/// <summary>Centripetal-free uniform Catmull-Rom through <paramref name="points"/> at <paramref name="t"/> in 0..1.</summary>
+	private static Vector3 CatmullRom(Vector3[] points, float t)
+	{
+		float scaled = Mathf.Clamp01(t) * (points.Length - 1);
+		int segment = Mathf.Min(points.Length - 2, Mathf.FloorToInt(scaled));
+		float u = scaled - segment;
+		Vector3 p0 = points[Mathf.Max(0, segment - 1)], p1 = points[segment];
+		Vector3 p2 = points[segment + 1], p3 = points[Mathf.Min(points.Length - 1, segment + 2)];
+		return 0.5f * (2f * p1 + (p2 - p0) * u + (2f * p0 - 5f * p1 + 4f * p2 - p3) * (u * u) +
+			(3f * p1 - p0 - 3f * p2 + p3) * (u * u * u));
+	}
+
+	/// <summary>Replaces every mound vertex normal with the area-weighted average of the face triangles built so far.</summary>
+	private static void SmoothFaceNormals(Builder builder, Vector3 normal)
+	{
+		Vector3[] sums = new Vector3[builder.Vertices.Count];
+		for (int index = 0; index + 2 < builder.Triangles.Count; index += 3)
+		{
+			int a = builder.Triangles[index], b = builder.Triangles[index + 1], c = builder.Triangles[index + 2];
+			Vector3 area = Vector3.Cross(builder.Vertices[b].Position - builder.Vertices[a].Position,
+				builder.Vertices[c].Position - builder.Vertices[a].Position);
+			sums[a] += area; sums[b] += area; sums[c] += area;
+		}
+		for (int index = 0; index < sums.Length; index++)
+		{
+			GeneratedVertex vertex = builder.Vertices[index];
+			if (vertex.Feature != Feature.Mound || sums[index].sqrMagnitude < 1e-20f) continue;
+			Vector3 smooth = sums[index].normalized;
+			if (Vector3.Dot(smooth, normal) < 0.2f) smooth = Vector3.Lerp(normal, smooth, 0.5f).normalized;
+			builder.Vertices[index] = new GeneratedVertex(vertex.Position, smooth, vertex.Uv, vertex.Mask, vertex.Weight,
+				vertex.BoundarySource, vertex.Feature, vertex.Anatomy);
+		}
+	}
+
+	/// <summary>Cut-plane fractions of the face rings: rolled skin lip, retracted muscle edge, then the lobed face.</summary>
+	private static readonly float[] FaceRingFractions = { 0.985f, 0.92f, 0.76f, 0.56f, 0.34f };
+	/// <summary>Ring vertex counts relative to the seam; the two rim rings follow the seam one to one.</summary>
+	private static readonly float[] FaceRingDensities = { 1f, 1f, 0.75f, 0.55f, 0.38f };
+	private static readonly int[] FaceRingMinimumCounts = { 0, 0, 12, 10, 8 };
+	/// <summary>FleshMask blood, clot and wetness per face ring.</summary>
+	private static readonly Vector4[] FaceRingTones =
+	{
+		new Vector4(0.90f, 0.24f, 0.86f), new Vector4(0.80f, 0.38f, 0.76f), new Vector4(0.74f, 0.48f, 0.70f),
+		new Vector4(0.64f, 0.64f, 0.60f), new Vector4(0.56f, 0.75f, 0.52f)
+	};
+
+	/// <summary>
+	/// Per-cut <c>_VariationOffset.xy</c> of LimbSeverSurface. The plugin's material provider applies it and the
+	/// face lobes reproduce the shader's fascia cells from it, so grooves follow the painted compartments.
+	/// </summary>
+	internal static Vector2 SurfaceVariationOffset(uint seed, bool gibSide)
+	{
+		uint branch = seed ^ (gibSide ? 0xB5297A4Du : 0x68E31DA4u);
+		return new Vector2((branch & 0xFFFFu) / 65535f * 17f, ((branch >> 16) & 0xFFFFu) / 65535f * 17f);
+	}
+
+	/// <summary>
+	/// Height field of the flesh face: the legacy dome profile, a rolled skin lip with the muscle standing
+	/// slightly proud of it, and seeded muscle lobes split by grooves on the shader's fascia cells. Lobes fade
+	/// out towards the rim and around the bone roots so bones and seam keep their contracts.
+	/// </summary>
+	private sealed class FaceField
+	{
+		/// <summary>LimbSeverSurface <c>_CompartmentScale</c> default.</summary>
+		private const float CompartmentScale = 2.4f;
+		private readonly Vector3 _center, _normal, _axisU, _axisV;
+		private readonly float _radius, _moundHeight, _lobeAmplitude, _grooveDepth, _roll, _step;
+		private readonly Vector2 _crownOffset, _variation;
+		private readonly Vector2[] _boneRoots;
+		private readonly float[] _boneClearance;
+
+		internal FaceField(Request request, Vector3 center, Vector3 normal, Vector3 axisU, Vector3 axisV, float radius,
+			float moundHeight, Vector2 crownOffset, ref DeterministicRandom random)
+		{
+			float mm = 0.001f / request.WorldScale;
+			_center = center; _normal = normal; _axisU = axisU; _axisV = axisV;
+			_radius = radius; _moundHeight = moundHeight; _crownOffset = crownOffset;
+			_lobeAmplitude = Mathf.Lerp(3f, 6f, random.Unit()) * mm;
+			_grooveDepth = Mathf.Lerp(2.5f, 4f, random.Unit()) * mm;
+			_roll = Mathf.Lerp(0.8f, 1.4f, random.Unit()) * mm;
+			_step = Mathf.Lerp(1.2f, 2.2f, random.Unit()) * mm;
+			_variation = SurfaceVariationOffset(request.Seed, request.GibSide);
+			int bones = AnatomicalBoneCount(request.Level);
+			_boneRoots = BuildSharedBoneRoots(request.Seed, bones);
+			_boneClearance = new float[bones];
+			for (int index = 0; index < bones; index++)
+			{
+				_boneRoots[index] *= radius;
+				Vector2 radii = ResolveBoneRadiiWorld(request.IsLeg, request.Level, index);
+				_boneClearance[index] = Mathf.Max(radii.x, radii.y) * 1.15f / request.WorldScale;
+			}
+		}
+
+		/// <summary>Face point at <paramref name="fraction"/> of the seam radial (0 = centre, 1 = seam).</summary>
+		internal Vector3 Point(Vector3 seamRadial, float seamDepth, float fraction, float extraHeight)
+		{
+			float f = Mathf.Clamp01(fraction);
+			Vector2 shift = _crownOffset * Mathf.Clamp01((1f - f) / 0.55f);
+			Vector3 planar = seamRadial * f + _axisU * shift.x + _axisV * shift.y;
+			float rollBump = Mathf.Max(0f, 1f - Square((f - 0.975f) / 0.03f));
+			float height = seamDepth * f + EstimateMoundSurfaceHeight(_moundHeight, f) + _roll * rollBump +
+				_step * (1f - Smoothstep(0.90f, 0.955f, f)) + Lobe(planar) * LobeWeight(f, planar) + extraHeight;
+			return _center + planar + _normal * height;
+		}
+
+		/// <summary>Distance to the nearest fascia border (cell units) under a face point.</summary>
+		internal float FasciaBorder(Vector3 point) => Cells(Warp(PlaneUv(point - _center))).y;
+
+		private float Lobe(Vector3 planar)
+		{
+			Vector3 cell = Cells(Warp(PlaneUv(planar)));
+			// Each compartment is a pillow (highest at its feature point) raised or sunk by its own seeded height.
+			float pillow = 1f - Smoothstep(0.1f, 0.75f, cell.x);
+			return ((cell.z * 2f - 1f) * 0.65f + pillow * 0.55f) * _lobeAmplitude * Smoothstep(0.05f, 0.3f, cell.y) -
+				_grooveDepth * (1f - Smoothstep(0f, 0.28f, cell.y));
+		}
+
+		private float LobeWeight(float fraction, Vector3 planar)
+		{
+			float weight = 1f - Smoothstep(0.80f, 0.93f, fraction);
+			Vector2 point = new Vector2(Vector3.Dot(planar, _axisU), Vector3.Dot(planar, _axisV));
+			for (int index = 0; index < _boneRoots.Length; index++)
+			{
+				float distance = Vector2.Distance(point, _boneRoots[index]);
+				weight *= Smoothstep(_boneClearance[index] * 1.3f, _boneClearance[index] * 2.6f, distance);
+			}
+			return weight;
+		}
+
+		// Same mapping as LimbSeverSurface: uv0 is the cut-plane offset over the face diameter around 0.5.
+		private Vector2 PlaneUv(Vector3 offset) =>
+			new Vector2(Vector3.Dot(offset, _axisU), Vector3.Dot(offset, _axisV)) / Mathf.Max(0.0001f, _radius * 2f) +
+			new Vector2(0.5f, 0.5f) + _variation * 0.37f;
+
+		private Vector2 Warp(Vector2 plane) =>
+			plane * CompartmentScale + new Vector2(_variation.y, _variation.x) * 0.11f +
+			new Vector2(ShaderValueNoise(plane * 4f + new Vector2(7.7f, 7.7f)),
+				ShaderValueNoise(plane * 4f + new Vector2(1.3f, 1.3f))) * 0.55f;
+	}
+
+	private static float Square(float value) => value * value;
+
+	private static float Smoothstep(float edge0, float edge1, float value)
+	{
+		float t = Mathf.Clamp01((value - edge0) / (edge1 - edge0));
+		return t * t * (3f - 2f * t);
+	}
+
+	private static float Frac(float value) => value - Mathf.Floor(value);
+
+	// LimbSeverSurface's Hash, ValueNoise and Cells, so geometry grooves land on the painted fascia.
+	private static float ShaderHash(Vector2 p)
+	{
+		p = new Vector2(Frac(p.x * 123.34f), Frac(p.y * 456.21f));
+		float shift = p.x * (p.x + 45.32f) + p.y * (p.y + 45.32f);
+		p += new Vector2(shift, shift);
+		return Frac(p.x * p.y);
+	}
+
+	private static float ShaderValueNoise(Vector2 p)
+	{
+		Vector2 i = new Vector2(Mathf.Floor(p.x), Mathf.Floor(p.y));
+		Vector2 f = p - i;
+		f = new Vector2(f.x * f.x * (3f - 2f * f.x), f.y * f.y * (3f - 2f * f.y));
+		return Mathf.Lerp(Mathf.Lerp(ShaderHash(i), ShaderHash(i + new Vector2(1f, 0f)), f.x),
+			Mathf.Lerp(ShaderHash(i + new Vector2(0f, 1f)), ShaderHash(i + new Vector2(1f, 1f)), f.x), f.y);
+	}
+
+	/// <summary>x = distance to the nearest feature, y = border distance (F2 - F1), z = nearest cell hash.</summary>
+	private static Vector3 Cells(Vector2 p)
+	{
+		Vector2 cell = new Vector2(Mathf.Floor(p.x), Mathf.Floor(p.y));
+		Vector2 f = p - cell;
+		float first = 8f, second = 8f, id = 0f;
+		for (int y = -1; y <= 1; y++)
+		for (int x = -1; x <= 1; x++)
+		{
+			Vector2 offset = new Vector2(x, y);
+			Vector2 feature = offset + new Vector2(0.15f, 0.15f) +
+				0.7f * new Vector2(ShaderHash(cell + offset), ShaderHash(cell + offset + new Vector2(17.31f, 17.31f))) - f;
+			float distance = Vector2.Dot(feature, feature);
+			if (distance < first) { second = first; first = distance; id = ShaderHash(cell + offset + new Vector2(3.7f, 3.7f)); }
+			else if (distance < second) second = distance;
+		}
+		return new Vector3(Mathf.Sqrt(first), Mathf.Sqrt(second) - Mathf.Sqrt(first), id);
 	}
 
 	internal static int AnatomicalBoneCount(LimbSeverLevel level) => level == LimbSeverLevel.Proximal ? 1 : 2;

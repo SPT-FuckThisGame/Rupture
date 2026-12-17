@@ -54,12 +54,10 @@ internal static class LimbSeverMaterialProvider
 	internal static void ApplyVariation(Renderer renderer, int materialIndex, uint seed, bool gibSide, bool isLeg)
 	{
 		if (renderer == null || materialIndex < 0) return;
-		uint branch = seed ^ (gibSide ? 0xB5297A4Du : 0x68E31DA4u);
-		float x = (branch & 0xFFFFu) / 65535f * 17f;
-		float y = ((branch >> 16) & 0xFFFFu) / 65535f * 17f;
+		Vector2 offset = ProceduralLimbWoundGeometry.SurfaceVariationOffset(seed, gibSide);
 		MaterialPropertyBlock block = _variationBlock ??= new MaterialPropertyBlock();
 		renderer.GetPropertyBlock(block, materialIndex);
-		block.SetVector(VariationOffsetId, new Vector4(x, y, gibSide ? 1f : 0f, isLeg ? 1f : 0f));
+		block.SetVector(VariationOffsetId, new Vector4(offset.x, offset.y, gibSide ? 1f : 0f, isLeg ? 1f : 0f));
 		renderer.SetPropertyBlock(block, materialIndex);
 	}
 

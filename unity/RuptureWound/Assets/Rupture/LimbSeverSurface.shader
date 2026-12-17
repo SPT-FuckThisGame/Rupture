@@ -226,10 +226,13 @@ Shader "Rupture/LimbSeverSurface"
                 half cortexRing = saturate(1.0h - abs(radius - _MarrowRadius - 0.1h) / 0.1h) * (1.0h - marrow);
                 half3 boneTone = lerp(dirtyBone * (1.0h + cortexRing * 0.08h), marrowTone, marrow);
 
-                // Flaps: muscle at the root fraying into fat/skin at the tip. Cords: tendon or open vessel.
+                // Flaps: muscle at the root fraying into fat/skin at the tip. Cord stubs: anatomy x below 0.5 is a
+                // pale glossy tendon end, from 0.5 a vessel wall whose end cap rises to 1 at its dark open lumen.
                 half3 flapTone = lerp(muscleTone, lerp(fatTone, skinTone, 0.5h), smoothstep(0.55h, 1.0h, rim + wobble * 0.3h));
-                half vesselCord = step(0.55h, Hash(floor(IN.uv_FleshTex * 3.0) + _VariationOffset.xy));
-                half3 cordTone = lerp(half3(0.80h, 0.68h, 0.60h), half3(0.30h, 0.04h, 0.05h), vesselCord);
+                half vesselCord = step(0.5h, radius);
+                half cordLumen = vesselCord * smoothstep(0.8h, 0.95h, radius);
+                half3 cordTone = lerp(half3(0.82h, 0.72h, 0.64h), half3(0.40h, 0.07h, 0.065h), vesselCord);
+                cordTone = lerp(cordTone, half3(0.06h, 0.008h, 0.01h), cordLumen);
 
                 half isBone = step(1.5h, layer) * (1.0h - step(3.5h, layer));
                 half isFlap = step(3.5h, layer) * (1.0h - step(4.5h, layer));
@@ -238,6 +241,8 @@ Shader "Rupture/LimbSeverSurface"
                 tissue = lerp(tissue, boneTone, isBone);
                 tissue = lerp(tissue, flapTone, isFlap);
                 tissue = lerp(tissue, cordTone, isCord);
+                faceSmooth = lerp(faceSmooth, lerp(0.74h, 0.62h, vesselCord), isCord);
+                faceOcclusion = lerp(faceOcclusion, 1.0h - cordLumen * 0.6h, isCord);
 
                 // Blood and clots back on top. Coverage comes from seeded noise at several scales, so every cut
                 // lands near _BloodCover; the per-vertex fresh-blood mask only nudges it. The EFT splash albedo has
@@ -246,7 +251,7 @@ Shader "Rupture/LimbSeverSurface"
                 half splash = ValueNoise(plane * 4.6 + _VariationOffset.yx) * 0.5h +
                     ValueNoise(plane * 9.5 + 5.0) * 0.3h + ValueNoise(plane * 21.0 + 1.7) * 0.2h;
                 half threshold = lerp(0.7h, 0.42h, _BloodCover) - (freshBlood - 0.7h) * 0.15h;
-                half cover = smoothstep(threshold - 0.04h, threshold + 0.04h, splash) * (1.0h - isBone);
+                half cover = smoothstep(threshold - 0.04h, threshold + 0.04h, splash) * (1.0h - isBone) * (1.0h - isCord * 0.7h);
                 half clotCover = smoothstep(threshold + 0.04h, threshold + 0.16h, splash + clot * 0.1h) * (1.0h - isBone);
                 half bloodDetail = saturate(dot(variedBlood, half3(0.3h, 0.59h, 0.11h)) * 1.6h);
                 half3 bloodTone = lerp(half3(0.22h, 0.018h, 0.014h), half3(0.48h, 0.045h, 0.035h), bloodDetail);
