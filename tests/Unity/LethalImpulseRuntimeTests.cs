@@ -852,7 +852,8 @@ namespace Rupture
     {
         internal class FloatSetting { internal float Value = 1f; }
         internal class BoolSetting { internal bool Value; }
-        internal static FloatSetting ShotIntensity = new FloatSetting();
+        internal static FloatSetting ShotIntensity = new FloatSetting(), DyingHoldStrength = new FloatSetting(),
+            DyingHoldSeconds = new FloatSetting { Value = Rupture.Ragdolls.External.DyingPhase.DefaultSeconds };
         internal static BoolSetting CorrectedLethalImpulse = new BoolSetting(), InheritRootVelocity = new BoolSetting(), AngularResistance = new BoolSetting();
     }
 }

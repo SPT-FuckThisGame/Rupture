@@ -21,7 +21,7 @@ namespace Rupture.Impacts;
 
 internal static class FikaImpactNetwork
 {
-    internal const int Protocol = 19;
+    internal const int Protocol = 20;
     internal const string Version = "1.8.0";
     /// <summary>
     /// Message type byte of the raw Rupture handshake. Stock Fika's <c>NetworkUtils.EPacketType</c> uses 0..6 and both of its

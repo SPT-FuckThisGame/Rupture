@@ -8,7 +8,7 @@ namespace Rupture.PhysXBackend;
 
 internal sealed class NativeApi : IDisposable
 {
-	internal const uint AbiVersion = 11;
+	internal const uint AbiVersion = 12;
 	internal const uint PhysXVersion = 0x04010200;
 	internal const int Ok = 0;
 	internal const int InvalidArgument = 1;
@@ -385,6 +385,12 @@ internal sealed class NativeApi : IDisposable
 		internal float ProjectionLinearTolerance, ProjectionAngularTolerance;
 		internal float MassScale, ConnectedMassScale;
 		internal uint EnablePreprocessing;
+		/// <summary>
+		/// ABI 12 joint tone: drive target (actor 0's rotation in actor 1's frame), frequencies in rad/s, end-feel onset as a
+		/// fraction of the range, and the seconds over which the neutral pull eases out (0 = constant).
+		/// </summary>
+		internal Quat ToneTarget;
+		internal float ToneFrequency, ToneDampingRatio, EndFeelFrequency, EndFeelOnset, ToneFadeSeconds;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

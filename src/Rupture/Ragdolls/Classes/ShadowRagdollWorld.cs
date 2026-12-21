@@ -180,8 +180,8 @@ internal static partial class ShadowRagdollWorld
 		internal Vector3[] IntendedPositions;
 		internal Vector3[] LaunchVelocities;
 		internal Vector3 AngularVelocity;
-		/// <summary>The rotation the knee/elbow joint's limits are centred on; unused for a one-body gib.</summary>
-		internal Quaternion JointReference;
+		/// <summary>The knee/elbow joint's anatomical limits; unused for a one-body gib.</summary>
+		internal AnatomicalJointLimits JointLimits;
 		internal int EnabledRenderers;
 		internal int TotalRenderers;
 		internal bool SettledEnvironmentAcquired;
@@ -245,7 +245,7 @@ internal static partial class ShadowRagdollWorld
 	{
 		internal IExternalPhysicsJoint Joint;
 		internal CharacterJoint NativeJoint;
-		internal Quaternion AdmissionRelativeRotation;
+		internal AnatomicalJointLimits Limits;
 		internal ShadowBody Body;
 		internal ShadowBody ConnectedBody;
 		/// <summary>Debug launch probe: anchor gap (m) and twist/swing limit excess (degrees) when the probe's wake began.</summary>
@@ -308,11 +308,6 @@ internal static partial class ShadowRagdollWorld
 		internal readonly List<DetachedEffect> DetachedEffects = new List<DetachedEffect>(8);
 		internal readonly HashSet<ShadowBody> PermanentlyDisabledBodies = new HashSet<ShadowBody>();
 		internal readonly List<ExternalJointBinding> ExternalJoints = new List<ExternalJointBinding>(16);
-		/// <summary>
-		/// Authority core-body capture rotations this rig's joints are centred on (remote clients, once received); null while the
-		/// joints are centred on this rig's own capture pose.
-		/// </summary>
-		internal Quaternion[] JointReference;
 		/// <summary>Debug launch probe: local time its window ends, or 0 while idle.</summary>
 		internal float LaunchProbeUntil;
 		internal bool LaunchProbeAuthority;
@@ -496,6 +491,7 @@ internal static partial class ShadowRagdollWorld
 			GraphicalCasings = _prepareLocalSimulation != null,
 			EnvironmentMode = RuptureConfiguration.ExternalEnvironmentPolicy?.Value ?? ExternalEnvironmentMode.ProximityCache,
 			DispatcherThreads = Mathf.Clamp(RuptureConfiguration.ExternalPhysXDispatcherThreads?.Value ?? 2, 0, 4),
+			Solver = RuptureConfiguration.PhysXSolver?.Value ?? ExternalSolverType.TGS,
 			DeadbodyLayer = deadbodyLayer,
 			EnvironmentMask = BuildEnvironmentMask(),
 			ScheduleBootstrapProbe = PhysicsBootstrapProbeLease.TrySchedule,
@@ -520,7 +516,7 @@ internal static partial class ShadowRagdollWorld
 		try
 		{
 			_externalRuntime.BeginRaid();
-			RupturePlugin.Log.LogInfo($"RPT shadow physics selected ExternalPhysX for this raid; environment={options.EnvironmentMode}, meshExtraction=UnityPhysXExtraction, dispatcherThreads={options.DispatcherThreads}.");
+			RupturePlugin.Log.LogInfo($"RPT shadow physics selected ExternalPhysX for this raid; environment={options.EnvironmentMode}, meshExtraction=UnityPhysXExtraction, dispatcherThreads={options.DispatcherThreads}, solver={options.Solver}.");
 		}
 		catch (Exception exception)
 		{
@@ -3061,9 +3057,9 @@ internal static partial class ShadowRagdollWorld
 			DetachedGibAssembly gib = pending.Gib;
 			if (gib.Joint != null)
 			{
-				// The knee/elbow: segment 1 hangs from segment 0, limits centred on the source rig's reference.
+				// The knee/elbow: segment 1 hangs from segment 0 with the corpse's anatomical limits.
 				if (!_externalRuntime.TryCreateJoint(gib.Joint, pending.ExternalBodies[1], pending.ExternalBodies[0],
-					pending.JointReference, out IExternalPhysicsJoint joint, out string jointFailure) || joint == null)
+					pending.JointLimits, out IExternalPhysicsJoint joint, out string jointFailure) || joint == null)
 				{
 					RetirePendingLocalGibActors(pending);
 					if (pending.SettledEnvironmentAcquired && pending.Rig.Settled &&
@@ -3130,34 +3126,6 @@ internal static partial class ShadowRagdollWorld
 	}
 
 	/// <summary>
-	/// Rotation the knee/elbow limits of <paramref name="gib"/> are centred on: the owning rig's reference for that joint, from its
-	/// live binding or else from the two native bodies, so the gib bends like the corpse it came from. The pose at the cut is
-	/// the fallback when the rig has neither body.
-	/// </summary>
-	private static Quaternion ResolveGibJointReference(ShadowRig rig, DetachedGibAssembly gib)
-	{
-		Transform child = gib.NativeChildBone;
-		Transform parent = gib.NativeParentBone;
-		if (child != null && parent != null)
-		{
-			foreach (ExternalJointBinding binding in rig.ExternalJoints)
-				if (binding?.Body != null && binding.ConnectedBody != null &&
-					binding.Body.NativeTransform == child && binding.ConnectedBody.NativeTransform == parent)
-					return binding.AdmissionRelativeRotation;
-			ShadowBody childBody = null;
-			ShadowBody parentBody = null;
-			foreach (ShadowBody body in rig.Bodies)
-			{
-				if (body?.NativeTransform == null) continue;
-				if (body.NativeTransform == child) childBody = body;
-				else if (body.NativeTransform == parent) parentBody = body;
-			}
-			if (childBody != null && parentBody != null) return ResolveJointReference(rig, childBody, parentBody, null);
-		}
-		return gib.CurrentJointRotation();
-	}
-
-	/// <summary>
 	/// Begins one external transient actor per gib segment. The segments launch as one rigid body: a shared linear velocity plus
 	/// the shared spin about their combined centre of mass. The Unity shells return to parked kinematic presentation before this
 	/// returns; <see cref="ProcessPendingLocalGibActors"/> admits the gib once every actor exists.
@@ -3180,15 +3148,21 @@ internal static partial class ShadowRagdollWorld
 			IntendedPositions = new Vector3[count],
 			LaunchVelocities = new Vector3[count],
 			AngularVelocity = angularVelocity,
-			JointReference = gib.Joint != null ? ResolveGibJointReference(rig, gib) : Quaternion.identity,
 			EnabledRenderers = enabledRenderers,
 			TotalRenderers = totalRenderers,
 			SettledEnvironmentAcquired = settledEnvironmentAcquired,
 			Completion = completion,
 			EnqueuedAt = Stopwatch.GetTimestamp()
 		};
+		if (gib.Joint != null)
+		{
+			// The gib bends like the corpse it came from: the knee/elbow keeps its anatomical limits. The Unity joint gets EFT's
+			// bind-pose centring back for when the shells return to Unity physics.
+			if (!gib.TryGetJointLimits(out pending.JointLimits))
+				throw new InvalidOperationException("detached gib joint has no anatomical limits");
+			gib.CentreUnityJointOn(pending.JointLimits.BindRelative);
+		}
 		Vector3 center = gib.CombinedCenterOfMass();
-		if (gib.Joint != null) gib.CentreUnityJointOn(pending.JointReference);
 		float maximumAngularSpeed = gib.Joint != null ? LocalGibJointedMaximumAngularSpeed : LocalGibMaximumAngularSpeed;
 		try
 		{
@@ -3736,8 +3710,6 @@ internal static partial class ShadowRagdollWorld
 			RigsByRagdoll[ragdoll] = rig;
 			RigsByCorpse[corpse] = rig;
 			_successfulBuilds++;
-			// Reliable and ahead of the first pose: clients centre their joint limits on this rig's capture pose.
-			RagdollCoordinator.SendJointReference(rig.Corpse);
 			// Do not make remote clients predict until the authority's next completed step
 			// before they receive any server pose. This initial committed pose is cheap,
 			// ordered like every other snapshot, and becomes the playback bootstrap.
@@ -3859,6 +3831,17 @@ internal static partial class ShadowRagdollWorld
 		return true;
 	}
 
+	/// <summary>
+	/// Solver iterations for a ragdoll bone body; its external actor captures them from the rigidbody. EFT's 3 position and 1
+	/// velocity iterations let impacts pull joints 5 to 10 cm apart; 8 and 2 keep the worst gap near 3 cm
+	/// (scripts/Test-RagdollRig.ps1, docs/research/ragdoll-anatomy.md). PhysX solves an island at its bodies' highest count.
+	/// </summary>
+	private static void UseRagdollSolverIterations(Rigidbody body)
+	{
+		body.solverIterations = 8;
+		body.solverVelocityIterations = 2;
+	}
+
 	private static bool TryCreateBody(ShadowRig rig, Rigidbody nativeBody, string path, bool countsForSleep, out string failure)
 	{
 		failure = null;
@@ -3906,6 +3889,7 @@ internal static partial class ShadowRagdollWorld
 		{
 			// Preserve native core indices for corpse pose replication, but known
 			// missing anatomy needs neither collision geometry nor a dynamic actor.
+			UseRagdollSolverIterations(nativeBody);
 			created = _externalRuntime.TryCreateBody(nativeBody, removed ? Array.Empty<Collider>() : (IReadOnlyList<Collider>)simulatedColliders,
 				rig.ExternalGroup, kinematic: removed, out externalBody, out failure);
 		}
@@ -4135,10 +4119,6 @@ internal static partial class ShadowRagdollWorld
 	private static bool TryCloneJoints(ShadowRig rig, out string failure)
 	{
 		failure = null;
-		// A remote client that already has the authority's capture pose centres its limits on it; otherwise the rig uses its own
-		// and ApplyAuthorityJointReference rebuilds the joints when the reference arrives.
-		Quaternion[] reference = RagdollCoordinator.GetAuthorityJointReference(rig.Corpse);
-		rig.JointReference = reference;
 		foreach (CharacterJointSpawner spawner in rig.NativeRagdoll._jointSpawners ?? Array.Empty<CharacterJointSpawner>())
 		{
 			CharacterJoint nativeJoint = spawner?.GetComponent<CharacterJoint>();
@@ -4155,8 +4135,14 @@ internal static partial class ShadowRagdollWorld
 				failure = "a native CharacterJoint could not be mapped to the external rig";
 				return false;
 			}
-			Quaternion relative = ResolveJointReference(rig, body, connectedBody, reference);
-			if (!_externalRuntime.TryCreateJoint(nativeJoint, externalBody.ExternalBody, connected, relative, out IExternalPhysicsJoint externalJoint, out failure))
+			// Limits come from the anatomy table, fixed to the bind pose, so every peer and every rebuild builds the same joints.
+			string connectedName = nativeJoint.connectedBody != null ? nativeJoint.connectedBody.name : null;
+			if (!HumanJointAnatomy.TryGet(nativeBody.name, connectedName, out AnatomicalJointLimits limits))
+			{
+				failure = $"no anatomical limits for the joint {nativeBody.name} -> {connectedName ?? "world"}";
+				return false;
+			}
+			if (!_externalRuntime.TryCreateJoint(nativeJoint, externalBody.ExternalBody, connected, limits, out IExternalPhysicsJoint externalJoint, out failure))
 			{
 				failure = failure ?? "a native CharacterJoint could not be mapped to the external rig";
 				return false;
@@ -4165,7 +4151,7 @@ internal static partial class ShadowRagdollWorld
 			{
 				Joint = externalJoint,
 				NativeJoint = nativeJoint,
-				AdmissionRelativeRotation = relative,
+				Limits = limits,
 				Body = body,
 				ConnectedBody = connectedBody
 			});
@@ -4173,107 +4159,6 @@ internal static partial class ShadowRagdollWorld
 		// Bound diagnostics to the first four corpse rigs, three snapshots each.
 		if (rig.ExternalGroup <= 4) rig.JointDiagnosticSamples = 3;
 		return true;
-	}
-
-	/// <summary>
-	/// Relative rotation a joint's limits are centred on: the child body's rotation in its connected body's frame at capture (world
-	/// rotation without a connected body). With the authority's <paramref name="reference"/> both rotations are the authority's,
-	/// so a client's limits match the rig that produced the poses it plays; otherwise they are this rig's own capture rotations.
-	/// </summary>
-	private static Quaternion ResolveJointReference(ShadowRig rig, ShadowBody body, ShadowBody connectedBody, Quaternion[] reference)
-	{
-		if (connectedBody == null) return body.InitialRotation;
-		if (reference != null)
-		{
-			int bodyIndex = rig.CoreBodies.IndexOf(body);
-			int connectedIndex = rig.CoreBodies.IndexOf(connectedBody);
-			if (bodyIndex >= 0 && connectedIndex >= 0 && bodyIndex < reference.Length && connectedIndex < reference.Length &&
-				IsReferenceRotation(reference[bodyIndex]) && IsReferenceRotation(reference[connectedIndex]))
-			{
-				return Quaternion.Inverse(reference[connectedIndex]) * reference[bodyIndex];
-			}
-		}
-		return Quaternion.Inverse(connectedBody.InitialRotation) * body.InitialRotation;
-	}
-
-	/// <summary>False for the zero quaternion the authority sends for a core body it did not have.</summary>
-	private static bool IsReferenceRotation(Quaternion rotation) =>
-		rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w > 0.5f;
-
-	/// <summary>
-	/// Core-body capture rotations the joints of <paramref name="corpse"/>'s rig are centred on, by core-body index, for the
-	/// authority to publish. A body the rig lacks is the zero quaternion.
-	/// </summary>
-	internal static bool TryGetJointReference(Corpse corpse, out Quaternion[] rotations)
-	{
-		rotations = null;
-		if (corpse == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) || rig.CoreBodies.Count == 0) return false;
-		if (rig.JointReference != null)
-		{
-			rotations = rig.JointReference;
-			return true;
-		}
-		rotations = new Quaternion[rig.CoreBodies.Count];
-		for (int index = 0; index < rotations.Length; index++)
-		{
-			ShadowBody body = rig.CoreBodies[index];
-			rotations[index] = body != null ? body.InitialRotation : new Quaternion(0f, 0f, 0f, 0f);
-		}
-		return true;
-	}
-
-	/// <summary>
-	/// Recentres a remote client rig's joints on the authority's capture pose when the reference arrives after the rig was built.
-	/// The replacements are created in one owner transaction before the old joints are destroyed; if that fails the rig keeps
-	/// its own joints.
-	/// </summary>
-	internal static void ApplyAuthorityJointReference(Corpse corpse, Quaternion[] reference)
-	{
-		if (!UsingExternalBackend || corpse == null || reference == null || !RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) ||
-			ReferenceEquals(rig.JointReference, reference)) return;
-		List<ExternalJointBinding> rebuilt = new List<ExternalJointBinding>(rig.ExternalJoints.Count);
-		List<IExternalPhysicsJoint> replacements = new List<IExternalPhysicsJoint>(rig.ExternalJoints.Count);
-		List<Quaternion> relatives = new List<Quaternion>(rig.ExternalJoints.Count);
-		string failure = null;
-		try
-		{
-			using (IExternalCreationBatch batch = OpenCreationBatch())
-			{
-				foreach (ExternalJointBinding binding in rig.ExternalJoints)
-				{
-					if (binding?.NativeJoint == null || binding.ConnectedBody == null || binding.Body?.Proxy is not ExternalShadowBodyProxy externalBody ||
-						!TryGetConnectedExternalBody(binding.NativeJoint.connectedBody, rig, out IExternalPhysicsBody connected)) continue;
-					Quaternion relative = ResolveJointReference(rig, binding.Body, binding.ConnectedBody, reference);
-					if (!_externalRuntime.TryCreateJoint(binding.NativeJoint, externalBody.ExternalBody, connected, relative,
-						out IExternalPhysicsJoint joint, out failure))
-					{
-						failure = failure ?? "joint creation was rejected";
-						batch?.Abandon();
-						break;
-					}
-					rebuilt.Add(binding);
-					replacements.Add(joint);
-					relatives.Add(relative);
-				}
-			}
-		}
-		catch (Exception exception)
-		{
-			failure = exception.GetType().Name + ": " + exception.Message;
-		}
-		if (failure != null)
-		{
-			foreach (IExternalPhysicsJoint joint in replacements) _externalRuntime.DestroyJoint(joint);
-			RupturePlugin.Log.LogWarning($"RPT authority joint reference could not be applied to {GetCorpseName(rig.NativeRagdoll)}; it keeps its own joints: {failure}");
-			return;
-		}
-		for (int index = 0; index < rebuilt.Count; index++)
-		{
-			_externalRuntime.DestroyJoint(rebuilt[index].Joint);
-			rebuilt[index].Joint = replacements[index];
-			rebuilt[index].AdmissionRelativeRotation = relatives[index];
-		}
-		rig.JointReference = reference;
 	}
 
 	/// <summary>
@@ -4321,8 +4206,7 @@ internal static partial class ShadowRagdollWorld
 			if (twist > worstTwist) { worstTwist = twist; twistJoint = name; }
 			if (swing > worstSwing) { worstSwing = swing; swingJoint = name; }
 		}
-		return $"gapMm:{worstGap * 1000f:F1}@{gapBody}/twistOverDeg:{worstTwist:F1}@{twistJoint}/swingOverDeg:{worstSwing:F1}@{swingJoint}" +
-			$"/jointReference:{(rig.JointReference != null ? "authority" : "local")}";
+		return $"gapMm:{worstGap * 1000f:F1}@{gapBody}/twistOverDeg:{worstTwist:F1}@{twistJoint}/swingOverDeg:{worstSwing:F1}@{swingJoint}";
 	}
 
 	private static bool MeasureJoint(ShadowRig rig, ExternalJointBinding binding, out float gap, out float twistOver, out float swingOver)
@@ -4333,10 +4217,10 @@ internal static partial class ShadowRagdollWorld
 		IShadowBodyProxy parent = binding.ConnectedBody?.Proxy;
 		if (joint == null || child == null || parent == null || rig.PermanentlyDisabledBodies.Contains(binding.Body)) return false;
 		gap = Vector3.Distance(child.position + child.rotation * joint.anchor, parent.position + parent.rotation * joint.connectedAnchor);
-		D6JointLimits.Measure(ToNumerics(ExternalJointFrame.ChildRotation(joint.axis, joint.swingAxis)),
-			ToNumerics(binding.AdmissionRelativeRotation), ToNumerics(Quaternion.Inverse(parent.rotation) * child.rotation),
-			joint.lowTwistLimit.limit, joint.highTwistLimit.limit, joint.swing1Limit.limit, joint.swing2Limit.limit,
-			out twistOver, out swingOver);
+		AnatomicalJointLimits limits = binding.Limits;
+		float twist = limits.TwistHalfRange * Mathf.Rad2Deg;
+		D6JointLimits.Measure(ToNumerics(limits.ChildFrame), ToNumerics(limits.CentreRelative), ToNumerics(Quaternion.Inverse(parent.rotation) * child.rotation),
+			-twist, twist, limits.SwingY * Mathf.Rad2Deg, limits.SwingZ * Mathf.Rad2Deg, out twistOver, out swingOver);
 		return true;
 	}
 
@@ -4800,13 +4684,12 @@ internal static partial class ShadowRagdollWorld
 			if (joint.name.IndexOf("head", StringComparison.OrdinalIgnoreCase) < 0 &&
 				joint.name.IndexOf("neck", StringComparison.OrdinalIgnoreCase) < 0) continue;
 			Quaternion relative = Quaternion.Inverse(parent.rotation) * child.rotation;
+			AnatomicalJointLimits limits = binding.Limits;
 			RupturePlugin.Log.LogInfo($"RPT head joint audit: profile={rig.Corpse?.PlayerProfileID}, body={joint.name}, " +
-				$"samplesLeft={rig.JointDiagnosticSamples}, admissionDeltaDeg={Quaternion.Angle(binding.AdmissionRelativeRotation, relative):F2}, " +
-				$"anchorGapMm={gap * 1000f:F2}, scale={joint.transform.lossyScale}, axis={joint.axis}, swingAxis={joint.swingAxis}, " +
-				$"twist={joint.lowTwistLimit.limit:F1}/{joint.highTwistLimit.limit:F1}, swing={joint.swing1Limit.limit:F1}/{joint.swing2Limit.limit:F1}, " +
-				$"spring={joint.twistLimitSpring.spring:F1}/{joint.swingLimitSpring.spring:F1}, damper={joint.twistLimitSpring.damper:F1}/{joint.swingLimitSpring.damper:F1}, " +
-				$"projection={joint.enableProjection}/{joint.projectionAngle:F1}/{joint.projectionDistance:F3}, " +
-				$"massScale={joint.massScale:F2}/{joint.connectedMassScale:F2}, angularSpeed={child.angularVelocity.magnitude:F2}.");
+				$"samplesLeft={rig.JointDiagnosticSamples}, rangeCentreDeltaDeg={Quaternion.Angle(limits.CentreRelative, relative):F2}, " +
+				$"anchorGapMm={gap * 1000f:F2}, scale={joint.transform.lossyScale}, twistHalfDeg={limits.TwistHalfRange * Mathf.Rad2Deg:F1}, " +
+				$"swingDeg={limits.SwingY * Mathf.Rad2Deg:F1}/{limits.SwingZ * Mathf.Rad2Deg:F1}, " +
+				$"projection={joint.enableProjection}/{joint.projectionAngle:F1}/{joint.projectionDistance:F3}, angularSpeed={child.angularVelocity.magnitude:F2}.");
 		}
 		RupturePlugin.Log.LogInfo($"RPT joint separation audit: profile={rig.Corpse?.PlayerProfileID}, " +
 			$"maxAnchorGapMm={largestAnchorGap * 1000f:F2}, body={largestGapBody}, samplesLeft={rig.JointDiagnosticSamples}.");

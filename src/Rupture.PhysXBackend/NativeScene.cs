@@ -37,6 +37,8 @@ internal sealed class NativeScene : IDisposable
 		_api = api;
 		_options = options;
 		NativeApi.SceneDesc desc = NativeApi.SceneDesc.Create(options.DispatcherThreads, sourceSceneSettings);
+		// EFT's scene is PGS (the source reading hard-codes it); the solver is the one scene setting Rupture chooses itself.
+		desc.SolverType = (uint)options.Solver;
 		desc.GraphicalCasings = options.GraphicalCasings ? 1u : 0u;
 		_api.Check(_api.CreateScene(ref desc, out _handle), "rptpx_create_scene");
 	}
@@ -1038,6 +1040,35 @@ internal sealed class JointSnapshot
 			};
 		}
 		throw new NotSupportedException($"Joint {joint.GetType().FullName} is unsupported.");
+	}
+
+	/// <summary>
+	/// Captures a human rig <paramref name="joint"/> with <paramref name="anatomy"/>'s frames, hard limits and tone instead of its
+	/// authored ones. Anchors, projection and breaking come from the joint. Mass scales are 1: EFT's
+	/// <c>massScale = parent / child</c> scales the child's inverse mass and makes light children lighter still.
+	/// </summary>
+	internal static JointSnapshot CaptureAnatomical(CharacterJoint joint, in AnatomicalJointLimits anatomy, ulong body, ulong connected)
+	{
+		float contactDistance = anatomy.ContactDistance;
+		return new JointSnapshot
+		{
+			Kind = JointSnapshotKind.Character,
+			D6 = new NativeApi.D6JointDesc
+			{
+				StructSize = (uint)Marshal.SizeOf<NativeApi.D6JointDesc>(), Actor0 = body, Actor1 = connected,
+				LocalPose0 = new NativeApi.Pose(joint.anchor, anatomy.ChildFrame), LocalPose1 = new NativeApi.Pose(joint.connectedAnchor, anatomy.ConnectedFrame),
+				LinearLimit = new NativeApi.Vec3(Vector3.zero),
+				TwistLower = -anatomy.TwistHalfRange, TwistUpper = anatomy.TwistHalfRange, SwingY = anatomy.SwingY, SwingZ = anatomy.SwingZ,
+				TwistContactDistance = contactDistance, SwingContactDistance = contactDistance,
+				BreakForce = float.IsInfinity(joint.breakForce) ? float.MaxValue : joint.breakForce,
+				BreakTorque = float.IsInfinity(joint.breakTorque) ? float.MaxValue : joint.breakTorque,
+				Projection = joint.enableProjection ? 1u : 0u, ProjectionLinearTolerance = joint.projectionDistance,
+				ProjectionAngularTolerance = joint.projectionAngle * Mathf.Deg2Rad,
+				MassScale = 1f, ConnectedMassScale = 1f, EnablePreprocessing = joint.enablePreprocessing ? 1u : 0u,
+				ToneTarget = new NativeApi.Quat(anatomy.Neutral), ToneFrequency = anatomy.Tone.Frequency, ToneDampingRatio = anatomy.Tone.DampingRatio,
+				EndFeelFrequency = anatomy.Tone.EndFeelFrequency, EndFeelOnset = anatomy.Tone.EndFeelOnset, ToneFadeSeconds = anatomy.Tone.FadeSeconds
+			}
+		};
 	}
 
 	/// <summary>Throwaway limited D6 joint between two warmup actors; it carries the same descriptor shape as a corpse joint.</summary>

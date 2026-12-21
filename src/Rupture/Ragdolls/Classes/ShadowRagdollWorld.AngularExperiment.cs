@@ -9,10 +9,16 @@ namespace Rupture.Ragdolls.Classes;
 internal static partial class ShadowRagdollWorld
 {
     internal static bool AngularDrivesAvailable => _externalRuntime is IExternalAngularDriveRuntime runtime && runtime.AngularDrivesAvailable;
-    internal static bool TryPrepareAngularDrives(CorpseRagdoll ragdoll, AngularDriveExperiment.Target[] targets, bool residual, float duration,
-        out IExternalPhysicsJoint[] joints, out float error, out string failure)
+    /// <summary>
+    /// Arms the <see cref="DyingPhase"/> holds toward each target's captured pose on the corpse's retained core joints.
+    /// </summary>
+    /// <param name="residual">False selects the joints without arming drives (the console baseline).</param>
+    /// <param name="maxSeconds">Longest hold allowed; each joint's own schedule is clamped to it.</param>
+    /// <param name="window">Seconds until the last armed hold has let go.</param>
+    internal static bool TryPrepareAngularDrives(CorpseRagdoll ragdoll, AngularDriveExperiment.Target[] targets, bool residual, float strength,
+        float seconds, uint seed, float maxSeconds, out IExternalPhysicsJoint[] joints, out float window, out float error, out string failure)
     {
-        joints = Array.Empty<IExternalPhysicsJoint>(); error = 0f; failure = "inactive core or missing angular capability";
+        joints = Array.Empty<IExternalPhysicsJoint>(); window = error = 0f; failure = "inactive core or missing angular capability";
         if (!AngularDrivesAvailable || ragdoll == null || targets == null || targets.Length > 32 ||
             !RigsByRagdoll.TryGetValue(ragdoll, out ShadowRig rig) || !rig.Active || !rig.Committed || IsDragHeld(rig.Corpse) || IsHandoffHeld(rig.Corpse)) return false;
         var selected = new List<IExternalPhysicsJoint>(targets.Length);
@@ -28,10 +34,12 @@ internal static partial class ShadowRagdollWorld
                 if (Mathf.Abs(joint.highTwistLimit.limit - joint.lowTwistLimit.limit) < 0.006f && joint.swing1Limit.limit < 0.006f && joint.swing2Limit.limit < 0.006f) continue;
                 float angle = Quaternion.Angle(target.Relative, Quaternion.Inverse(parent.Proxy.rotation) * child.Proxy.rotation);
                 if (float.IsNaN(angle) || angle > 45f) { failure = "captured pose already diverged over 45 degrees"; return false; }
+                if (!DyingPhase.TryGet(target.Child.name, strength, seconds, seed, out DyingHold hold)) break;
                 error = Mathf.Max(error, angle);
                 selected.Add(binding.Joint);
-                AngularDriveExperiment.Strength(target.Child.name, out float spring, out float damping, out float torque);
-                drives.Add(new ExternalAngularDrive(binding.Joint, target.Relative, spring, damping, torque, duration));
+                float holdSeconds = Mathf.Min(hold.Seconds, maxSeconds);
+                window = Mathf.Max(window, holdSeconds);
+                drives.Add(new ExternalAngularDrive(binding.Joint, target.Relative, hold.Stiffness, hold.Damping, hold.Torque, holdSeconds));
                 break;
             }
         }

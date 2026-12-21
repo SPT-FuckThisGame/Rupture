@@ -21,7 +21,7 @@ internal sealed class DetachedGibAssembly
 	internal DetachedGibSegment[] Segments;
 	/// <summary>Knee/elbow joint on segment 1's shell, connected to segment 0's; null for a one-body gib.</summary>
 	internal CharacterJoint Joint;
-	/// <summary>The native bones the joint mirrors (calf/forearm and thigh/upperarm), used to find the source rig's joint reference.</summary>
+	/// <summary>The native bones the joint mirrors (calf/forearm and thigh/upperarm), which name its anatomical limits.</summary>
 	internal Transform NativeChildBone;
 	internal Transform NativeParentBone;
 
@@ -37,13 +37,17 @@ internal sealed class DetachedGibAssembly
 		}
 	}
 
-	/// <summary>The joint's current relative rotation: segment 1's rotation in segment 0's frame.</summary>
-	internal Quaternion CurrentJointRotation() =>
-		Quaternion.Inverse(Segments[0].Body.transform.rotation) * Segments[1].Body.transform.rotation;
+	/// <summary>The knee/elbow's anatomical limits (<see cref="HumanJointAnatomy"/>), named by the native bones it mirrors.</summary>
+	internal bool TryGetJointLimits(out AnatomicalJointLimits limits)
+	{
+		limits = default;
+		return Joint != null && NativeChildBone != null && NativeParentBone != null &&
+			HumanJointAnatomy.TryGet(NativeChildBone.name, NativeParentBone.name, out limits);
+	}
 
 	/// <summary>
 	/// Re-seats the Unity <see cref="Joint"/> so its limits are centred on <paramref name="reference"/> (segment 1's rotation in
-	/// segment 0's frame) instead of the cut pose, matching the external joint once the shells are restored to Unity physics.
+	/// segment 0's frame) instead of the cut pose, for when the shells are restored to Unity physics.
 	/// Unity captures the joint frame when <c>connectedBody</c> is assigned, so segment 1 is turned to the reference about its
 	/// own pivot for that assignment and then put back. The explicit connected anchor, computed from the real pose, is untouched.
 	/// </summary>

@@ -45,6 +45,14 @@ public static class RuptureConfiguration
 	public static ConfigEntry<bool> CorrectedLethalImpulse { get; private set; }
 	public static ConfigEntry<bool> InheritRootVelocity { get; private set; }
 	public static ConfigEntry<bool> AngularResistance { get; private set; }
+	public static ConfigEntry<float> DyingHoldStrength { get; private set; }
+	public static ConfigEntry<float> DyingHoldSeconds { get; private set; }
+	public static ConfigEntry<float> NeutralPosePull { get; private set; }
+	public static ConfigEntry<float> EndFeelStiffness { get; private set; }
+	public static ConfigEntry<float> EndFeelOnset { get; private set; }
+	public static ConfigEntry<float> ToneDamping { get; private set; }
+	public static ConfigEntry<float> NeutralPullFade { get; private set; }
+	public static ConfigEntry<ExternalSolverType> PhysXSolver { get; private set; }
 	public static ConfigEntry<bool> ContinuouslySimulateShadowScene { get; private set; }
 	public static ConfigEntry<bool> FreezeCorpseRagdollsForWoundDebug { get; private set; }
 	public static ConfigEntry<bool> WeaponColliderWireframe { get; private set; }
@@ -158,7 +166,32 @@ public static class RuptureConfiguration
 		InheritRootVelocity = config.Bind("Ragdolls | Death Reactions", "Inherit Movement Velocity", true, new ConfigDescription(
 			"Preserves finite root movement up to 15 m/s on first external handoff, including falling velocity unless the body already lies within 0.5 m of the ground. Never changes subsequent corpse hits. Host synchronized; applies to new deaths.", null, new ConfigurationManagerAttributes { IsAdvanced = true }));
 		AngularResistance = config.Bind("Ragdolls | Death Reactions", "Brief Angular Resistance", true, new ConfigDescription(
-			"Resists departure from the death pose with bounded joint torque fading to zero over 0.45 seconds of initial simulation. Does not continue animation or prolong corpse activity. Host synchronized; applies to new deaths.", null, new ConfigurationManagerAttributes { IsAdvanced = true }));
+			"Dying phase: for a moment after death every joint keeps holding the pose it died in, then lets go on its own schedule (knees and hips first, then the trunk, then neck and arms), so the legs buckle and the body follows instead of every joint going limp at once. Shorter for head and neck hits. Never continues animation. Host synchronized; applies to new deaths.",
+			null, new ConfigurationManagerAttributes { IsAdvanced = true, DispName = "Dying Phase", Order = 2 }));
+		DyingHoldStrength = config.Bind("Ragdolls | Death Reactions", "Dying Hold Strength", DyingPhase.DefaultStrength, new ConfigDescription(
+			"Joint torque of the dying phase as a multiple of what holds a standing body (about 150 N·m at knees and hips). Higher values keep the body up longer before it buckles; above about 1.5 more corpses end up kneeling. Host synchronized; applies to new deaths.",
+			new AcceptableValueRange<float>(0f, DyingPhase.MaxStrength), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
+		DyingHoldSeconds = config.Bind("Ragdolls | Death Reactions", "Dying Hold Duration (s)", DyingPhase.DefaultSeconds, new ConfigDescription(
+			"Seconds until the last joint has let go in the dying phase, varied by up to ±25 % per death; head and neck hits keep 60 % of it. Each joint's hold fades out smoothly. Host synchronized; applies to new deaths.",
+			new AcceptableValueRange<float>(0.1f, DyingPhase.MaxSeconds), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0 }));
+		NeutralPosePull = config.Bind("Ragdolls | Joint Tone", "Neutral Pose Pull (rad/s)", JointTone.DefaultFrequency, new ConfigDescription(
+			"How strongly every corpse joint is pulled towards the relaxed NASA neutral body posture (slightly bent knees, hips, elbows and neck) in the middle of its range, as a natural frequency. 0 = no pull there; higher values fold bodies more slowly and settle them closer to the same relaxed pose. Host synchronized; applies to new corpses.",
+			new AcceptableValueRange<float>(0f, 20f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
+		EndFeelStiffness = config.Bind("Ragdolls | Joint Tone", "End-Feel Stiffness (rad/s)", JointTone.DefaultEndFeelFrequency, new ConfigDescription(
+			"Stiffness the pull rises to at a joint's anatomical limit, as a natural frequency. Higher values make joints resist increasingly as they near a limit, so they slow down before hitting it instead of slamming into it. 0 with Neutral Pose Pull 0 = passive joints with hard limits only. Host synchronized; applies to new corpses.",
+			new AcceptableValueRange<float>(0f, 60f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 2 }));
+		EndFeelOnset = config.Bind("Ragdolls | Joint Tone", "End-Feel Onset", JointTone.DefaultEndFeelOnset, new ConfigDescription(
+			"Fraction of the way from the middle of a joint's range to its limit where the rise to End-Feel Stiffness begins. Lower values make joints stiffen earlier. Host synchronized; applies to new corpses.",
+			new AcceptableValueRange<float>(0f, 0.95f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 1 }));
+		ToneDamping = config.Bind("Ragdolls | Joint Tone", "Tone Damping Ratio", JointTone.DefaultDampingRatio, new ConfigDescription(
+			"Damping of the joint pull as a fraction of critical damping. Below 1 limbs swing back and overshoot the neutral pose; above 1 they move sluggishly. Host synchronized; applies to new corpses.",
+			new AcceptableValueRange<float>(0f, 3f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0 }));
+		NeutralPullFade = config.Bind("Ragdolls | Joint Tone", "Neutral Pull Fade (s)", JointTone.DefaultFadeSeconds, new ConfigDescription(
+			"Seconds after death over which the Neutral Pose Pull eases out to nothing, so a strong pull can calm the fall and a corpse still propped on its knees slumps instead of being held up. End-feel and damping stay. 0 = the pull never fades. Host synchronized; applies to new corpses.",
+			new AcceptableValueRange<float>(0f, 10f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = -1 }));
+		PhysXSolver = config.Bind("Ragdolls | Physical Properties", "PhysX Solver", ExternalSolverType.TGS, new ConfigDescription(
+			"Solver of Rupture's standalone physics scene. PGS is the solver of EFT's own scene. TGS holds joint chains together more tightly (about a third of the joint separation in the ragdoll test rig) for 30 to 40 % more solver time per ragdoll, and affects everything in the scene, including casings and gibs. Local setting; takes effect on the next raid.",
+			null, new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0 }));
 		ShotIntensity = config.Bind("Ragdolls | Physical Properties", "Bullet Momentum Multiplier", 1f, new ConfigDescription(
 			"Multiplies projectile momentum. Corrected lethal bullets use 1x presentation gain; legacy lethal fallback and subsequent corpse hits retain the amplified 4x gain.",
 			new AcceptableValueRange<float>(0f, 10f), new ConfigurationManagerAttributes { IsAdvanced = true }));
@@ -221,11 +254,18 @@ public static class RuptureConfiguration
 			KillshotStreamDuration, DismembermentStreamDuration, MaxDecals, ShotIntensity,
 			GrenadeExplIntensity, RagdollSleepTime, LocalizedRagdollPhysics, WakeCorpsesOnImpact,
 			DismembermentMomentumThreshold, AutomaticHeadgearDetachment, LivingBotLegSevering, LivingLegMomentumThreshold, LivingLegSeveringSpecialAI, LivingLegSeveringExplosionsOnly,
-			CorrectedLethalImpulse, InheritRootVelocity, AngularResistance };
+			CorrectedLethalImpulse, InheritRootVelocity, AngularResistance, NeutralPosePull, EndFeelStiffness, EndFeelOnset, ToneDamping,
+			DyingHoldStrength, DyingHoldSeconds, NeutralPullFade };
 		_config.SettingChanged += Changed;
+		ApplyJointTone();
 	}
 
-	internal const int SynchronizedCount = 19;
+	internal const int SynchronizedCount = 26;
+
+	/// <summary>Gives new anatomical joints the current tone settings, local or host-applied.</summary>
+	private static void ApplyJointTone() =>
+		JointTone.Current = new JointTone(NeutralPosePull.Value, EndFeelStiffness.Value, EndFeelOnset.Value, ToneDamping.Value, NeutralPullFade.Value);
+
 	internal static void SetDeathReactionPreset(bool modern)
 	{
 		if (_config == null || _hostValues != null) return;
@@ -308,6 +348,10 @@ public static class RuptureConfiguration
 
 	private static void Changed(object sender, SettingChangedEventArgs args)
 	{
+		// Host snapshots assign these too (with _applying set), and they must reach new joints either way.
+		if (args.ChangedSetting == NeutralPosePull || args.ChangedSetting == EndFeelStiffness || args.ChangedSetting == EndFeelOnset ||
+			args.ChangedSetting == ToneDamping || args.ChangedSetting == NeutralPullFade)
+			ApplyJointTone();
 		if (_applying || !_synced.Contains(args.ChangedSetting)) return;
 		if (_hostValues != null) Assign(_hostValues); // Client UI cannot override the authority.
 		else ImpactNetwork.ConfigurationChanged();

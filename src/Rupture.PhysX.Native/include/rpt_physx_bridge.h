@@ -16,7 +16,7 @@
 
 enum : uint32_t
 {
-    RPTPX_ABI_VERSION = 11,
+    RPTPX_ABI_VERSION = 12,
     RPTPX_PHYSX_VERSION = 0x04010200,
 };
 
@@ -262,6 +262,17 @@ struct RptPxD6JointDesc
     float mass_scale;
     float connected_mass_scale;
     uint32_t enable_preprocessing;
+    // ABI 12 joint tone: acceleration drives toward tone_target (actor0's rotation in actor1's frame) at tone_frequency
+    // (rad/s), rising to end_feel_frequency as the joint moves from end_feel_onset of the way to a limit to the limit
+    // itself; damping is tone_damping_ratio of critical. Both frequencies 0 = no tone. A tone_fade_seconds above 0 eases
+    // the pull at tone_frequency out to 0 over that many seconds of simulated time after creation (half-cosine); the
+    // end-feel rise and the damping stay.
+    RptPxQuat tone_target;
+    float tone_frequency;
+    float tone_damping_ratio;
+    float end_feel_frequency;
+    float end_feel_onset;
+    float tone_fade_seconds;
 };
 
 struct RptPxFixedJointDesc

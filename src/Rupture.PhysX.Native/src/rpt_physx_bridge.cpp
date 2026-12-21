@@ -267,6 +267,16 @@ struct ResidualDrive
     bool force_flag;
 };
 
+// Persistent joint tone (ABI 12): twist and swing acceleration drives toward a neutral pose, stiffening near the limits.
+struct ToneJoint
+{
+    uint64_t joint;
+    PxQuat target; // drive pose: joint frame 1 relative to frame 0
+    float tone, damping_ratio, end_feel, onset;
+    float fade, age; // the pull eases out over `fade` seconds of simulated time (0 = constant); age counts from creation
+    bool driving; // the drive position is the tone target (a residual drive retargets it)
+};
+
 // A force or acceleration command received since the previous step batch. PhysX clears accumulated force and torque
 // after every simulate, so these are re-applied before each further substep of the batch.
 struct ContinuousForce
@@ -309,6 +319,7 @@ struct SceneContext
     HandleStore<PxShape> shapes;
     HandleStore<PxJoint> joints;
     std::vector<ResidualDrive> residual_drives; // at most 256, only during opt-in transitions
+    std::vector<ToneJoint> tone_joints; // one per toned D6 joint, removed with the joint
     std::vector<ContinuousForce> continuous_forces; // cleared by every completed step batch
     std::vector<KinematicMove> kinematic_moves; // cleared by every completed step batch
     uint32_t next_filter_shape_id{ 1 };
@@ -400,10 +411,89 @@ void advance_residual(SceneContext& ctx, float dt)
             (joint->getConstraintFlags() & PxConstraintFlag::eBROKEN) ||
             (left->isSleeping() && right->isSleeping()) || entry.age >= entry.duration)
         { clear_residual(ctx, i); continue; }
-        const float fade = std::max(0.f, 1.f - entry.age / entry.duration);
-        const float strength = fade * fade;
+        // Half-cosine: the joint holds near full strength first, then lets go, rather than weakening from the first substep.
+        const float strength = 0.5f + 0.5f * std::cos(PxPi * std::min(1.f, entry.age / entry.duration));
         set_residual_strength(*joint, entry.stiffness * strength, entry.damping * strength, entry.torque * strength);
         entry.age += dt; // only after capacity validation; never advances on a read/buffer retry
+    }
+}
+
+/// Quadratic rise from 0 at `onset` of the way to a limit to 1 at the limit.
+float end_feel_ramp(float fraction, float onset)
+{
+    const float t = std::max(0.f, std::min(1.f, (fraction - onset) / (1.f - onset)));
+    return t * t;
+}
+/// Sets an acceleration drive of natural frequency `frequency` (rad/s), damped at `damping_ratio` of critical damping for
+/// `damping_frequency`, unless the joint already carries it within 2 %, so a settled joint does not get its constraint
+/// marked dirty every substep.
+void set_tone_drive(PxD6Joint& joint, PxD6Drive::Enum axis, float frequency, float damping_frequency, float damping_ratio)
+{
+    const float stiffness = frequency * frequency;
+    const float damping = 2.f * damping_ratio * damping_frequency;
+    const PxD6JointDrive current = joint.getDrive(axis);
+    if ((current.flags & PxD6JointDriveFlag::eACCELERATION) && std::abs(current.stiffness - stiffness) <= 0.02f * stiffness + 1e-4f &&
+        std::abs(current.damping - damping) <= 0.02f * damping + 1e-4f) return;
+    joint.setDrive(axis, PxD6JointDrive(stiffness, damping, PX_MAX_F32, true));
+}
+/// Fraction of the neutral pull left `age` seconds into a `fade`-second half-cosine ease-out; 1 when the pull never fades.
+float tone_fade(float age, float fade)
+{
+    if (fade <= 0.f) return 1.f;
+    if (age >= fade) return 0.f;
+    return 0.5f + 0.5f * std::cos(PxPi * age / fade);
+}
+/// Per substep: each toned joint pulls toward its tone target with twist and swing drives whose stiffness rises with how
+/// far the joint has moved towards its twist limit and into its swing cone. A residual drive owns the joint while it runs.
+/// The fade clock runs while the joint sleeps or a residual drive owns it, so it tracks time since death.
+void advance_tone(SceneContext& ctx, float dt)
+{
+    for (size_t i = ctx.tone_joints.size(); i-- > 0;)
+    {
+        ToneJoint& entry = ctx.tone_joints[i];
+        PxJoint* base = ctx.joints.get(entry.joint);
+        PxD6Joint* joint = base ? base->is<PxD6Joint>() : nullptr;
+        if (!joint) { ctx.tone_joints.erase(ctx.tone_joints.begin() + i); continue; }
+        const float pull = entry.tone * tone_fade(entry.age, entry.fade);
+        entry.age += dt;
+        bool residual = false;
+        for (const ResidualDrive& drive : ctx.residual_drives) residual |= drive.joint == entry.joint;
+        if (residual) { entry.driving = false; continue; }
+        PxRigidActor *a{}, *b{};
+        joint->getActors(a, b);
+        PxRigidDynamic* left = a ? a->is<PxRigidDynamic>() : nullptr;
+        PxRigidDynamic* right = b ? b->is<PxRigidDynamic>() : nullptr;
+        if (!left || !right || left->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC) ||
+            right->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC) || (joint->getConstraintFlags() & PxConstraintFlag::eBROKEN) ||
+            (left->isSleeping() && right->isSleeping())) continue;
+        if (!entry.driving)
+        {
+            joint->setDrive(PxD6Drive::eSLERP, PxD6JointDrive(0.f, 0.f, 0.f, false));
+            joint->setDrivePosition(PxTransform(PxVec3(0.f), entry.target), false);
+            joint->setDriveVelocity(PxVec3(0.f), PxVec3(0.f), false);
+            entry.driving = true;
+        }
+        float twist_fraction = 0.f;
+        if (joint->getMotion(PxD6Axis::eTWIST) == PxD6Motion::eLIMITED)
+        {
+            const PxJointAngularLimitPair limit = joint->getTwistLimit();
+            const float half = std::max(1e-4f, 0.5f * (limit.upper - limit.lower));
+            twist_fraction = std::abs(joint->getTwistAngle() - 0.5f * (limit.upper + limit.lower)) / half;
+        }
+        float swing_fraction = 0.f;
+        if (joint->getMotion(PxD6Axis::eSWING1) == PxD6Motion::eLIMITED && joint->getMotion(PxD6Axis::eSWING2) == PxD6Motion::eLIMITED)
+        {
+            const PxJointLimitCone cone = joint->getSwingLimit();
+            const float y = std::tan(0.25f * joint->getSwingYAngle()) / std::tan(0.25f * cone.yAngle);
+            const float z = std::tan(0.25f * joint->getSwingZAngle()) / std::tan(0.25f * cone.zAngle);
+            swing_fraction = std::sqrt(y * y + z * z);
+        }
+        // Only the stiffness fades: damping stays at the full pull's, so a faded joint still settles and sleeps instead of
+        // jittering undamped, and damping alone cannot hold a propped corpse up.
+        const float rise = std::max(0.f, entry.end_feel - pull), full_rise = std::max(0.f, entry.end_feel - entry.tone);
+        const float twist_ramp = end_feel_ramp(twist_fraction, entry.onset), swing_ramp = end_feel_ramp(swing_fraction, entry.onset);
+        set_tone_drive(*joint, PxD6Drive::eTWIST, pull + rise * twist_ramp, entry.tone + full_rise * twist_ramp, entry.damping_ratio);
+        set_tone_drive(*joint, PxD6Drive::eSWING, pull + rise * swing_ramp, entry.tone + full_rise * swing_ramp, entry.damping_ratio);
     }
 }
 
@@ -1264,6 +1354,8 @@ int32_t RPTPX_CALL rptpx_destroy_joint(void* scene, uint64_t handle)
     std::lock_guard<std::mutex> lock(ctx->gate);
     for (size_t i = ctx->residual_drives.size(); i-- > 0;)
         if (ctx->residual_drives[i].joint == handle) clear_residual(*ctx, i);
+    for (size_t i = ctx->tone_joints.size(); i-- > 0;)
+        if (ctx->tone_joints[i].joint == handle) ctx->tone_joints.erase(ctx->tone_joints.begin() + i);
     PxJoint* joint = ctx->joints.remove(handle);
     if (!joint) return fail(RPTPX_INVALID_HANDLE, "Joint handle is stale");
     joint->release();
@@ -1433,6 +1525,17 @@ int32_t RPTPX_CALL rptpx_create_d6_joint(void* scene, const RptPxD6JointDesc* de
 {
     SceneContext* ctx = context(scene);
     if (!ctx || !valid_desc(desc) || !output) return fail(RPTPX_INVALID_ARGUMENT, "Invalid D6 joint arguments");
+    if (desc->tone_frequency > 0.f || desc->end_feel_frequency > 0.f)
+    {
+        const auto& q = desc->tone_target;
+        if (!finite(q) || std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.f) > .01f ||
+            !finite(desc->tone_frequency) || desc->tone_frequency < 0.f || desc->tone_frequency > 100.f ||
+            !finite(desc->end_feel_frequency) || desc->end_feel_frequency < 0.f || desc->end_feel_frequency > 200.f ||
+            !finite(desc->tone_damping_ratio) || desc->tone_damping_ratio < 0.f || desc->tone_damping_ratio > 10.f ||
+            !finite(desc->end_feel_onset) || desc->end_feel_onset < 0.f || desc->end_feel_onset >= 1.f ||
+            !finite(desc->tone_fade_seconds) || desc->tone_fade_seconds < 0.f || desc->tone_fade_seconds > 60.f)
+            return fail(RPTPX_INVALID_ARGUMENT, "Invalid D6 joint tone");
+    }
     std::lock_guard<std::mutex> lock(ctx->gate);
     PxRigidActor* actor0 = actor_for_joint(*ctx, desc->actor0);
     PxRigidActor* actor1 = actor_for_joint(*ctx, desc->actor1);
@@ -1478,6 +1581,14 @@ int32_t RPTPX_CALL rptpx_create_d6_joint(void* scene, const RptPxD6JointDesc* de
     configure_joint(*joint, desc->break_force, desc->break_torque, desc->projection != 0,
 		desc->mass_scale, desc->connected_mass_scale, desc->enable_preprocessing != 0);
     *output = ctx->joints.add(joint);
+    if (desc->tone_frequency > 0.f || desc->end_feel_frequency > 0.f)
+    {
+        // Same convention as the residual drives: actor0 is the child, the drive pose is joint frame 1 relative to frame 0.
+        const PxQuat target = joint->getLocalPose(PxJointActorIndex::eACTOR0).q.getConjugate() *
+            to_px(desc->tone_target).getConjugate() * joint->getLocalPose(PxJointActorIndex::eACTOR1).q;
+        ctx->tone_joints.push_back({ *output, target.getNormalized(), desc->tone_frequency, desc->tone_damping_ratio,
+            desc->end_feel_frequency, desc->end_feel_onset, desc->tone_fade_seconds, 0.f, false });
+    }
     return RPTPX_OK;
 }
 
@@ -1494,9 +1605,9 @@ int32_t RPTPX_CALL rptpx_set_d6_drives(void* scene, const RptPxAngularDriveComma
         auto* joint = base ? base->is<PxD6Joint>() : nullptr;
         const auto& q = c.parent_to_child;
         if (!valid_desc(&c) || !joint || !finite(q) || std::abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.f) > .01f ||
-            !finite(c.stiffness) || c.stiffness < 0.f || c.stiffness > 1000.f ||
-            !finite(c.damping) || c.damping < 0.f || c.damping > 100.f ||
-            !finite(c.torque_per_row) || c.torque_per_row < 0.f || c.torque_per_row > 100.f ||
+            !finite(c.stiffness) || c.stiffness < 0.f || c.stiffness > 2000.f ||
+            !finite(c.damping) || c.damping < 0.f || c.damping > 200.f ||
+            !finite(c.torque_per_row) || c.torque_per_row < 0.f || c.torque_per_row > 300.f ||
             !finite(c.duration) || c.duration < 0.f || c.duration > 1.f)
             return fail(RPTPX_INVALID_ARGUMENT, "Invalid/stale angular drive command");
         for (uint32_t j = 0; j < i; ++j)
@@ -1646,6 +1757,7 @@ int32_t RPTPX_CALL rptpx_step(void* scene, float step_seconds, uint32_t step_cou
         if (substep > 0) replay_continuous_forces(*ctx);
         if (step_count > 1) advance_kinematic_moves(*ctx, float(substep + 1) / float(step_count));
         advance_residual(*ctx, step_seconds);
+        advance_tone(*ctx, step_seconds);
         ctx->scene->simulate(step_seconds);
         fetched = ctx->scene->fetchResults(true);
         if (!fetched) break;

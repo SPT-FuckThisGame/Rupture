@@ -22,12 +22,19 @@ internal static class ConfigurationTests
         object Call(string name, params object[] args) => type.GetMethod(name, Flags).Invoke(null, args);
         ConfigEntryBase Entry(string name) => (ConfigEntryBase)type.GetProperty(name, Flags).GetValue(null);
         bool Apply(string[] values) => (bool)Call("ApplyHostVisuals", (object)values);
+        (float, float, float, float, float) Tone()
+        {
+            Type toneType = assembly.GetType("Rupture.Ragdolls.External.JointTone", true);
+            object tone = toneType.GetProperty("Current").GetValue(null);
+            float Field(string name) => (float)toneType.GetField(name).GetValue(tone);
+            return (Field("Frequency"), Field("EndFeelFrequency"), Field("EndFeelOnset"), Field("DampingRatio"), Field("FadeSeconds"));
+        }
         string[] Capture() => (string[])Call("CaptureVisuals");
         Call("Initialize", config);
         Check(type.GetProperty("ArterySpray", Flags) == null && config.Count == type.GetProperties(BindingFlags.Public | BindingFlags.Static).Length,
             "no arterial, drip or soaking configuration toggle is bound");
         string[] original = Capture();
-        Check(original.Length == 19, "the current protocol synchronizes death reaction settings");
+        Check(original.Length == 26, "the current protocol synchronizes death reaction, dying phase and joint tone settings");
         Check(new[] { "CorrectedLethalImpulse", "InheritRootVelocity", "AngularResistance" }.All(name => (bool)Entry(name).BoxedValue && (bool)Entry(name).DefaultValue),
             "corrected lethal 1x, movement inheritance and brief angular resistance are production defaults");
         Call("SetDeathReactionPreset", false);
@@ -91,7 +98,17 @@ internal static class ConfigurationTests
             host[14] = "true";
             host[15] = "true";
             host[16] = host[17] = host[18] = "false";
+            host[19] = "7"; host[20] = "30"; host[21] = "0.4"; host[22] = "0.5";
+            host[23] = "1.5"; host[24] = "0.8"; host[25] = "3";
             Check(Apply(host) && Capture().SequenceEqual(host), "authority visual snapshot applies completely");
+            Check(Tone() == (7f, 30f, 0.4f, 0.5f, 3f), "authority joint tone reaches new anatomical joints");
+            Check((float)Entry("DyingHoldStrength").BoxedValue == 1.5f && (float)Entry("DyingHoldSeconds").BoxedValue == 0.8f,
+                "authority dying phase strength and duration apply");
+            Entry("NeutralPosePull").BoxedValue = 1f;
+            Entry("NeutralPullFade").BoxedValue = 0f;
+            Entry("DyingHoldStrength").BoxedValue = 0f;
+            Check(Tone() == (7f, 30f, 0.4f, 0.5f, 3f) && (float)Entry("DyingHoldStrength").BoxedValue == 1.5f,
+                "client cannot override the authority joint tone or dying phase");
             Call("SetDeathReactionPreset", true);
             Entry("AngularResistance").BoxedValue = true;
             Check(Capture().SequenceEqual(host), "client preset and individual death settings cannot override the host");
@@ -153,6 +170,7 @@ internal static class ConfigurationTests
             Call("RestoreLocal");
             Check(Capture().SequenceEqual(original) && (bool)Entry("EnableDebugLogging").BoxedValue,
                 "disconnect restores original visual preferences and retains local debug choices");
+            Check(Tone() == (4f, 32f, 0.6f, 1.25f, 2f), "disconnect restores the local joint tone");
 
             Type helloType = Program.Bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
             int protocol = (int)Program.Bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true)

@@ -103,7 +103,7 @@ public static partial class LethalImpulseRuntimeTests
                         var drive = (AngularDriveExperiment.Record)AngularRecords[0];
                         Check(drive.Active && drive.Residual && drive.Joints.Length == 1,
                             "production resistance is independent of lethal selection and movement correction");
-                        drive.StartedAt -= .5f; AngularDriveExperiment.BeforeExternalStep();
+                        drive.StartedAt -= drive.Window + .01f; AngularDriveExperiment.BeforeExternalStep();
                         Check(drive.Closed && !drive.Active, "production resistance clears despite a mid-death preset switch");
                     }
                     Vector3 before = ShadowRagdollWorld.Native.Velocity;

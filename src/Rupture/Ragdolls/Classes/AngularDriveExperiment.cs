@@ -6,9 +6,12 @@ using UnityEngine;
 
 namespace Rupture.Ragdolls.Classes;
 
+/// <summary>
+/// The dying phase: right after death every corpse joint holds the pose it died in through native residual drives and
+/// lets go on the <see cref="DyingPhase"/> schedule. Also hosts the RPT angular console comparison (baseline vs residual).
+/// </summary>
 internal static class AngularDriveExperiment
 {
-    internal const float Duration = 0.45f;
     internal sealed class Target { internal Rigidbody Child, Parent; internal Quaternion Relative; }
     internal sealed class Record
     {
@@ -20,6 +23,11 @@ internal static class AngularDriveExperiment
         internal string StopReason;
         internal bool CleanupWarning;
         internal float StartedAt;
+        /// <summary><see cref="DyingPhase"/> strength and seconds for this death (seconds already shortened for a head hit).</summary>
+        internal float Strength, Seconds;
+        internal uint Seed;
+        /// <summary>Seconds after <see cref="StartedAt"/> until the last hold has let go: <see cref="DyingPhase.MaxSeconds"/> until prepared.</summary>
+        internal float Window = DyingPhase.MaxSeconds;
     }
     private static readonly List<Record> Records = new List<Record>(32);
     private static readonly string[] Events = new string[256];
@@ -35,7 +43,7 @@ internal static class AngularDriveExperiment
         RootVelocityExperiment.Inherited();
         if (!RootVelocityExperiment.Enabled) return;
         Enabled = true; _residual = residual;
-        RupturePlugin.Log.Initialization($"RPT angular experiment: mode={(residual ? "Residual" : "Baseline")}, velocity=Inherited fixed, lethal=RuptureOnly 1x fixed, window={Duration:F2}s. NEW deaths only; dump with RPTAngularDump; restore defaults with RPTAngularOff.");
+        RupturePlugin.Log.Initialization($"RPT angular experiment: mode={(residual ? "Residual" : "Baseline")}, velocity=Inherited fixed, lethal=RuptureOnly 1x fixed, window<={DyingPhase.MaxSeconds:F2}s. NEW deaths only; dump with RPTAngularDump; restore defaults with RPTAngularOff.");
     }
     internal static void Off()
     {
@@ -64,20 +72,21 @@ internal static class AngularDriveExperiment
             if (!Finite(relative) || targets.Count >= 32) { Event(null, "excluded", "invalid pose or over-32 joints"); return; }
             targets.Add(new Target { Child = child, Parent = parent, Relative = relative });
         }
-        var record = new Record { Root = root, Targets = targets.ToArray(), Residual = root.Production || _residual, StartedAt = root.CreatedAt };
+        float seconds = RuptureConfiguration.DyingHoldSeconds?.Value ?? DyingPhase.DefaultSeconds;
+        if (HeadHit(root.Lethal?.Collider)) seconds *= DyingPhase.HeadHitScale;
+        // Every peer derives the same schedule from the profile, so shared corpses buckle alike.
+        string profile = root.Lethal?.Profile ?? (root.Ragdoll._owner as Corpse)?.PlayerProfileID;
+        var record = new Record { Root = root, Targets = targets.ToArray(), Residual = root.Production || _residual, StartedAt = root.CreatedAt,
+            Strength = RuptureConfiguration.DyingHoldStrength?.Value ?? DyingPhase.DefaultStrength, Seconds = seconds, Seed = DyingPhase.Seed(profile) };
         Records.Add(record);
-        Event(record, "captured", $"connections={targets.Count}, target=relative-body-pose-after-native-Start-before-first-simulation; no animation continuation");
+        Event(record, "captured", $"connections={targets.Count}, strength={record.Strength:F2}, seconds={seconds:F2}, target=relative-body-pose-after-native-Start-before-first-simulation; no animation continuation");
     }
-    internal static void Strength(string name, out float spring, out float damping, out float torque)
+    /// <summary>True when the lethal hit landed on the head or neck: the brain stem stops at once, so the dying phase is shorter.</summary>
+    private static bool HeadHit(Collider collider)
     {
-        name = name ?? "";
-        if (name.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("neck", StringComparison.OrdinalIgnoreCase) >= 0)
-        { spring = 12f; damping = 1.2f; torque = 2f; }
-        else if (name.IndexOf("spine", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("pelvis", StringComparison.OrdinalIgnoreCase) >= 0)
-        { spring = 35f; damping = 3f; torque = 8f; }
-        else if (name.IndexOf("thigh", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("calf", StringComparison.OrdinalIgnoreCase) >= 0)
-        { spring = 25f; damping = 2f; torque = 6f; }
-        else { spring = 18f; damping = 1.5f; torque = 4f; }
+        if (collider == null) return false;
+        string name = collider.attachedRigidbody != null ? collider.attachedRigidbody.name : collider.name;
+        return name.IndexOf("Head", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("Neck", StringComparison.OrdinalIgnoreCase) >= 0;
     }
     internal static void BeforeExternalStep()
     {
@@ -90,7 +99,7 @@ internal static class AngularDriveExperiment
             {
                 if (record.StopReason != null) { Stop(record, record.StopReason); continue; }
                 if ((!record.Root.Production && (!Enabled || record.Root.Lethal?.ComparisonInvalidated == true)) || !RootVelocityExperiment.Allowed(record.Root) ||
-                    Time.realtimeSinceStartup - record.StartedAt >= Duration ||
+                    Time.realtimeSinceStartup - record.StartedAt >= record.Window ||
                     !ShadowRagdollWorld.TryObserveAngularDrives(record.Root.Ragdoll, record.Targets, out _, out _))
                     Stop(record, !record.Root.Production && !Enabled ? "experiment-off" : "window-ended-or-ownership-lost");
                 continue;
@@ -100,14 +109,15 @@ internal static class AngularDriveExperiment
             // Production resistance starts with simulation, so cold first-build
             // work cannot consume the entire window before any joint has stepped.
             if (record.Root.Production) record.StartedAt = Time.realtimeSinceStartup;
-            float remaining = Duration - (Time.realtimeSinceStartup - record.StartedAt);
+            float remaining = DyingPhase.MaxSeconds - (Time.realtimeSinceStartup - record.StartedAt);
             if ((!record.Root.Production && (!Enabled || !record.Root.Inherited)) || !record.Root.Prepared || remaining <= 0f)
             { Event(record, "excluded", "velocity/source comparison did not qualify before the angular window"); record.Closed = true; continue; }
-            if (!ShadowRagdollWorld.TryPrepareAngularDrives(record.Root.Ragdoll, record.Targets, record.Residual, remaining,
-                out record.Joints, out float error, out string failure))
+            if (!ShadowRagdollWorld.TryPrepareAngularDrives(record.Root.Ragdoll, record.Targets, record.Residual, record.Strength,
+                record.Seconds, record.Seed, remaining, out record.Joints, out float window, out float error, out string failure))
             { Event(record, "excluded", failure); record.Closed = true; continue; }
+            record.Window = (Time.realtimeSinceStartup - record.StartedAt) + window;
             record.PeakError = error; record.Active = record.Prepared = true;
-            Event(record, "prepared", $"joints={record.Joints.Length}, remaining={remaining:F4}s, initialMaxErrorDeg={error:F2}, maxTorquePerRow={(record.Residual ? 8 : 0)}Nm; quadratic spring/damping/torque fade, no waking or pose/velocity writes");
+            Event(record, "prepared", $"joints={record.Joints.Length}, window={window:F4}s, initialMaxErrorDeg={error:F2}, residual={record.Residual}; half-cosine spring/damping/torque fade per joint, no waking or pose/velocity writes");
         }
     }
     internal static void ExternalStepSubmitted()

@@ -13,7 +13,7 @@ foreach ($source in @('src/Rupture/Ragdolls/Classes/ShadowRagdollWorld.Living.cs
     'src/Rupture/Health/BotSeverData.cs','unity/RuptureWound/Assets/Rupture/Limbs/LimbSeverLevel.cs',
     'src/Rupture/Ragdolls/Classes/ShadowBodyProxy.cs','src/Rupture/Ragdolls/Classes/DetachedGibAssembly.cs',
     'src/Rupture/Ragdolls/External/ExternalPhysicsContracts.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
-    'tests/Unity/LiveSeverRuntimeTests.cs')) {
+    'src/Rupture/Ragdolls/External/HumanJointAnatomy.cs','tests/Unity/LiveSeverRuntimeTests.cs')) {
     $content = Get-Content -LiteralPath (Join-Path $repo $source) -Raw
     if ($content -match '(?m)^namespace [\w.]+;\r?$') {
         $content = [regex]::Replace($content, '(?m)^namespace ([\w.]+);\r?$', 'namespace $1 {') + "`n}`n"
@@ -53,11 +53,10 @@ $corpseMembers = foreach ($marker in @('private sealed class ShadowBody', 'priva
     'private static PendingColliderDisable CaptureColliderDisable(', 'private static void ApplyColliderDisable(',
     'private static void ParkSeveredBody(', 'private static ShadowBody FindRetainedParentBody(',
     'private static void UpdateParkedBodyPose(', 'private static void RemoveSeveredBodyJoints(',
-    'private static void ApplyPendingColliderDisable(', 'private static bool TryCreateBody(',
+    'private static void ApplyPendingColliderDisable(', 'private static void UseRagdollSolverIterations(', 'private static bool TryCreateBody(',
     'private static bool TryCloneJoints(', 'private static bool TryGetConnectedExternalBody(',
     'private static void RegisterSpecialBody(', 'private static int GetHierarchyDepth(',
-    'private static void DisableSeveredBodies(', 'private static Quaternion ResolveJointReference(',
-    'private static bool IsReferenceRotation(')) { Get-ProductionMember $world $marker }
+    'private static void DisableSeveredBodies(')) { Get-ProductionMember $world $marker }
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/ShadowRagdollWorld.CorpseFixture.cs'),
     'using System; using System.Collections.Generic; using EFT; using EFT.AssetsManager; using EFT.Interactive; using UnityEngine; using Rupture.Ragdolls.External; namespace Rupture.Ragdolls.Classes { internal static partial class ShadowRagdollWorld {' +
     ($corpseMembers -join "`n") + "`n" + (Get-ProductionMember $handoff 'private static bool IsSeveredJointSpawner(') + "`n// Living-sever fixtures never hold a CorpseHandoffV1 lease.`nprivate static bool IsHandoffHeld(Corpse corpse) => false;" + '} }')
@@ -65,8 +64,7 @@ $coordinator = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture/Ragdolls/C
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/RagdollCoordinator.ColliderFixture.cs'),
     'using System; using System.Collections.Generic; using EFT; using EFT.Interactive; using UnityEngine; using Rupture.Dismemberment.Classes.Limbs; namespace Rupture.Ragdolls.Classes { internal static partial class RagdollCoordinator {' +
     (Get-ProductionMember $coordinator 'internal static Collider[] GetLivingLimbColliders(') +
-    (Get-ProductionMember $coordinator 'private static bool IsRemovedLimbCollider(') +
-    "`n// Living-sever fixtures run without a Fika authority, so rigs centre joints on their own capture pose.`ninternal static Quaternion[] GetAuthorityJointReference(Corpse corpse) => null;" + '} }')
+    (Get-ProductionMember $coordinator 'private static bool IsRemovedLimbCollider(') + '} }')
 $limbs = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture/Dismemberment/Classes/Limbs/LimbDismembermentSystem.cs') -Raw
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Living/LimbDismembermentSystem.CancellationFixture.cs'),
     'using System; using EFT; using Rupture.Ragdolls.Classes; namespace Rupture.Dismemberment.Classes.Limbs { internal static partial class LimbDismembermentSystem {' +

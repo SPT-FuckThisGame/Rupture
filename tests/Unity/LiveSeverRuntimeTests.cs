@@ -55,7 +55,8 @@ public static class LiveSeverRuntimeTests
         var pool = root.AddComponent<PlayerPoolObject>();
         var spawners = new List<RigidbodySpawner>();
         var hitColliders = new List<BodyPartCollider>();
-        var pelvis = new GameObject("pelvis"); pelvis.transform.SetParent(skeleton.transform, false);
+        // EFT's leg topology and body names: the anatomy table names every joint, and the foot is a bone inside the calf body.
+        var pelvis = new GameObject("Base HumanPelvis"); pelvis.transform.SetParent(skeleton.transform, false);
         pelvis.transform.localPosition = new Vector3(0, 2, 0);
         pelvis.AddComponent<BoxCollider>().size = Vector3.one * .2f;
         var pelvisSpawner = pelvis.AddComponent<RigidbodySpawner>(); spawners.Add(pelvisSpawner);
@@ -63,20 +64,25 @@ public static class LiveSeverRuntimeTests
         for (int side = 0; side < 2; side++)
         {
             RigidbodySpawner parent = pelvisSpawner;
-            foreach (string name in new[] { "thigh", "calf", "foot" })
+            foreach (string name in new[] { "Thigh1", "Calf" })
             {
-                var bone = new GameObject((side == 0 ? "l" : "r") + name); bone.transform.SetParent(parent.transform, false);
-                bone.transform.localPosition = new Vector3(name == "thigh" ? (side == 0 ? -.3f : .3f) : 0, -.4f, 0);
+                var bone = new GameObject((side == 0 ? "Base HumanL" : "Base HumanR") + name); bone.transform.SetParent(parent.transform, false);
+                bone.transform.localPosition = new Vector3(name == "Thigh1" ? (side == 0 ? -.3f : .3f) : 0, -.4f, 0);
                 bone.AddComponent<BoxCollider>().size = Vector3.one * .2f;
                 var spawner = bone.AddComponent<RigidbodySpawner>(); spawners.Add(spawner);
-                if (name != "foot") hitColliders.Add(new BodyPartCollider { Collider = bone.GetComponent<Collider>(),
-                    BodyPartColliderType = name == "thigh" ? (side == 0 ? EBodyPartColliderType.LeftThigh : EBodyPartColliderType.RightThigh) :
+                hitColliders.Add(new BodyPartCollider { Collider = bone.GetComponent<Collider>(),
+                    BodyPartColliderType = name == "Thigh1" ? (side == 0 ? EBodyPartColliderType.LeftThigh : EBodyPartColliderType.RightThigh) :
                         (side == 0 ? EBodyPartColliderType.LeftCalf : EBodyPartColliderType.RightCalf) });
                 var joint = bone.AddComponent<CharacterJointSpawner>(); joint.Connected = parent; joints.Add(joint);
-                if (name == "thigh")
+                if (name == "Thigh1")
                 {
                     var reference = new TransformRef { Original = bone.transform };
                     if (side == 0) player.PlayerBones.LeftThigh1 = reference; else player.PlayerBones.RightThigh1 = reference;
+                }
+                else
+                {
+                    var foot = new GameObject(side == 0 ? "Base HumanLFoot" : "Base HumanRFoot"); foot.transform.SetParent(bone.transform, false);
+                    foot.transform.localPosition = new Vector3(0, -.4f, 0);
                 }
                 parent = spawner;
             }
@@ -130,10 +136,10 @@ namespace Rupture.Ragdolls.Classes
                 LiveSeverRuntimeTests.Check(player.HealthController.IsAlive && !player._characterController.isEnabled &&
                     !player.BodyAnimatorCommon.enabled && !((Player.FirearmController)player.HandsController).Pressed,
                     "living fall freezes animation, movement and active fire");
-                LiveSeverRuntimeTests.Check(runtime.Count == 7 && runtime.JointCount == 6 && PhysicsExtensions.UpdateController.Total == 0,
+                LiveSeverRuntimeTests.Check(runtime.Count == 5 && runtime.JointCount == 4 && PhysicsExtensions.UpdateController.Total == 0,
                     "only external bodies retain simulation ownership");
                 var data = new BotSeverData(); CaptureLivingFall(player, ref data);
-                LiveSeverRuntimeTests.Check(data.Phase == 1 && data.Remaining <= 1 && data.BonePaths.Length == 7,
+                LiveSeverRuntimeTests.Check(data.Phase == 1 && data.Remaining <= 1 && data.BonePaths.Length == 5,
                     "fall snapshots expose bounded time and bone identities");
                 for (int i = 0; i < 10; i++) runtime.Step(.02f);
                 PublishLivingPhysics(); PresentLivingFalls();
@@ -249,8 +255,8 @@ namespace Rupture.Ragdolls.Classes
                 shape = segment.AddComponent<BoxCollider>(); shape.size = new Vector3(.12f, .4f, .12f);
                 return body;
             }
-            Rigidbody upper = Segment("thigh", knee + Vector3.up * .2f, out upperShape);
-            Rigidbody lower = Segment("calf", knee, out lowerShape);
+            Rigidbody upper = Segment("Base HumanLThigh1", knee + Vector3.up * .2f, out upperShape);
+            Rigidbody lower = Segment("Base HumanLCalf", knee, out lowerShape);
             // Production copies the EFT spawner; the connected anchor is always explicit at the cut pose.
             var joint = lower.gameObject.AddComponent<CharacterJoint>();
             joint.autoConfigureConnectedAnchor = false;
@@ -269,7 +275,9 @@ namespace Rupture.Ragdolls.Classes
                     new DetachedGibSegment { Body = upper, Shapes = new[] { new ExternalTransientConvexShape() } },
                     new DetachedGibSegment { Body = lower, Shapes = new[] { new ExternalTransientConvexShape() } }
                 },
-                Joint = joint
+                Joint = joint,
+                NativeChildBone = lower.transform,
+                NativeParentBone = upper.transform
             };
             return root;
         }
@@ -338,10 +346,10 @@ namespace Rupture.Ragdolls.Classes
             var pool = player.GetComponent<PlayerPoolObject>();
             LiveSeverRuntimeTests.Check(BeginLivingFall(player, out _), "intact jointed skeleton starts for the impulse control");
             var intact = LivingRigs[player];
-            intact.Bodies.Find(b => b.Bone.name == "lfoot").External.AddForce(Vector3.right * 100, ForceMode.Impulse);
+            intact.Bodies.Find(b => b.Bone.name == "Base HumanLCalf").External.AddForce(Vector3.right * 100, ForceMode.Impulse);
             for (int i = 0; i < 10; i++) runtime.Step(.02f);
             LiveSeverRuntimeTests.Check(intact.RecoveryBody.External.Velocity.x > 1f,
-                "fixture joints transmit an intact foot impulse to the pelvis");
+                "fixture joints transmit an intact calf impulse to the pelvis");
             CancelLivingFall(player);
             foreach (EBodyPart part in new[] { EBodyPart.LeftLeg, EBodyPart.RightLeg })
                 foreach (LimbSeverLevel level in new[] { LimbSeverLevel.Proximal, LimbSeverLevel.Distal })
@@ -349,14 +357,14 @@ namespace Rupture.Ragdolls.Classes
                     BotSeverStateService.Clear(player);
                     LiveSeverRuntimeTests.Check(BeginLivingFall(player, out _), "jointed fall starts before cut commit: " + part + " " + level);
                     var rig = LivingRigs[player];
-                    IExternalPhysicsBody removed = rig.Bodies.Find(b => b.Bone.name == (part == EBodyPart.LeftLeg ? "lfoot" : "rfoot")).External;
-                    int kept = level == LimbSeverLevel.Proximal ? 4 : 5;
+                    IExternalPhysicsBody removed = rig.Bodies.Find(b => b.Bone.name == (part == EBodyPart.LeftLeg ? "Base HumanLCalf" : "Base HumanRCalf")).External;
+                    int kept = level == LimbSeverLevel.Proximal ? 3 : 4;
                     BotSeverStateService.Commit(player, part, level);
                     SeverLivingLeg(player, part, level);
                     LiveSeverRuntimeTests.Check(runtime.Count == kept && runtime.JointCount == kept - 1 && !removed.IsValid,
                         "cut retires all missing actors and boundary/internal joints: " + part + " " + level);
                     LiveSeverRuntimeTests.Check(runtime.Mass == kept && rig.Bodies.Count == kept &&
-                        pool.RigidbodySpawners.Length == 7 && Array.TrueForAll(pool.RigidbodySpawners, b => b.Rigidbody != null && b.Rigidbody.isKinematic) &&
+                        pool.RigidbodySpawners.Length == 5 && Array.TrueForAll(pool.RigidbodySpawners, b => b.Rigidbody != null && b.Rigidbody.isKinematic) &&
                         PhysicsExtensions.UpdateController.Total == 0,
                         "missing limb has no solver mass while all native shells stay parked: " + part + " " + level);
                     removed.AddForce(Vector3.right * 1000, ForceMode.Impulse);
@@ -375,10 +383,10 @@ namespace Rupture.Ragdolls.Classes
                     EBodyPart other = part == EBodyPart.LeftLeg ? EBodyPart.RightLeg : EBodyPart.LeftLeg;
                     BotSeverStateService.Commit(player, other, LimbSeverLevel.Proximal);
                     SeverLivingLeg(player, other, LimbSeverLevel.Proximal);
-                    LiveSeverRuntimeTests.Check(runtime.Count == kept - 3 && runtime.JointCount == kept - 4,
+                    LiveSeverRuntimeTests.Check(runtime.Count == kept - 2 && runtime.JointCount == kept - 3,
                         "second cut prunes an existing fall before another solver step: " + part + " " + level);
                     SeverLivingLeg(player, other, LimbSeverLevel.Proximal);
-                    LiveSeverRuntimeTests.Check(runtime.Count == kept - 3 && runtime.JointCount == kept - 4,
+                    LiveSeverRuntimeTests.Check(runtime.Count == kept - 2 && runtime.JointCount == kept - 3,
                         "duplicate cut retirement is idempotent: " + part + " " + level);
                     CancelLivingFall(player);
                 }
@@ -386,17 +394,17 @@ namespace Rupture.Ragdolls.Classes
             LiveSeverRuntimeTests.Check(BeginLivingFall(player, out _), "full topology can be recreated for an unsevered actor");
             var data = new BotSeverData(); CaptureLivingFall(player, ref data); CancelLivingFall(player);
             ReceiveLivingFall(player, data);
-            LiveSeverRuntimeTests.Check(LivingRigs[player].Bodies.Count == 7 && runtime.Count == 0, "remote jointed skeleton has presentation only");
-            data.BonePaths = new[] { "pelvis", "pelvis/rthigh", "pelvis/rthigh/rcalf", "pelvis/rthigh/rcalf/rfoot" };
-            data.Positions = new[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up };
-            data.Rotations = new[] { Quaternion.identity, Quaternion.identity, Quaternion.identity, Quaternion.identity };
+            LiveSeverRuntimeTests.Check(LivingRigs[player].Bodies.Count == 5 && runtime.Count == 0, "remote jointed skeleton has presentation only");
+            data.BonePaths = new[] { "Base HumanPelvis", "Base HumanPelvis/Base HumanRThigh1", "Base HumanPelvis/Base HumanRThigh1/Base HumanRCalf" };
+            data.Positions = new[] { Vector3.up, Vector3.up, Vector3.up };
+            data.Rotations = new[] { Quaternion.identity, Quaternion.identity, Quaternion.identity };
             ReceiveLivingFall(player, data);
             var retiredBone = player.PlayerBones.LeftThigh1.Original;
-            LiveSeverRuntimeTests.Check(LivingRigs[player].Bodies.Count == 4 && !LivingRigs[player].Bodies.Exists(b => b.Bone == retiredBone),
+            LiveSeverRuntimeTests.Check(LivingRigs[player].Bodies.Count == 3 && !LivingRigs[player].Bodies.Exists(b => b.Bone == retiredBone),
                 "remote snapshots remove previously cached missing leg poses");
             PresentLivingFalls(); retiredBone.position = new Vector3(40, 40, 40); PresentLivingFalls();
             LiveSeverRuntimeTests.Check(retiredBone.position == new Vector3(40, 40, 40), "remote presentation no longer writes retired bone poses");
-            data.BonePaths = new[] { "pelvis" }; data.Positions = new[] { Vector3.up }; data.Rotations = new[] { Quaternion.identity };
+            data.BonePaths = new[] { "Base HumanPelvis" }; data.Positions = new[] { Vector3.up }; data.Rotations = new[] { Quaternion.identity };
             ReceiveLivingFall(player, data);
             LiveSeverRuntimeTests.Check(LivingRigs[player].Bodies.Count == 1, "remote second cut reconciles to the latest authority topology");
             CancelLivingFall(player);
@@ -451,7 +459,7 @@ namespace Rupture.Ragdolls.Classes
                         "native corpse startup reuses the existing living shell without a deferred destruction race");
                     var rig = new ShadowRig { Corpse = corpse, NativeRagdoll = native, ExternalGroup = ++_externalGroupSequence,
                         CoreBodyCount = pool.RigidbodySpawners.Length };
-                    int retained = (level == LimbSeverLevel.Proximal ? 4 : 5) - (both ? 2 : 0);
+                    int retained = (level == LimbSeverLevel.Proximal ? 3 : 4) - (both ? 1 : 0);
                     try
                     {
                         var disabled = RagdollCoordinator.GetLivingLimbColliders(player, part, level);
@@ -464,7 +472,7 @@ namespace Rupture.Ragdolls.Classes
                                 throw new Exception("corpse body admission: " + failure);
                             rig.CoreBodies.Add(rig.BodiesByNative[spawner.Rigidbody]);
                         }
-                        LiveSeverRuntimeTests.Check(rig.CoreBodies.Count == 7 && rig.PermanentlyDisabledBodies.Count == 7 - retained,
+                        LiveSeverRuntimeTests.Check(rig.CoreBodies.Count == 5 && rig.PermanentlyDisabledBodies.Count == 5 - retained,
                             "corpse preserves all pose indices without requiring missing-limb colliders: " + part + " " + level);
                         LiveSeverRuntimeTests.Check(TryCloneJoints(rig, out _) && runtime.JointCount == retained - 1,
                             "corpse never attaches constraints to missing anatomy: " + part + " " + level);
@@ -473,7 +481,7 @@ namespace Rupture.Ragdolls.Classes
                         foreach (var body in rig.PermanentlyDisabledBodies)
                             inert &= body.Proxy.isKinematic && runtime.ShapeCount(((ExternalShadowBodyProxy)body.Proxy).ExternalBody) == 0;
                         LiveSeverRuntimeTests.Check(inert && runtime.DynamicCount == retained && !PendingColliderDisables.ContainsKey(player.ProfileId),
-                            "corpse missing segments have no shapes or dynamic mass, including the unlisted foot: " + part + " " + level);
+                            "corpse missing segments have no shapes or dynamic mass: " + part + " " + level);
                         foreach (var body in rig.Bodies)
                         {
                             PhysicsExtensions.UpdateController.UnsupportRigidbody(body.Native); body.Native.isKinematic = true;
@@ -484,10 +492,10 @@ namespace Rupture.Ragdolls.Classes
                         if (!both)
                         {
                             ApplyColliderDisable(rig, CaptureColliderDisable(RagdollCoordinator.GetLivingLimbColliders(player, other, LimbSeverLevel.Distal)));
-                            LiveSeverRuntimeTests.Check(runtime.DynamicCount < retained && runtime.JointCount < retained - 1 && rig.CoreBodies.Count == 7,
+                            LiveSeverRuntimeTests.Check(runtime.DynamicCount < retained && runtime.JointCount < retained - 1 && rig.CoreBodies.Count == 5,
                                 "postmortem cut can still park intact segments and retire their joints: " + part + " " + level);
                         }
-                        else LiveSeverRuntimeTests.Check(runtime.DynamicCount == 2 && rig.PermanentlyDisabledBodies.Count == 5,
+                        else LiveSeverRuntimeTests.Check(runtime.DynamicCount == 2 && rig.PermanentlyDisabledBodies.Count == 3,
                             "both committed leg cuts survive death with consistent corpse topology");
                     }
                     finally
@@ -501,10 +509,10 @@ namespace Rupture.Ragdolls.Classes
                 }
             BotSeverStateService.Clear(player); player.HealthController.IsAlive = true;
             foreach (var spawner in pool.RigidbodySpawners) foreach (Collider collider in spawner.GetComponents<Collider>()) collider.enabled = true;
-            var missing = pool.RigidbodySpawners[3]; missing.Create();
+            var missing = pool.RigidbodySpawners[2]; missing.Create();
             var intactRig = new ShadowRig { Corpse = corpse };
             Collider intactCollider = missing.GetComponent<Collider>(); UnityEngine.Object.DestroyImmediate(intactCollider);
-            LiveSeverRuntimeTests.Check(!TryCreateBody(intactRig, missing.Rigidbody, "intact foot", true, out _),
+            LiveSeverRuntimeTests.Check(!TryCreateBody(intactRig, missing.Rigidbody, "intact calf", true, out _),
                 "an unknown intact body without colliders still fails admission");
             missing.gameObject.AddComponent<BoxCollider>().size = Vector3.one * .2f; missing.Remove();
             var filterHost = new GameObject("simulated collider filter"); var filterBody = filterHost.AddComponent<Rigidbody>();
@@ -827,7 +835,7 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
         => TryCreateBody(n, c, g, k, out b, out f);
     public bool TryCreateBoxBody(Rigidbody n, IReadOnlyList<Collider> c, ExternalBoxShape s, uint g, bool k, out IExternalPhysicsBody b, out string f)
         => TryCreateBody(n, c, g, k, out b, out f);
-    public bool TryCreateJoint(Joint n, IExternalPhysicsBody b, IExternalPhysicsBody c, out IExternalPhysicsJoint j, out string f)
+    public bool TryCreateJoint(CharacterJoint n, IExternalPhysicsBody b, IExternalPhysicsBody c, in AnatomicalJointLimits l, out IExternalPhysicsJoint j, out string f)
     {
         if (b == null || c == null) throw new Exception("joint created before both actors exist");
         _jointAttempt++; f = null;
@@ -836,8 +844,6 @@ internal sealed class LivingFixtureRuntime : IExternalPhysicsRuntime
         var native = body.Native.gameObject.AddComponent<CharacterJoint>(); native.connectedBody = connected.Native;
         var fixture = new FixtureJoint(body, connected, native); _joints.Add(fixture); j = fixture; return true;
     }
-    public bool TryCreateJoint(Joint n, IExternalPhysicsBody b, IExternalPhysicsBody c, Quaternion r, out IExternalPhysicsJoint j, out string f)
-        => TryCreateJoint(n, b, c, out j, out f);
     public void DestroyJoint(IExternalPhysicsJoint joint)
     { var fixture = (FixtureJoint)joint; _joints.Remove(fixture); UnityEngine.Object.DestroyImmediate(fixture.Native); }
     public void IgnoreCollision(Collider a, Collider b) { }

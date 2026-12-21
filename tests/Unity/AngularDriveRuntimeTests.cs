@@ -52,10 +52,10 @@ public static partial class LethalImpulseRuntimeTests
             Check(record.Evaluated && record.Active && record.Joints.Length==1 && !record.InFlight && root.Inherited && c.Record.Policy.Physical,
                 "angular first-step comparison qualifies with inherited velocity and selected 1x, residual="+residual);
             bool read=ShadowRagdollWorld.TryReadAngularDrives(record.Joints,out int live,out int active,out float torque,out _,out _);
-            AngularDriveExperiment.Strength(region,out _,out _,out float cap);
+            DyingPhase.TryGet(region,record.Strength,record.Seconds,record.Seed,out DyingHold hold);float cap=hold.Torque;
             Check(read && live==1 && active==(residual?1:0) && torque<=(residual?cap:0) && torque>=(residual?.01f:0),
                 "production managed backend/native readback proves selected angular mode and per-region torque cap");
-            record.StartedAt-=.5f;AngularDriveExperiment.BeforeExternalStep();
+            record.StartedAt-=record.Window+.01f;AngularDriveExperiment.BeforeExternalStep();
             Check(record.Closed && ShadowRagdollWorld.TryReadAngularDrives(record.Joints,out _,out active,out torque,out _,out _) && active==0 && torque==0,
                 "wall-clock transition deadline clears native drives to zero without waiting for solver time");
             c.ExternalStep();
@@ -106,7 +106,7 @@ public static partial class LethalImpulseRuntimeTests
             if(reason=="pose-diverged") record.Targets[0].Relative=Quaternion.Euler(170,0,0);
             if(reason=="missing-joint") ShadowRagdollWorld.FixtureBackend.Destroy((Rupture.PhysXBackend.ExternalJoint)ShadowRagdollWorld.RigsByRagdoll[c.Ragdoll].ExternalJoints[0].Joint);
             if(reason=="locked") {joint.lowTwistLimit=joint.highTwistLimit=new SoftJointLimit();joint.swing1Limit=joint.swing2Limit=new SoftJointLimit();}
-            if(reason=="late") record.StartedAt-=.46f;
+            if(reason=="late") record.StartedAt-=DyingPhase.MaxSeconds+.01f;
             c.ExternalStep();
             Check(record.Closed && !record.Active && record.Joints.Length==0,"angular comparison excludes unsafe or ambiguous sample: "+reason);
         }

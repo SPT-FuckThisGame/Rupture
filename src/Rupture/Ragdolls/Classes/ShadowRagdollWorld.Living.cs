@@ -67,7 +67,7 @@ internal static partial class ShadowRagdollWorld
         /// <summary>Segments, cut side first; a proximal cut's lower segment hangs from segment 0 by <see cref="Joint"/>.</summary>
         internal LivingGibBody[] Bodies;
         internal CharacterJoint Joint;
-        internal Quaternion JointReference;
+        internal AnatomicalJointLimits JointLimits;
         internal IExternalPhysicsJoint ExternalJoint;
         /// <summary>Every segment actor (and the joint) exists; until then the gib stays parked.</summary>
         internal bool Created;
@@ -138,6 +138,7 @@ internal static partial class ShadowRagdollWorld
                 var colliders = new List<Collider>();
                 foreach (Collider collider in native.GetComponentsInChildren<Collider>(true))
                     if (collider.attachedRigidbody == native && !collider.isTrigger) colliders.Add(collider);
+                UseRagdollSolverIterations(native);
                 if (!_externalRuntime.TryCreateBody(native, colliders, rig.Group, false, ExternalCollisionProfile.EnvironmentOnly,
                     out IExternalPhysicsBody external, out failure)) throw new InvalidOperationException(failure);
                 var body = new LivingBody { Native = native, Bone = native.transform, External = external,
@@ -149,12 +150,14 @@ internal static partial class ShadowRagdollWorld
             }
             foreach (CharacterJointSpawner spawner in rig.Pool.JointSpawners)
             {
-                Joint joint = spawner.Create();
+                CharacterJoint joint = (CharacterJoint)spawner.Create();
                 Rigidbody native = joint.GetComponent<Rigidbody>();
                 if (joint.connectedBody != null && byNative.TryGetValue(native, out LivingBody body) &&
                     byNative.TryGetValue(joint.connectedBody, out LivingBody connected))
                 {
-                    if (!_externalRuntime.TryCreateJoint(joint, body.External, connected.External, out IExternalPhysicsJoint external, out failure))
+                    if (!HumanJointAnatomy.TryGet(native.name, joint.connectedBody.name, out AnatomicalJointLimits limits))
+                        throw new InvalidOperationException($"no anatomical limits for the joint {native.name} -> {joint.connectedBody.name}");
+                    if (!_externalRuntime.TryCreateJoint(joint, body.External, connected.External, limits, out IExternalPhysicsJoint external, out failure))
                         throw new InvalidOperationException(failure);
                     rig.Joints.Add(new LivingJoint { Body = body, Connected = connected, External = external });
                 }
@@ -340,7 +343,7 @@ internal static partial class ShadowRagdollWorld
                 if (failure == null && waiting) continue;
                 // One failed segment retires the whole limb; the knee/elbow joins the segments once all exist.
                 if (failure == null && gib.Joint != null && !_externalRuntime.TryCreateJoint(gib.Joint, gib.Bodies[1].Body,
-                    gib.Bodies[0].Body, gib.JointReference, out gib.ExternalJoint, out failure)) failure ??= "living gib joint unavailable";
+                    gib.Bodies[0].Body, gib.JointLimits, out gib.ExternalJoint, out failure)) failure ??= "living gib joint unavailable";
                 if (failure != null)
                 { gib.Completion?.Invoke(false, failure); gib.Completion = null; DestroyLivingGib(gib); LivingGibs.RemoveAt(i); continue; }
                 // Segments were created kinematic so no step could separate them before the joint existed; release them together.
@@ -467,7 +470,7 @@ internal static partial class ShadowRagdollWorld
     }
     /// <summary>
     /// Registers a living bot's severed limb. Each segment of <paramref name="assembly"/> gets its own external actor; a jointed
-    /// limb's knee/elbow is centred on its pose at the cut, the same reference a living fall's own joints use.
+    /// limb's knee/elbow keeps its anatomical limits, like a living fall's own joints.
     /// </summary>
     internal static bool RegisterLivingGib(GameObject root, Vector3 point, Vector3 direction,
         DetachedGibAssembly assembly, Action<bool, string> completion)
@@ -476,6 +479,9 @@ internal static partial class ShadowRagdollWorld
         if (LivingGibs.Count >= 128)
         { completion?.Invoke(false, "living detached-limb capacity reached"); return false; }
         if (root == null || assembly == null || !assembly.IsComplete) { completion?.Invoke(false, "living gib segments missing"); return false; }
+        AnatomicalJointLimits jointLimits = default;
+        if (assembly.Joint != null && !assembly.TryGetJointLimits(out jointLimits))
+        { completion?.Invoke(false, "living gib joint has no anatomical limits"); return false; }
         var bodies = new LivingGibBody[assembly.Segments.Length];
         for (int i = 0; i < bodies.Length; i++)
         {
@@ -485,7 +491,7 @@ internal static partial class ShadowRagdollWorld
         }
         uint group = ++_externalGroupSequence;
         var gib = new LivingGib { Root = root, Bodies = bodies, Joint = assembly.Joint,
-            JointReference = assembly.Joint != null ? assembly.CurrentJointRotation() : Quaternion.identity,
+            JointLimits = jointLimits,
             Group = group, Point = point, Direction = direction, Completion = completion, ExpiresAt = Time.realtimeSinceStartup + 120f };
         switch (AcquireLivingGibEnvironment(gib, point, point + direction, out failure))
         {

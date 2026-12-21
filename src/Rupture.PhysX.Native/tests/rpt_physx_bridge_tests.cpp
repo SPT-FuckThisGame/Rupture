@@ -686,6 +686,7 @@ int main(int argc, char** argv)
     test_handle_churn(scene, material);
     rptpx_destroy_scene(scene);
     test_angular_drives();
+    test_joint_tone();
     test_ccd(false, false, false);
     test_ccd(true, false, false);
     test_ccd(false, true, false);

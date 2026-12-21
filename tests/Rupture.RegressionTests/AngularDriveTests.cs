@@ -11,8 +11,9 @@ internal static class AngularDriveTests
         void Check(bool value,string name) { if(!value)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name); }
         const string angular="Rupture.Ragdolls.Classes.AngularDriveExperiment", world="Rupture.Ragdolls.Classes.ShadowRagdollWorld";
         Type experiment=assembly.GetType(angular,true);
-        Check(!(bool)experiment.GetProperty("Enabled",flags).GetValue(null) && (float)experiment.GetField("Duration",flags).GetRawConstantValue()==.45f,
-            "console comparison override defaults off; configured production resistance has a bounded 450ms transition");
+        Type dying=assembly.GetType("Rupture.Ragdolls.External.DyingPhase",true);
+        Check(!(bool)experiment.GetProperty("Enabled",flags).GetValue(null) && (float)dying.GetField("MaxSeconds",flags).GetRawConstantValue()==1f,
+            "console comparison override defaults off; the dying phase is bounded to one second");
         using var module=ModuleDefinition.ReadModule(assembly.Location);
         bool Calls(string type,string method,string target)=>module.GetType(type).Methods.Where(m=>m.Name==method&&m.HasBody)
             .SelectMany(m=>m.Body.Instructions).Any(i=>i.Operand is MethodReference called&&called.Name==target);

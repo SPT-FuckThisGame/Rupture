@@ -24,6 +24,8 @@ foreach ($source in @('src/Rupture/Ragdolls/Classes/LethalImpulseExperiment.cs',
     'src/Rupture/Ragdolls/External/ExternalPhysicsContracts.cs',
     'src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
     'src/Rupture/Ragdolls/External/ExternalAngularDriveContracts.cs',
+    'src/Rupture/Ragdolls/External/ExternalJointFrame.cs','src/Rupture/Ragdolls/External/HumanJointAnatomy.cs',
+    'src/Rupture/Ragdolls/External/DyingPhase.cs',
     'src/Rupture.PhysXBackend/NativeApi.cs',
     'src/Rupture.PhysXBackend/AngularDriveRuntime.cs',
     'src/Rupture/Ragdolls/Patches/RootVelocityHooks.cs',
@@ -49,7 +51,7 @@ $sceneSource = Get-Content -LiteralPath (Join-Path $repo 'src/Rupture.PhysXBacke
 $start = $sceneSource.IndexOf('internal enum JointSnapshotKind')
 $end = $sceneSource.IndexOf('internal sealed class EnvironmentActor', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'Production joint snapshot extraction failed.' }
-$adapter = "using System; using System.Runtime.InteropServices; using UnityEngine; namespace Rupture.PhysXBackend {`n" + $sceneSource.Substring($start,$end-$start) + "`n}"
+$adapter = "using System; using System.Runtime.InteropServices; using Rupture.Ragdolls.External; using UnityEngine; namespace Rupture.PhysXBackend {`n" + $sceneSource.Substring($start,$end-$start) + "`n}"
 [IO.File]::WriteAllText((Join-Path $project 'Assets/Impulse/JointSnapshotAdapter.cs'), $adapter)
 $bridge = Join-Path $repo 'artifacts/rupture-physx-native-build/release/rpt_physx_bridge.dll'
 if (!(Test-Path -LiteralPath $bridge)) { throw 'Build the native backend first with scripts/Build-PhysXBackend.ps1.' }

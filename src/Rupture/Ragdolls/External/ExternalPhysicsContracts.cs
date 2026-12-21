@@ -11,6 +11,15 @@ public enum ExternalEnvironmentMode
 	PrebakeEntireRaid = 1
 }
 
+/// <summary>PhysX solver of the standalone scene. Persisted config value; never renumber.</summary>
+public enum ExternalSolverType
+{
+	/// <summary>Projected Gauss-Seidel, the solver of EFT's own Unity scene.</summary>
+	PGS = 0,
+	/// <summary>Temporal Gauss-Seidel: stiffer joint chains at 30 to 40 % more solver time per ragdoll.</summary>
+	TGS = 1
+}
+
 public enum ExternalLogLevel
 {
 	Info = 0,
@@ -59,6 +68,7 @@ public sealed class ExternalBackendOptions
 	public string EftBuild { get; set; }
 	public ExternalEnvironmentMode EnvironmentMode { get; set; }
 	public int DispatcherThreads { get; set; }
+	public ExternalSolverType Solver { get; set; }
 	public int DeadbodyLayer { get; set; }
 	public int EnvironmentMask { get; set; }
 	// Core owns EFT scheduling; the backend releases this lease before destroying its probe.
@@ -236,12 +246,11 @@ public interface IExternalPhysicsRuntime : IDisposable
 		ExternalCollisionProfile collisionProfile, out string failure);
 	bool TryCreateRoundedBoxBody(Rigidbody nativeBody, IReadOnlyList<Collider> sourceColliders, ExternalRoundedBoxShape roundedBox, uint ownerGroup, bool kinematic, out IExternalPhysicsBody body, out string failure);
 	bool TryCreateBoxBody(Rigidbody nativeBody, IReadOnlyList<Collider> sourceColliders, ExternalBoxShape box, uint ownerGroup, bool kinematic, out IExternalPhysicsBody body, out string failure);
-	bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, out IExternalPhysicsJoint joint, out string failure);
 	/// <summary>
-	/// Creates <paramref name="nativeJoint"/>'s external twin with its limits centred on <paramref name="connectedRelativeRotation"/>
-	/// (the child body's rotation in the connected body's frame, or in world space without one) instead of the bodies' current pose.
+	/// Creates <paramref name="nativeJoint"/>'s external twin with <paramref name="limits"/>' frames and ranges
+	/// (<see cref="HumanJointAnatomy"/>) instead of its authored ones; anchors, projection and breaking come from the joint.
 	/// </summary>
-	bool TryCreateJoint(Joint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, Quaternion connectedRelativeRotation,
+	bool TryCreateJoint(CharacterJoint nativeJoint, IExternalPhysicsBody body, IExternalPhysicsBody connectedBody, in AnatomicalJointLimits limits,
 		out IExternalPhysicsJoint joint, out string failure);
 	void IgnoreCollision(Collider left, Collider right);
 	void DestroyJoint(IExternalPhysicsJoint joint);

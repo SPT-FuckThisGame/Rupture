@@ -129,3 +129,86 @@ void test_angular_drives()
     }
     std::cout<<"ANGULAR_BENCH pairs=16 bodies=32 stepsPerRun=24 repeats=3 baselineMeanMs="<<cost[0]<<" residualMeanMs="<<cost[1]<<" (isolated fixture, no raid/environment cost)\n";
 }
+
+// ABI 12 joint tone: a persistent pull toward a neutral pose that stiffens toward the limits and yields to residual drives.
+void test_joint_tone()
+{
+    struct Rig { void* scene{}; uint64_t child{}, parent{}, joint{}; };
+    auto make = [](float start, float target, float tone, float end_feel, float onset, float fade = 0.f) {
+        Rig rig;
+        RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc); desc.bounce_threshold_velocity = 2.f;
+        rptpx_create_scene(&desc, &rig.scene);
+        auto a = body(RPTPX_ACTOR_DYNAMIC, 0, 0, 0), b = a;
+        a.pose.rotation = axis_angle_x(start); a.sleep_threshold = b.sleep_threshold = 0.f;
+        rptpx_create_actor(rig.scene, &a, &rig.child); rptpx_create_actor(rig.scene, &b, &rig.parent);
+        RptPxD6JointDesc j{}; j.struct_size = sizeof(j); j.actor0 = rig.child; j.actor1 = rig.parent;
+        j.local_pose0 = j.local_pose1 = pose(0, 0, 0); j.twist_lower = -1.f; j.twist_upper = 1.f; j.swing_y = j.swing_z = 1.f;
+        j.mass_scale = j.connected_mass_scale = 1.f; j.tone_target = axis_angle_x(target);
+        j.tone_frequency = tone; j.end_feel_frequency = end_feel; j.end_feel_onset = onset; j.tone_damping_ratio = 1.f;
+        j.tone_fade_seconds = fade;
+        check(rptpx_create_d6_joint(rig.scene, &j, &rig.joint) == RPTPX_OK, "toned D6 joint creation");
+        return rig;
+    };
+    auto relative = [](const std::vector<RptPxBodyState>& states, const Rig& rig) {
+        return signed_x_angle(find(states, rig.child).pose.rotation) - signed_x_angle(find(states, rig.parent).pose.rotation);
+    };
+    std::vector<RptPxBodyState> states;
+
+    Rig pull = make(0.f, .5f, 4.f, 4.f, .6f);
+    for (int i = 0; i < 180; i++) step(pull.scene, 1.f / 60.f, states);
+    check(std::abs(relative(states, pull) - .5f) < .05f, "tone settles the joint on its neutral target");
+    RptPxAngularDriveCommand hold{}; hold.struct_size = sizeof(hold); hold.joint = pull.joint; hold.parent_to_child = axis_angle_x(-.3f);
+    hold.stiffness = 200.f; hold.damping = 20.f; hold.torque_per_row = 50.f; hold.duration = 1.f;
+    check(rptpx_set_d6_drives(pull.scene, &hold, 1) == RPTPX_OK, "a residual drive arms on a toned joint");
+    for (int i = 0; i < 20; i++) step(pull.scene, 1.f / 60.f, states);
+    check(relative(states, pull) < .2f, "the residual drive owns the joint while it runs");
+    for (int i = 0; i < 240; i++) step(pull.scene, 1.f / 60.f, states);
+    check(std::abs(relative(states, pull) - .5f) < .05f, "tone resumes toward its own target after the residual drive ends");
+    rptpx_destroy_scene(pull.scene);
+
+    // Near a limit, the end-feel rise makes the same displacement return much faster than tone alone.
+    float speed[2]{};
+    for (int end_feel = 0; end_feel < 2; end_feel++)
+    {
+        Rig rig = make(.9f, 0.f, 1.f, end_feel ? 25.f : 1.f, .6f);
+        step(rig.scene, 1.f / 60.f, states);
+        speed[end_feel] = std::abs(find(states, rig.child).angular_velocity.x - find(states, rig.parent).angular_velocity.x);
+        rptpx_destroy_scene(rig.scene);
+    }
+    check(speed[1] > 10.f * speed[0], "end-feel stiffens the pull near a limit");
+
+    // A fading pull moves the joint early, then lets go: after the fade a displaced joint is no longer pulled back.
+    Rig fading = make(0.f, .5f, 4.f, 0.f, .6f, 1.f);
+    for (int i = 0; i < 15; i++) step(fading.scene, 1.f / 60.f, states);
+    const float early = relative(states, fading);
+    for (int i = 0; i < 60; i++) step(fading.scene, 1.f / 60.f, states);
+    auto fc = find(states, fading.child), fp = find(states, fading.parent);
+    fc.pose.rotation = axis_angle_x(-.4f); fc.angular_velocity = fp.angular_velocity = { 0, 0, 0 };
+    fp.pose.rotation = axis_angle_x(0.f);
+    rptpx_set_actor_state(fading.scene, fading.child, &fc, 0, 1); rptpx_set_actor_state(fading.scene, fading.parent, &fp, 0, 1);
+    for (int i = 0; i < 120; i++) step(fading.scene, 1.f / 60.f, states);
+    check(early > .05f && std::abs(relative(states, fading) + .4f) < .05f, "a faded pull no longer returns the joint to its target");
+    rptpx_destroy_scene(fading.scene);
+
+    Rig asleep = make(0.f, .5f, 4.f, 4.f, .6f);
+    step(asleep.scene, 1.f / 60.f, states);
+    auto c = find(states, asleep.child), p = find(states, asleep.parent);
+    c.angular_velocity = p.angular_velocity = { 0, 0, 0 };
+    rptpx_set_actor_state(asleep.scene, asleep.child, &c, 0, 0); rptpx_set_actor_state(asleep.scene, asleep.parent, &p, 0, 0);
+    check(step(asleep.scene, 1.f / 60.f, states) && find(states, asleep.child).sleeping && find(states, asleep.parent).sleeping,
+        "tone never wakes a sleeping island");
+    rptpx_destroy_scene(asleep.scene);
+
+    void* scene{}; RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc); desc.bounce_threshold_velocity = 2.f;
+    rptpx_create_scene(&desc, &scene);
+    auto a = body(RPTPX_ACTOR_DYNAMIC, 0, 0, 0), b = a;
+    uint64_t child{}, parent{}, joint{};
+    rptpx_create_actor(scene, &a, &child); rptpx_create_actor(scene, &b, &parent);
+    RptPxD6JointDesc j{}; j.struct_size = sizeof(j); j.actor0 = child; j.actor1 = parent; j.local_pose0 = j.local_pose1 = pose(0, 0, 0);
+    j.twist_lower = -1.f; j.twist_upper = 1.f; j.swing_y = j.swing_z = 1.f; j.mass_scale = j.connected_mass_scale = 1.f;
+    j.tone_frequency = 3.f; j.tone_target = { 0, 0, 0, 0 };
+    check(rptpx_create_d6_joint(scene, &j, &joint) == RPTPX_INVALID_ARGUMENT, "a toned joint needs a unit target");
+    j.tone_target = { 0, 0, 0, 1 }; j.end_feel_onset = 1.f;
+    check(rptpx_create_d6_joint(scene, &j, &joint) == RPTPX_INVALID_ARGUMENT, "end-feel onset stays below the limit");
+    rptpx_destroy_scene(scene);
+}
