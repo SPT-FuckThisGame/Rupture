@@ -6,7 +6,7 @@ Use this checklist with a known build and matched EFT/SPT/Fika installation. It 
 
 Record package identity, game/Fika versions, peer roles, enabled mods, configuration and map. Current source is Rupture 1.8.0, impact protocol 19, native physics ABI 11 and nineteen synchronized settings. The canonical package has ten runtime/license files; `rupture-wound.bundle` has four shaders and one compute shader, `rupture-blood.bundle` the procedural blood shader. Verify identical Rupture builds on host/headless and all clients. See [development setup](DEVELOPMENT.md) for build inputs.
 
-Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysicsStatus`, `RPTPhysicsBodies`, `RPTPhysicsScene`, `RPTPhysicsSample`, `RPTShadowStatus` and `RPTHeadWoundStatus` with logs and the profiler. Keep overlays, captures and performance logging explicit in measurements; a visible corpse alone does not prove which solver owns it.
+Enable relevant local diagnostics in `RuptureConfiguration`. Correlate `RPTPhysicsStatus`, `RPTPhysicsBodies`, `RPTPhysicsScene`, `RPTPhysicsSample`, `RPTShadowStatus` and `RPTHeadWoundStatus` with logs and the profiler. When a dismembered body stops drawing, look at it and enter `RPTLimbRenderDump` (independent of debug logging): it logs the active camera, then for the three nearest cut bodies every native and socket renderer's flags, frustum and layer visibility, mesh identity (`cut`/`original`/`foreign`) and the LOD Unity selects for each LODGroup. Keep overlays, captures and performance logging explicit in measurements; a visible corpse alone does not prove which solver owns it.
 
 ## Shared settings and raid start
 
