@@ -190,7 +190,7 @@ public static class RuptureConfiguration
 			"Seconds after death over which the Neutral Pose Pull eases out to nothing, so a strong pull can calm the fall and a corpse still propped on its knees slumps instead of being held up. End-feel and damping stay. 0 = the pull never fades. Host synchronized; applies to new corpses.",
 			new AcceptableValueRange<float>(0f, 10f), new ConfigurationManagerAttributes { IsAdvanced = true, Order = -1 }));
 		PhysXSolver = config.Bind("Ragdolls | Physical Properties", "PhysX Solver", ExternalSolverType.TGS, new ConfigDescription(
-			"Solver of Rupture's standalone physics scene. PGS is the solver of EFT's own scene. TGS holds joint chains together more tightly (about a third of the joint separation in the ragdoll test rig) for 30 to 40 % more solver time per ragdoll, and affects everything in the scene, including casings and gibs. Local setting; takes effect on the next raid.",
+			"Solver of Rupture's standalone physics scene. PGS is the solver of EFT's own scene. TGS holds joint chains together more tightly (about half the joint separation in the ragdoll test rig) for 30 to 40 % more physics time with a single ragdoll and up to about three times as much with dozens of loose bodies and a thousand casings. It affects everything in the scene, including casings and gibs. Local setting; takes effect on the next raid.",
 			null, new ConfigurationManagerAttributes { IsAdvanced = true, Order = 0 }));
 		ShotIntensity = config.Bind("Ragdolls | Physical Properties", "Bullet Momentum Multiplier", 1f, new ConfigDescription(
 			"Multiplies projectile momentum. Corrected lethal bullets use 1x presentation gain; legacy lethal fallback and subsequent corpse hits retain the amplified 4x gain.",

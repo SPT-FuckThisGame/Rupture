@@ -395,6 +395,9 @@ void clear_residual_for_actor(SceneContext& ctx, PxRigidActor* actor)
         if (!joint || a == actor || b == actor) clear_residual(ctx, i);
     }
 }
+/// Strength below which a residual drive hands a toned joint over to its tone. PhysX has one drive target per joint, so the
+/// two cannot be summed; a nearly faded hold is weaker than the tone's damping and would leave the joint limp until it ended.
+constexpr float residual_handover_strength = 0.2f;
 void advance_residual(SceneContext& ctx, float dt)
 {
     for (size_t i = ctx.residual_drives.size(); i-- > 0;)
@@ -413,6 +416,9 @@ void advance_residual(SceneContext& ctx, float dt)
         { clear_residual(ctx, i); continue; }
         // Half-cosine: the joint holds near full strength first, then lets go, rather than weakening from the first substep.
         const float strength = 0.5f + 0.5f * std::cos(PxPi * std::min(1.f, entry.age / entry.duration));
+        if (strength < residual_handover_strength && std::any_of(ctx.tone_joints.begin(), ctx.tone_joints.end(),
+            [&entry](const ToneJoint& tone) { return tone.joint == entry.joint; }))
+        { clear_residual(ctx, i); continue; } // advance_tone takes over in this same substep
         set_residual_strength(*joint, entry.stiffness * strength, entry.damping * strength, entry.torque * strength);
         entry.age += dt; // only after capacity validation; never advances on a read/buffer retry
     }

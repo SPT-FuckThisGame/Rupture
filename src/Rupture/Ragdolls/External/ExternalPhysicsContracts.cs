@@ -16,7 +16,7 @@ public enum ExternalSolverType
 {
 	/// <summary>Projected Gauss-Seidel, the solver of EFT's own Unity scene.</summary>
 	PGS = 0,
-	/// <summary>Temporal Gauss-Seidel: stiffer joint chains at 30 to 40 % more solver time per ragdoll.</summary>
+	/// <summary>Temporal Gauss-Seidel: stiffer joint chains at 30 to 40 % more step time for one ragdoll, up to about three times in large piles.</summary>
 	TGS = 1
 }
 

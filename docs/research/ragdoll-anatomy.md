@@ -9,7 +9,7 @@ Rupture replaces the joint limits of EFT's human corpse ragdoll with `HumanJoint
 - **Mass scales 1.** EFT's `massScale = parent / child` scales the child's inverse mass, making light children lighter still (see the baseline).
 - **8/2 solver iterations** on every ragdoll bone body (`ShadowRagdollWorld.UseRagdollSolverIterations`), instead of EFT's 3/1.
 - **Hard stops** at every limit; see [End-feel springs](#end-feel-springs) for why limit springs don't work.
-- **Tone.** Each joint has twist and swing acceleration drives toward the NASA-STD-3000 neutral body posture. Their natural frequency is 4 rad/s in the middle of a range and rises quadratically to 32 rad/s over the last 40 % of the way to each limit, damped at 1.25 of critical. This is the progressive end-feel. The middle-of-range pull eases out over 2 s after death; the end-feel and the damping stay. The native bridge updates the drives every substep (ABI 12), skips sleeping and kinematic islands, and yields to the dying-phase drives while they run. The tables up to [TGS solver](#tgs-solver) were measured with the earlier tone (2 → 32 rad/s from 75 %, constant); the current defaults are in [Dying phase and fading pull](#dying-phase-and-fading-pull).
+- **Tone.** Each joint has twist and swing acceleration drives toward the NASA-STD-3000 neutral body posture. Their natural frequency is 4 rad/s in the middle of a range and rises quadratically to 32 rad/s over the last 40 % of the way to each limit, damped at 1.25 of critical. This is the progressive end-feel. The middle-of-range pull eases out over 2 s after death; the end-feel and the damping stay. The native bridge updates the drives every substep (ABI 12), skips sleeping and kinematic islands, and yields to a dying-phase drive until that has faded below 20 % strength. The tables up to [TGS solver](#tgs-solver) were measured with the earlier tone (2 → 32 rad/s from 75 %, constant); the current defaults are in [Dying phase and fading pull](#dying-phase-and-fading-pull).
 - **Dying phase.** For up to a second after death each joint holds its death pose and lets go on its own schedule; see [Dying phase and fading pull](#dying-phase-and-fading-pull).
 
 ## Ranges
@@ -68,17 +68,17 @@ Fold speed is the mean relative angular speed of all joints over the first 1.5 s
 | EFT limits, mass scales 1, 8/2 | 159 | 10.8 | 6.0 | 5.1 | 3.1 | 1.39 | 44 | 1/12 | 26 | 91/132 |
 | anatomy limits, no tone, 8/2 (first raid build) | 50 | 6.9 | 4.3 | 4.4 | 3.1 | 1.74 | 50 | 0/12 | 22 | 104/132 |
 | tone 4 → 22 rad/s from 60 % (second raid build) | 6 | 1.7 | 0.7 | 3.3 | 2.2 | 1.25 | 25 | 11/12 | 18 | 116/132 |
-| **tone 2 → 32 rad/s from 75 % (production)** | **2** | **2.6** | **0.7** | **3.8** | **2.2** | **1.49** | **32** | **9/12** | **18** | **110/132** |
+| **tone 2 → 32 rad/s from 75 % (third raid build)** | **2** | **2.6** | **0.7** | **3.8** | **2.2** | **1.49** | **32** | **9/12** | **18** | **110/132** |
 | tone 3 → 32 rad/s from 75 % | 5 | 1.3 | 0.6 | 3.5 | 2.2 | 1.36 | 29 | 7/12 | 19 | 111/132 |
 | tone 1 → 32 rad/s from 75 % | 7 | 3.7 | 1.0 | 4.8 | 2.5 | 1.66 | 34 | 4/12 | 27 | 107/132 |
-| production tone, damping ratio 0.4 | 14 | 2.3 | 1.0 | 4.4 | 2.5 | 1.87 | 30 | 3/12 | 25 | 104/132 |
+| tone 2 → 32 rad/s from 75 %, damping ratio 0.4 | 14 | 2.3 | 1.0 | 4.4 | 2.5 | 1.87 | 30 | 3/12 | 25 | 104/132 |
 | neutral pull 2 rad/s only | 22 | 3.8 | 1.5 | 4.2 | 2.7 | 1.39 | 34 | 10/12 | 19 | 105/132 |
 | end-feel 32 rad/s only | 16 | 5.3 | 1.6 | 4.3 | 2.6 | 1.94 | 41 | 0/12 | 30 | 105/132 |
 
 - **Limits alone** cut limit slams by about three quarters and let knees and elbows straighten, but the body folds faster than EFT's. In a raid that looked boneless and collapsed too fast.
 - **Tone** brings folding back below EFT's speed and nearly removes slams and overshoot, because joints slow down before they reach a limit. Neutral pull mainly slows the fold; end-feel mainly stops the slams. Either alone does neither well.
 - **Mass scales 1 and 8/2 iterations** halve the impact anchor gaps, with or without the anatomy table. Iteration sweep with hard stops and no tone, mean worst anchor gap per run: 3/1 6.2 cm, 6/2 3.9 cm, 8/2 3.3 cm, 12/3 2.7 cm.
-- **Targets still missed in production:** anchor gaps of 2 to 4 cm during impacts (target 2 cm), and sleep later than 4 s or not within the run.
+- **Targets still missed by the third raid build:** anchor gaps of 2 to 4 cm during impacts (target 2 cm), and sleep later than 4 s or not within the run.
 
 Tone is configurable under **Ragdolls | Joint Tone** (neutral pose pull, end-feel stiffness, end-feel onset, damping ratio). The values are host synchronized and apply to new corpses; defaults are `JointTone`'s constants.
 
@@ -93,13 +93,13 @@ The fixture's standing-deaths sweep reproduces it: 64 seeded standing deaths (hi
 | no tone | 0/64 | 0 | 56 | 1.95 | 0/64 |
 | tone 4 → 22 rad/s from 60 % | 5/64 | 3 | 22 | 1.42 | 37/64 |
 | tone 3 → 32 rad/s from 75 % | 4/64 | 0 | 34 | 1.53 | 18/64 |
-| **tone 2 → 32 rad/s from 75 % (production)** | **1/64** | **0** | **34** | **1.66** | **6/64** |
+| **tone 2 → 32 rad/s from 75 % (third raid build)** | **1/64** | **0** | **34** | **1.66** | **6/64** |
 | tone 1 → 32 rad/s from 75 % | 1/64 | 0 | 54 | 1.84 | 1/64 |
-| production tone, damping ratio 0.4 | 0/64 | 0 | 56 | 2.02 | 0/64 |
+| tone 2 → 32 rad/s from 75 %, damping ratio 0.4 | 0/64 | 0 | 56 | 2.02 | 0/64 |
 
 - **Propped corpses are friction arches.** Knees and the face or arms rest on the ground and the pelvis is held between them, with knees at their 47° neutral flexion and hips at 50 to 75°. Without tone every joint gives and the arch collapses. A neutral pull of 3 rad/s or more holds it, and the drive damping slows what movement is left below PhysX's sleep threshold, so the corpse sleeps up on its knees.
 - **A stiffer end-feel that starts earlier also props:** in a grid of pull 1 to 3 rad/s, damping 0.4 or 1, end-feel 22 or 32 rad/s and onset 0.6 or 0.75, 2 → 32 rad/s from 60 % propped 6/32, from 75 % 0/32. The late onset keeps joints that rest in the outer mid-range off the steep part of the ramp.
-- **Production keeps slams low and props none asleep.** The one corpse up at 5 s is still moving and lies down by 8 s. The price is a faster fold than the second raid build (1.66 against 1.42 rad/s in the sweep), still below no tone (1.95).
+- **The third raid build keeps slams low and props none asleep.** The one corpse up at 5 s is still moving and lies down by 8 s. The price is a faster fold than the second raid build (1.66 against 1.42 rad/s in the sweep), still below no tone (1.95).
 - **Head wobble is not worse with tone** in the fixture: every toned configuration wobbles less than no tone. The strong head oscillation seen in the second raid build is not reproduced here.
 
 ## Dying phase and fading pull
@@ -117,12 +117,17 @@ The fixture's sweep is now 64 deaths around a weapon-ready stance: left foot for
 | limits only, no tone | 1/64 | 0 | 124 | 68 | 2.43 | 0/64 | 0.27 | 29 |
 | tone 2 → 32 from 75 %, constant | 3/64 | 0 | 182 | 37 | 1.92 | 1/64 | 0.28 | 16 |
 | tone 5 → 32 from 50 %, damping 1.5, constant | 8/64 | 3 | 120 | 20 | 1.16 | 0/64 | 0.34 | 9 |
+| defaults without the handover to tone (1.8.0 test build `ce06137dc8f0`) | 1/64 | 0 | 150 | 16 | 1.52 | 0/64 | 0.33 | 17 |
 | default tone (4 → 32 from 60 %, damping 1.25, fading over 2 s), no dying phase | 2/64 | 0 | 156 | 18 | 1.34 | 0/64 | 0.31 | 17 |
-| **defaults: tone and dying phase** | **1/64** | **0** | **150** | **16** | **1.52** | **0/64** | **0.33** | **17** |
-| defaults on PGS | 3/64 | 0 | 115 | 22 | 1.41 | 0/64 | 0.32 | 17 |
-| dying phase over 0.9 s | 3/64 | 0 | 152 | 16 | 1.61 | 0/64 | 0.35 | 18 |
-| dying phase at 1.5x | 5/64 | 0 | 140 | 17 | 1.43 | 1/64 | 0.36 | 18 |
-| dying phase with tone 5 → 32 from 50 %, damping 1.5, fading over 2 s | 6/64 | 0 | 124 | 8 | 1.33 | 0/64 | 0.34 | 16 |
+| **defaults: tone and dying phase** | **2/64** | **0** | **132** | **11** | **1.41** | **0/64** | **0.34** | **18** |
+| defaults on PGS | 3/64 | 0 | 103 | 26 | 1.32 | 0/64 | 0.33 | 18 |
+| dying phase over 0.9 s | 3/64 | 0 | 134 | 15 | 1.44 | 0/64 | 0.35 | 18 |
+| dying phase at 1.5x | 4/64 | 0 | 137 | 21 | 1.35 | 0/64 | 0.37 | 18 |
+| dying phase with tone 5 → 32 from 50 %, damping 1.5, fading over 2 s | 8/64 | 1 | 106 | 8 | 1.20 | 0/64 | 0.35 | 17 |
+
+- **Handover to tone** (2026-12-22, native bridge sha256 `3c824d5cc015…`). While a hold owned a joint its tone was off, and PhysX has one drive target per joint, so the two can't be summed. The last part of each fade therefore left the joint nearly limp: with the dying phase, bodies folded faster than with tone alone (1.52 against 1.34 rad/s). A hold now hands over once it falls below 20 % strength, roughly where the tone's damping torque matches it. That lowers fold speed by 6 to 11 % and mean overshoot by about a third or more in all four dying-phase variants. Thresholds from 10 to 70 % were tried: fold speed keeps falling slightly, while propping (2 to 5/64) and head wobble (11 to 25) scatter without a trend, so differences of that size in the table above are noise.
+
+The remaining points were measured without the handover.
 
 - **The dying phase delays the collapse only a little** at default strength (half-collapse 0.33 s against 0.31 s with tone alone and 0.27 s with no tone). A stronger or longer hold slows it more (strength 2 over 1 s: 0.45 s), but every hold that keeps the body up longer leaves more corpses kneeling, because the knees fold under a trunk that is still upright.
 - **Legs first props least.** Releasing all joints together (90 % of the duration each) propped 3/64 with the default tone against 1/64 for the legs-first schedule.
@@ -132,11 +137,11 @@ The fixture's sweep is now 64 deaths around a weapon-ready stance: left foot for
 
 ## TGS solver
 
-Same 12 scenarios, production anatomy and tone unless noted. Step is the mean wall time of one scene step over the first 1.5 s, one rig, single-threaded.
+Measured with the third raid build's tone (2 → 32 rad/s from 75 %), before the dying phase; the current defaults on both solvers are in the table above. Same 12 scenarios, anatomy limits unless noted. Step is the mean wall time of one scene step over the first 1.5 s, one rig, single-threaded.
 
 | configuration | slams | worst overshoot ° | mean worst overshoot ° | worst anchor gap cm | mean worst anchor gap cm | fold speed rad/s | neutral ° | asleep | targets met | step ms |
 |---|---|---|---|---|---|---|---|---|---|---|
-| PGS 8/2 (production) | 2 | 2.6 | 0.7 | 3.8 | 2.2 | 1.49 | 32 | 9/12 | 110/132 | 0.029 |
+| PGS 8/2 | 2 | 2.6 | 0.7 | 3.8 | 2.2 | 1.49 | 32 | 9/12 | 110/132 | 0.029 |
 | TGS 8/2 | 13 | 3.1 | 0.9 | 2.8 | 1.0 | 1.51 | 30 | 11/12 | 111/132 | 0.038 |
 | TGS 4/1 | 11 | 2.8 | 1.1 | 4.1 | 2.2 | 1.52 | 30 | 11/12 | 109/132 | 0.031 |
 | TGS 8/2, EFT joint values and mass scales | 234 | 10.7 | 7.5 | 3.6 | 1.7 | 1.64 | 41 | 3/12 | 93/132 | 0.031 |
@@ -144,6 +149,7 @@ Same 12 scenarios, production anatomy and tone unless noted. Step is the mean wa
 - **TGS at 8/2 halves joint separation** (mean worst anchor gap 1.0 cm against 2.2 cm; the only configuration under the 2 cm target) for 30 to 40 % more step time. Fold speed, sleep and final poses barely change, and more limit hits get through.
 - **TGS at 4/1** costs the same as PGS at 8/2 and gives up the separation gain.
 - **TGS alone doesn't fix EFT's rig:** with EFT's limits and mass scales it slams more than PGS (234 against 179).
+- **TGS costs more in crowded scenes.** In the native mixed benchmark (30 loose, unjointed corpses and 1,024 casings) TGS took 1.0 to 2.4 ms per step against 0.6 to 1.1 ms on PGS, 1.5 to 2.8 times as long, and more casings stayed awake. Casings alone cost about the same. The native bridge tests run on both solvers.
 - TGS changes every actor in the scene (casings, weapons, gibs), which the rig doesn't cover. It is a local, next-raid setting (**Ragdolls | Physical Properties → PhysX Solver**), TGS by default after raid testing; PGS stays selectable.
 
 ## End-feel springs

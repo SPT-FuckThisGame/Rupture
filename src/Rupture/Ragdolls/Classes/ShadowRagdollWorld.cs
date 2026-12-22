@@ -103,6 +103,8 @@ internal static partial class ShadowRagdollWorld
 	private const int RequiredSleepingSteps = 3;
 	/// <summary>A dynamic weapon this far below the corpse's lowest body has left the captured environment and would fall forever.</summary>
 	private const float FallenWeaponDepth = 5f;
+	/// <summary>Falls after which a weapon stays parked on its corpse: there is no ground under it to come to rest on.</summary>
+	private const int MaximumWeaponRecoveries = 3;
 	private const int ProximityEnvironmentRefreshIntervalFrames = 4;
 	private const int MaximumProximityAcquiresPerFrame = 2;
 	private const int FullPrebakeRuntimeProbeIntervalFrames = 60;
@@ -4735,7 +4737,8 @@ internal static partial class ShadowRagdollWorld
 
 	/// <summary>
 	/// Puts a weapon that fell out of the world back on its corpse, so it stays lootable and stops being simulated in free fall.
-	/// It stays dynamic and comes to rest on the corpse or the floor beside it.
+	/// It stays dynamic and comes to rest on the corpse or the floor beside it, until it has fallen
+	/// <see cref="MaximumWeaponRecoveries"/> times: then it is parked there, and a later hit that wakes it parks it again.
 	/// </summary>
 	private static bool TryRecoverFallenWeapon(ShadowRig rig, IShadowBodyProxy weapon)
 	{
@@ -4747,12 +4750,23 @@ internal static partial class ShadowRagdollWorld
 		}
 		if (lowest == float.MaxValue || weapon.position.y > lowest - FallenWeaponDepth) return false;
 		Vector3 fallenAt = weapon.position;
-		weapon.position = CalculateCenter(rig) + Vector3.up * 0.3f;
+		Vector3 recoveredAt = CalculateCenter(rig) + Vector3.up * 0.3f;
+		weapon.position = recoveredAt;
 		weapon.velocity = Vector3.zero;
 		weapon.angularVelocity = Vector3.zero;
 		rig.WeaponRecoveries++;
-		RupturePlugin.Log.LogWarning($"RPT corpse weapon fell out of the world for {GetCorpseName(rig.NativeRagdoll)} at {fallenAt}; " +
-			$"returned it to the corpse (return {rig.WeaponRecoveries}).");
+		bool park = rig.WeaponRecoveries >= MaximumWeaponRecoveries;
+		if (park)
+		{
+			weapon.isKinematic = true;
+			// An active rig no longer draws a kinematic weapon, so its last visible pose is written here.
+			if (rig.WeaponBody.NativeTransform != null) rig.WeaponBody.NativeTransform.SetPositionAndRotation(recoveredAt, weapon.rotation);
+		}
+		if (rig.WeaponRecoveries <= MaximumWeaponRecoveries)
+		{
+			RupturePlugin.Log.LogWarning($"RPT corpse weapon fell out of the world for {GetCorpseName(rig.NativeRagdoll)} at {fallenAt}; " +
+				$"returned it to the corpse (return {rig.WeaponRecoveries}{(park ? ", now parked there" : string.Empty)}).");
+		}
 		return true;
 	}
 

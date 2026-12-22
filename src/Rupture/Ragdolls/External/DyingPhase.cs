@@ -11,7 +11,7 @@ public readonly struct DyingHold
 	public readonly float Damping;
 	/// <summary>Torque cap per drive row (N·m).</summary>
 	public readonly float Torque;
-	/// <summary>Seconds until the hold has faded out; the native drive fades quadratically over this time.</summary>
+	/// <summary>Seconds until the hold has faded out; the native drive fades with a half-cosine over this time.</summary>
 	public readonly float Seconds;
 
 	public DyingHold(float stiffness, float damping, float torque, float seconds)

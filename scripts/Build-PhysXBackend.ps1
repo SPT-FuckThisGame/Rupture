@@ -39,7 +39,9 @@ if ($LASTEXITCODE -ne 0) { throw "PhysX bridge build failed with exit code $LAST
 
 $testExecutable = Join-Path $buildRoot "$nativeConfiguration\rpt_physx_bridge_tests.exe"
 & $testExecutable
-if ($LASTEXITCODE -ne 0) { throw "PhysX bridge tests failed with exit code $LASTEXITCODE." }
+if ($LASTEXITCODE -ne 0) { throw "PhysX bridge tests failed on PGS with exit code $LASTEXITCODE." }
+& $testExecutable --tgs
+if ($LASTEXITCODE -ne 0) { throw "PhysX bridge tests failed on TGS with exit code $LASTEXITCODE." }
 
 $bridge = Join-Path $buildRoot "$nativeConfiguration\rpt_physx_bridge.dll"
 if (-not (Test-Path -LiteralPath $bridge -PathType Leaf)) { throw "Native bridge output not found: $bridge" }

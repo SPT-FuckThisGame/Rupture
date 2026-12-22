@@ -13,7 +13,7 @@ void test_angular_drives()
     {
         void* scene{};
         RptPxSceneDesc desc{}; desc.struct_size=sizeof(desc); desc.bounce_threshold_velocity=2.f;
-        check(rptpx_create_scene(&desc,&scene)==RPTPX_OK,"angular isolated scene");
+        check(create_scene(&desc,&scene)==RPTPX_OK,"angular isolated scene");
         auto a=body(RPTPX_ACTOR_DYNAMIC,0,0,0), b=a;
         a.pose.rotation=axis_angle_x(.4f); a.sleep_threshold=b.sleep_threshold=0.f;
         uint64_t child{},parent{},joint{};
@@ -67,7 +67,7 @@ void test_angular_drives()
     }
     // Noncommuting body and joint-frame orientations exercise the actual target conversion.
     void* scene{};RptPxSceneDesc desc{};desc.struct_size=sizeof(desc);desc.bounce_threshold_velocity=2;
-    rptpx_create_scene(&desc,&scene);
+    create_scene(&desc,&scene);
     auto a=body(RPTPX_ACTOR_DYNAMIC,0,0,0),b=a;
     a.pose.rotation={0,0,std::sin(.4f),std::cos(.4f)};b.pose.rotation={0,std::sin(-.35f),0,std::cos(-.35f)};
     uint64_t child{},parent{},joint{};rptpx_create_actor(scene,&a,&child);rptpx_create_actor(scene,&b,&parent);
@@ -89,7 +89,7 @@ void test_angular_drives()
     rptpx_destroy_scene(scene);
 
     // Capacity is global and transient; a full batch is validated before mutation.
-    rptpx_create_scene(&desc,&scene);a=body(RPTPX_ACTOR_DYNAMIC,0,0,0);b=a;
+    create_scene(&desc,&scene);a=body(RPTPX_ACTOR_DYNAMIC,0,0,0);b=a;
     rptpx_create_actor(scene,&a,&child);rptpx_create_actor(scene,&b,&parent);
     j={};j.struct_size=sizeof(j);j.actor0=child;j.actor1=parent;j.local_pose0=j.local_pose1=pose(0,0,0);
     j.twist_lower=-1;j.twist_upper=1;j.swing_y=j.swing_z=1;j.mass_scale=j.connected_mass_scale=1;
@@ -112,7 +112,7 @@ void test_angular_drives()
     double cost[2]{};
     for(int driven=0;driven<2;driven++)for(int repeat=0;repeat<3;repeat++)
     {
-        rptpx_create_scene(&desc,&scene);
+        create_scene(&desc,&scene);
         std::vector<RptPxAngularDriveCommand> commands;
         for(int pair=0;pair<16;pair++)
         {
@@ -137,7 +137,7 @@ void test_joint_tone()
     auto make = [](float start, float target, float tone, float end_feel, float onset, float fade = 0.f) {
         Rig rig;
         RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc); desc.bounce_threshold_velocity = 2.f;
-        rptpx_create_scene(&desc, &rig.scene);
+        create_scene(&desc, &rig.scene);
         auto a = body(RPTPX_ACTOR_DYNAMIC, 0, 0, 0), b = a;
         a.pose.rotation = axis_angle_x(start); a.sleep_threshold = b.sleep_threshold = 0.f;
         rptpx_create_actor(rig.scene, &a, &rig.child); rptpx_create_actor(rig.scene, &b, &rig.parent);
@@ -190,6 +190,22 @@ void test_joint_tone()
     check(early > .05f && std::abs(relative(states, fading) + .4f) < .05f, "a faded pull no longer returns the joint to its target");
     rptpx_destroy_scene(fading.scene);
 
+    // A nearly faded hold hands a toned joint over to its tone instead of leaving it limp; without tone it runs its full time.
+    for (bool toned : { true, false })
+    {
+        Rig handover = make(0.f, .5f, toned ? 4.f : 0.f, toned ? 32.f : 0.f, .6f);
+        RptPxAngularDriveCommand held{}; held.struct_size = sizeof(held); held.joint = handover.joint; held.parent_to_child = axis_angle_x(0.f);
+        held.stiffness = 200.f; held.damping = 20.f; held.torque_per_row = 50.f; held.duration = 1.f;
+        rptpx_set_d6_drives(handover.scene, &held, 1);
+        RptPxAngularDriveState state{}; state.struct_size = sizeof(state); state.joint = handover.joint;
+        for (int i = 0; i < 24; i++) step(handover.scene, 1.f / 60.f, states);
+        const bool holding = rptpx_get_d6_drives(handover.scene, &state, 1) == RPTPX_OK && state.active == 1;
+        for (int i = 0; i < 30; i++) step(handover.scene, 1.f / 60.f, states);
+        const bool released = rptpx_get_d6_drives(handover.scene, &state, 1) == RPTPX_OK && state.active == 0;
+        check(holding && released == toned, toned ? "a fading hold hands over to the joint's tone before it ends" : "a hold without tone fades over its full time");
+        rptpx_destroy_scene(handover.scene);
+    }
+
     Rig asleep = make(0.f, .5f, 4.f, 4.f, .6f);
     step(asleep.scene, 1.f / 60.f, states);
     auto c = find(states, asleep.child), p = find(states, asleep.parent);
@@ -200,7 +216,7 @@ void test_joint_tone()
     rptpx_destroy_scene(asleep.scene);
 
     void* scene{}; RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc); desc.bounce_threshold_velocity = 2.f;
-    rptpx_create_scene(&desc, &scene);
+    create_scene(&desc, &scene);
     auto a = body(RPTPX_ACTOR_DYNAMIC, 0, 0, 0), b = a;
     uint64_t child{}, parent{}, joint{};
     rptpx_create_actor(scene, &a, &child); rptpx_create_actor(scene, &b, &parent);

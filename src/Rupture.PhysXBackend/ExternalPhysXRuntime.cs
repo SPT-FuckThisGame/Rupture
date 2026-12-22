@@ -268,7 +268,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			InvokeOwner(() => _scene = new NativeScene(_api, _options, sourceSceneSettings));
 			_ready = true;
 			QueueBodyPathWarmup();
-			Log(ExternalLogLevel.Lifecycle, $"External PhysX ProximityCache raid scene is ready with source parity ({sourceSceneSettings}) after {_meshGeometrySource.Name} initialization ({_meshGeometrySource.Status}).");
+			Log(ExternalLogLevel.Lifecycle, $"External PhysX ProximityCache raid scene is ready with {_options.Solver} solver and otherwise source parity ({sourceSceneSettings}) after {_meshGeometrySource.Name} initialization ({_meshGeometrySource.Status}).");
 			mark = _environmentTimings.Lap(EnvironmentStep.Startup, mark);
 		}
 		if (!_ready && _failure == null && IsFullPrebake)

@@ -7,7 +7,7 @@ void benchmark_casing_mixed(uint32_t population, float dt)
 {
     RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.dispatcher_threads = 2;
     d.graphical_casings = 1; d.scene_flags = 0x42; d.gravity = {0, -9.81f, 0};
-    void* scene{}; check(rptpx_create_scene(&d, &scene) == 0, "mixed wake scene");
+    void* scene{}; check(create_scene(&d, &scene) == 0, "mixed wake scene");
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .6f; md.dynamic_friction = .5f;
     uint64_t material{}, floor{}, shape{}; rptpx_create_material(scene, &md, &material);
     auto bd = body(0, 0, -.02f, 0); auto sd = box_shape(material, 20, .02f, 20, 1);
@@ -79,7 +79,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
     desc.scene_flags = 0x42; desc.graphical_casings = 1;
     desc.bounce_threshold_velocity = 0.2f;
     void* scene{};
-    check(rptpx_create_scene(&desc, &scene) == 0, "graphical casing scene");
+    check(create_scene(&desc, &scene) == 0, "graphical casing scene");
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .5f; md.dynamic_friction = .4f;
     uint64_t material{}, floor{}, shape{};
     rptpx_create_material(scene, &md, &material);
@@ -185,7 +185,7 @@ void test_casings(uint32_t population, bool box, bool pile, bool benchmark)
 void test_headless_casings()
 {
     RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc);
-    void* scene{}; rptpx_create_scene(&desc, &scene);
+    void* scene{}; create_scene(&desc, &scene);
     uint32_t states{}, audio{};
     check(rptpx_casing_commands(scene, nullptr, 0, nullptr, 0, nullptr, 0) == RPTPX_INVALID_ARGUMENT &&
         rptpx_casing_read(scene, nullptr, 0, &states, nullptr, 0, &audio) == RPTPX_INVALID_ARGUMENT,
@@ -197,7 +197,7 @@ void benchmark_casing_fire(uint32_t population)
 {
     RptPxSceneDesc desc{}; desc.struct_size = sizeof(desc); desc.dispatcher_threads = 2;
     desc.graphical_casings = 1; desc.scene_flags = 0x42; desc.gravity = {0, -9.81f, 0};
-    void* scene{}; check(rptpx_create_scene(&desc, &scene) == 0, "sustained firing scene");
+    void* scene{}; check(create_scene(&desc, &scene) == 0, "sustained firing scene");
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .5f; md.dynamic_friction = .4f;
     uint64_t material{}, floor{}, shape{}; rptpx_create_material(scene, &md, &material);
     auto bd = body(0, 0, -.01f, 0); auto sd = box_shape(material, 30, .01f, 30, 100);
@@ -249,7 +249,7 @@ void test_casing_contacts_and_occlusion()
     for (bool box : { false, true }) for (uint32_t kind : { 1u, 2u }) for (bool corpse_moves : { false, true })
     {
         RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.graphical_casings = 1; d.scene_flags = 0x42;
-        void* scene{}; rptpx_create_scene(&d, &scene);
+        void* scene{}; create_scene(&d, &scene);
         RptPxMaterialDesc material_desc{}; material_desc.struct_size = sizeof(material_desc);
         uint64_t material{}, corpse{}, shape{};
         rptpx_create_material(scene, &material_desc, &material);
@@ -299,7 +299,7 @@ void test_casing_contacts_and_occlusion()
     }
 
     RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.graphical_casings = 1; d.scene_flags = 0x42;
-    void* scene{}; rptpx_create_scene(&d, &scene);
+    void* scene{}; create_scene(&d, &scene);
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md);
     uint64_t material{}, wall{}, shape{}; rptpx_create_material(scene, &md, &material);
     auto wall_desc = body(0, 0, .5f, 0); auto wall_shape = box_shape(material, .05f, 2, 2, 1);
@@ -336,7 +336,7 @@ void test_casing_supports()
 {
     RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.graphical_casings = 1;
     d.scene_flags = 0x42; d.gravity = {0, -9.81f, 0};
-    void* scene{}; rptpx_create_scene(&d, &scene);
+    void* scene{}; create_scene(&d, &scene);
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .6f; md.dynamic_friction = .5f;
     uint64_t material{}; rptpx_create_material(scene, &md, &material);
     struct Sample { int16_t height; uint8_t m0, m1; };
@@ -395,7 +395,7 @@ void test_casing_contact_audio(float dt)
 {
     RptPxSceneDesc d{}; d.struct_size = sizeof(d); d.graphical_casings = 1;
     d.scene_flags = 0x42; d.gravity = {0, -9.81f, 0};
-    void* scene{}; check(rptpx_create_scene(&d, &scene) == 0, "casing contact audio scene");
+    void* scene{}; check(create_scene(&d, &scene) == 0, "casing contact audio scene");
     RptPxMaterialDesc md{}; md.struct_size = sizeof(md); md.static_friction = .6f; md.dynamic_friction = .5f;
     uint64_t material{}, floor{}, shape{}; rptpx_create_material(scene, &md, &material);
     auto bd = body(0, 0, -.01f, 0); auto sd = box_shape(material, 5, .01f, 5, 1);

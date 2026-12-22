@@ -18,6 +18,16 @@ void check(bool condition, const char* name)
     else { std::cerr << "FAIL: " << name << " error=" << rptpx_get_last_error() << '\n'; ++failures; }
 }
 
+uint32_t scene_solver{}; // solver of every test scene: 0 PGS, 1 TGS (--tgs)
+
+/// Creates a test scene on the solver under test; a test's own non-default solver type is kept.
+int32_t create_scene(const RptPxSceneDesc* desc, void** scene)
+{
+    RptPxSceneDesc selected = *desc;
+    if (selected.solver_type == 0) selected.solver_type = scene_solver;
+    return rptpx_create_scene(&selected, scene);
+}
+
 RptPxPose pose(float x, float y, float z)
 {
     return { { x, y, z }, { 0.f, 0.f, 0.f, 1.f } };
@@ -98,7 +108,7 @@ void test_ccd(bool triangles, bool ignored, bool transition)
     desc.scene_flags = 1u << 1;
     desc.bounce_threshold_velocity = 2.f;
     void* scene{};
-    check(rptpx_create_scene(&desc, &scene) == RPTPX_OK, "CCD isolated scene");
+    check(create_scene(&desc, &scene) == RPTPX_OK, "CCD isolated scene");
     RptPxMaterialDesc material_desc{};
     material_desc.struct_size = sizeof(material_desc);
     uint64_t material{}, wall{}, moving{}, wall_shape{}, moving_shape{}, mesh_handle{};
@@ -149,7 +159,7 @@ void test_corpse_floor(bool ccd, bool triangles, float dt, bool transition)
     desc.gravity = { 0.f, -9.81f, 0.f };
     desc.bounce_threshold_velocity = 2.f;
     void* scene{};
-    check(rptpx_create_scene(&desc, &scene) == RPTPX_OK, "corpse floor scene");
+    check(create_scene(&desc, &scene) == RPTPX_OK, "corpse floor scene");
     RptPxMaterialDesc material_desc{};
     material_desc.struct_size = sizeof(material_desc);
     uint64_t material{}, floor{}, falling{}, floor_shape{}, falling_shape{}, mesh_handle{};
@@ -267,7 +277,7 @@ void* create_substep_scene(uint64_t& material)
     material_desc.struct_size = sizeof(material_desc);
     material_desc.static_friction = 0.6f;
     material_desc.dynamic_friction = 0.6f;
-    if (rptpx_create_scene(&desc, &scene) != RPTPX_OK || rptpx_create_material(scene, &material_desc, &material) != RPTPX_OK) return nullptr;
+    if (create_scene(&desc, &scene) != RPTPX_OK || rptpx_create_material(scene, &material_desc, &material) != RPTPX_OK) return nullptr;
     uint64_t ground{}, ground_shape{};
     auto ground_desc = body(RPTPX_ACTOR_STATIC, 0.f, -0.5f, 0.f);
     auto ground_geometry = box_shape(material, 10.f, 0.5f, 10.f, 1);
@@ -363,6 +373,13 @@ void test_substeps()
 
 int main(int argc, char** argv)
 {
+    if (argc >= 2 && std::string(argv[1]) == "--tgs")
+    {
+        scene_solver = 1;
+        --argc;
+        ++argv;
+    }
+    std::cout << "solver: " << (scene_solver ? "TGS" : "PGS") << '\n';
     if (argc >= 3 && std::string(argv[1]) == "--casing-mixed")
     {
         benchmark_casing_mixed(uint32_t(std::atoi(argv[2])), argc > 3 ? float(std::atof(argv[3])) : 1.f/60);
@@ -410,12 +427,12 @@ int main(int argc, char** argv)
     scene_desc.friction_type = 0;
     scene_desc.scene_flags = (1u << 1) | (1u << 6) | (1u << 10);
     void* scene{};
-    check(rptpx_create_scene(&scene_desc, &scene) == RPTPX_OK && scene, "scene lifetime create");
+    check(create_scene(&scene_desc, &scene) == RPTPX_OK && scene, "scene lifetime create");
 
 	RptPxSceneDesc invalid_scene_desc = scene_desc;
 	invalid_scene_desc.solver_type = 2;
 	void* invalid_scene{};
-	check(rptpx_create_scene(&invalid_scene_desc, &invalid_scene) == RPTPX_INVALID_ARGUMENT && !invalid_scene,
+	check(create_scene(&invalid_scene_desc, &invalid_scene) == RPTPX_INVALID_ARGUMENT && !invalid_scene,
 		"scene creation rejects solver settings outside the source-scene ABI");
 
     RptPxMaterialDesc material_desc{};

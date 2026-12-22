@@ -128,6 +128,19 @@ public static partial class LethalImpulseRuntimeTests
             Check(!AngularDriveExperiment.Finite(new Quaternion(0,0,0,0)) && !AngularDriveExperiment.Finite(new Quaternion(float.NaN,0,0,1)),
                 "malformed captured angular poses are rejected");
         }
+        using(var c=new Case(capture:false))
+        {
+            // A hold shorter than the first batch has already let go when it is read back: a normal release, not a failure.
+            AddAngularJoint(c);ShadowRagdollWorld.EnsureAngularFixtureCapability();AngularDriveExperiment.Residual();
+            StartVelocity(c,Vector3.zero);SelectVelocityImpulse(c);
+            var record=(AngularDriveExperiment.Record)AngularRecords[0];
+            DyingPhase.TryGet(record.Targets[0].Child.name,record.Strength,.5f,record.Seed,out DyingHold probe);
+            record.Seconds=.5f*.012f/probe.Seconds;
+            c.ExternalStep();
+            Check(record.Prepared==false && ShadowRagdollWorld.TryReadAngularDrives(record.Joints,out int live,out int active,out _,out _,out _) && live==1 && active==0,
+                "a hold shorter than the first batch has let go at the first readback");
+            Check(record.Active && record.StopReason==null,"a hold that ran out within the first batch does not cancel the dying phase");
+        }
         var bounded=new System.Collections.Generic.List<Case>();
         try
         {

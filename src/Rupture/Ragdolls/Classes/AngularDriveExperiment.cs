@@ -135,7 +135,8 @@ internal static class AngularDriveExperiment
             if (!record.InFlight) continue;
             record.InFlight = false;
             bool read = ShadowRagdollWorld.TryReadAngularDrives(record.Joints, out int live, out int active, out float torque, out float remaining, out string failure);
-            bool valid = read && live == record.Joints.Length && (record.Residual ? active == live && torque > 0f : active == 0) &&
+            // One batch can cover several steps, so short holds may already have let go here; only a drive without torque is a defect.
+            bool valid = read && live == record.Joints.Length && (record.Residual ? active == 0 || torque > 0f : active == 0) &&
                 (record.Root.Production || record.Root.Lethal?.ComparisonInvalidated != true) && RootVelocityExperiment.Allowed(record.Root);
             Event(record, "completed", $"valid={valid}, nativeRead={read}, joints={live}, activeDrives={active}, maxTorquePerRow={torque:F3}Nm, remaining={remaining:F4}s, peakErrorDeg={record.PeakError:F2}, peakAngularSpeed={record.PeakSpeed:F2}rad/s, reason={failure}");
             if (!valid) Stop(record, "first-readback-invalid");

@@ -3,7 +3,7 @@ void test_corpse_drag(float dt)
     RptPxSceneDesc desc{};
     desc.struct_size = sizeof(desc);
     void* scene{};
-    check(rptpx_create_scene(&desc, &scene) == RPTPX_OK, "corpse drag isolated scene");
+    check(create_scene(&desc, &scene) == RPTPX_OK, "corpse drag isolated scene");
     uint64_t hand{}, chest{}, joint{}, material{}, chest_shape{};
     auto hand_desc = body(RPTPX_ACTOR_KINEMATIC, 0.f, 0.f, 0.f);
     auto chest_desc = body(RPTPX_ACTOR_DYNAMIC, 0.f, 0.f, 0.f);
