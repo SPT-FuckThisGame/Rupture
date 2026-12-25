@@ -162,12 +162,13 @@ internal static class BotSeverStateService
     }
     internal static void EnforceProne(Player player)
     {
-        if (player?.HealthController?.IsAlive != true) return;
+        // Raid teardown can drop the movement objects while the bot still counts as alive.
+        if (player?.HealthController?.IsAlive != true || player.MovementContext == null) return;
         player.MovementContext.IsInPronePose = true;
         if (Owns && player.AIData?.BotOwner != null)
         {
-            player.AIData.BotOwner.BotRun.StopRunAnyway();
-            player.AIData.BotOwner.Mover.SetPose(0f);
+            player.AIData.BotOwner.BotRun?.StopRunAnyway();
+            player.AIData.BotOwner.Mover?.SetPose(0f);
         }
     }
     internal static void Treated(ActiveHealthController health, EBodyPart part)

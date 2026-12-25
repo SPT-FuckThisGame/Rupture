@@ -209,7 +209,7 @@ internal static partial class ShadowRagdollWorld
             if (player.HandsController is Player.FirearmController firearm) firearm.SetTriggerPressed(false);
             player.EnabledAnimators = 0; player.BodyAnimatorCommon.enabled = false; player.ArmsAnimatorCommon.enabled = false;
             player._characterController.isEnabled = false; player.POM.Off();
-            player.AIData?.BotOwner?.Mover.MovementPause(1.2f, false);
+            player.AIData?.BotOwner?.Mover?.MovementPause(1.2f, false);
             return rig;
         }
         catch { RestoreLivingAnimation(rig); throw; }
@@ -242,12 +242,12 @@ internal static partial class ShadowRagdollWorld
         player.EnabledAnimators = rig.AnimatorMask;
         player.BodyAnimatorCommon.enabled = rig.BodyEnabled; player.ArmsAnimatorCommon.enabled = rig.ArmsEnabled;
         player._characterController.isEnabled = rig.ControllerEnabled; player.POM.On();
-        if (player.HealthController?.IsAlive == true)
+        if (player.HealthController?.IsAlive == true && player.MovementContext != null)
         {
             if (BotSeverStateService.Restricted(player))
             { BotSeverStateService.EnforceProne(player); player.MovementContext.PlayerAnimator.SetProneStateForce(); }
             else player.MovementContext.IsInPronePose = rig.WasProne;
-            player.AIData?.BotOwner?.Mover.MovementResume();
+            player.AIData?.BotOwner?.Mover?.MovementResume();
         }
     }
     private static void ReleaseLiving(LivingRig rig, bool keepBlend, bool preserveNative = false)
