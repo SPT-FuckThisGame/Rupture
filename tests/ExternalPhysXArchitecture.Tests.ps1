@@ -39,7 +39,7 @@ $limbs = Read-RepoFile "src\Rupture\Dismemberment\Classes\Limbs\LimbDismembermen
 $limbs += Read-RepoFile "src/Rupture/Dismemberment/Classes/Limbs/LimbDismembermentSystem.Worker.cs"
 $limbs += Read-RepoFile "src/Rupture/Dismemberment/Classes/Limbs/LimbDismembermentSystem.Decals.cs"
 $shotImpact = Read-RepoFile "src\Rupture\Ragdolls\Classes\ShotImpactProcessor.cs"
-$package = Read-RepoFile "scripts\Build-Package.ps1"
+$package = Read-RepoFile "scripts\Build.ps1"
 $weaponState = [regex]::Match($world, 'private static void UpdateIndependentWeaponState\(ShadowRig rig\)[\s\S]*?(?=\r?\n\tprivate static void SyncDetachedEffectsFromProxy)').Value
 $bodyCapture = [regex]::Match($nativeScene, 'internal static ActorSnapshot CaptureBody\([\s\S]*?(?=\r?\n\tinternal static ActorSnapshot CaptureTransientConvexBody)').Value
 

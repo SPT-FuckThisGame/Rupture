@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
-    [Parameter(Mandatory=$true)][string]$SptInstallPath, [switch]$FrameBenchmark, [string]$BaselineSource)
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL, [switch]$FrameBenchmark, [string]$BaselineSource)
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $env:RPT_SOAK_GAME_ROOT = $SptInstallPath
 $env:RPT_SOAK_BUNDLE = Join-Path $repo 'assets/bundles/rupture-wound.bundle'

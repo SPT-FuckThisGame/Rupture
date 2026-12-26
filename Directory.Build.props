@@ -1,23 +1,22 @@
 <Project>
+  <!-- Identity source for the plugin, the generated PluginInfo.g.cs (Directory.Build.targets) and scripts/Build.ps1. -->
   <PropertyGroup>
+    <ModName>Rupture</ModName>
+    <PluginName>Rupture</PluginName>
+    <PluginGuid>com.rootdarkarchon.rupture</PluginGuid>
+    <Version>1.8.0</Version>
+    <SptLabel>SPT4.1</SptLabel>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <Deterministic>True</Deterministic>
     <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\bin\**;$(MSBuildThisFileDirectory)artifacts\**</DefaultItemExcludes>
 
-    <SptInstallPath Condition="'$(SptInstallPath)' == '' and '$(SPT_ROOT)' != ''">$(SPT_ROOT)</SptInstallPath>
-    <SptInstallPath Condition="'$(SptInstallPath)' == '' and Exists('E:\Games\Tarkov-SPT\EscapeFromTarkov.exe')">E:\Games\Tarkov-SPT</SptInstallPath>
+    <!-- The SPT install comes from TARKOV_SPT_INSTALL; override only with -p:SptInstallPath=... -->
+    <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(TARKOV_SPT_INSTALL)</SptInstallPath>
     <GameManagedPath>$(SptInstallPath)\EscapeFromTarkov_Data\Managed</GameManagedPath>
     <BepInExCorePath>$(SptInstallPath)\BepInEx\core</BepInExCorePath>
     <FikaPluginPath Condition="'$(FikaPluginPath)' == ''">$(SptInstallPath)\BepInEx\plugins\Fika</FikaPluginPath>
     <SptPluginPath>$(SptInstallPath)\BepInEx\plugins\spt</SptPluginPath>
   </PropertyGroup>
-
-  <Target Name="ValidateSptInstallPath" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="'$(SptInstallPath)' == ''"
-           Text="Set SPT_ROOT or pass -p:SptInstallPath=&lt;path-to-SPT&gt;." />
-    <Error Condition="!Exists('$(SptInstallPath)\EscapeFromTarkov.exe')"
-           Text="SptInstallPath does not point to an SPT installation: $(SptInstallPath)" />
-  </Target>
 </Project>

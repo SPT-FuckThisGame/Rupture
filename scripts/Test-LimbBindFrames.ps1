@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
-    [Parameter(Mandatory=$true)][string]$SptInstallPath)
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL)
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/LimbBindFrameUnity'
 & (Join-Path $PSScriptRoot 'Setup-ClothingHarness.ps1') -ProjectPath $project -SptInstallPath $SptInstallPath

@@ -13,11 +13,11 @@ namespace Rupture;
 internal static class HollywoodFxCompatibility
 {
     private const string LegacyGuid = "com.servph.VisceralCombat";
-    private const string RuptureGuid = "com.rootdarkarchon.rupture";
+    private const string RuptureGuid = PluginInfo.Guid;
 
     internal static void Install()
     {
-        if (!Chainloader.PluginInfos.TryGetValue("com.janky.hollywoodfx", out PluginInfo plugin)) return;
+        if (!Chainloader.PluginInfos.TryGetValue("com.janky.hollywoodfx", out BepInEx.PluginInfo plugin)) return;
         try
         {
             MethodInfo load = AccessTools.Method(plugin.Instance.GetType(), "DelayedLoad");
@@ -34,7 +34,7 @@ internal static class HollywoodFxCompatibility
         }
     }
 
-    internal static bool HasRagdollOwner(Dictionary<string, PluginInfo> plugins, string guid) =>
+    internal static bool HasRagdollOwner(Dictionary<string, BepInEx.PluginInfo> plugins, string guid) =>
         plugins.ContainsKey(guid) || (guid == LegacyGuid && plugins.ContainsKey(RuptureGuid));
 
     internal static IEnumerable<CodeInstruction> RecognizeRupture(IEnumerable<CodeInstruction> instructions)
@@ -45,7 +45,7 @@ internal static class HollywoodFxCompatibility
         {
             if (code[index - 1].opcode != OpCodes.Ldstr || !Equals(code[index - 1].operand, LegacyGuid) ||
                 !(code[index].operand is MethodInfo method) || method.Name != "ContainsKey" ||
-                method.DeclaringType != typeof(Dictionary<string, PluginInfo>)) continue;
+                method.DeclaringType != typeof(Dictionary<string, BepInEx.PluginInfo>)) continue;
             code[index].opcode = OpCodes.Call;
             code[index].operand = typeof(HollywoodFxCompatibility).GetMethod(nameof(HasRagdollOwner),
                 BindingFlags.Static | BindingFlags.NonPublic);

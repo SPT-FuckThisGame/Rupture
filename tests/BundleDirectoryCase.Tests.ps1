@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $loader = Get-Content -LiteralPath (Join-Path $repo "src/Rupture/WoundResources.cs") -Raw
 $plugin = Get-Content -LiteralPath (Join-Path $repo "src/Rupture/RupturePlugin.cs") -Raw
-$package = Get-Content -LiteralPath (Join-Path $repo "scripts/Build-Package.ps1") -Raw
+$package = Get-Content -LiteralPath (Join-Path $repo "scripts/Build.ps1") -Raw
 foreach ($needle in @('BepInEx.Paths.PluginPath', '"rupture"', '"rupture-wound.bundle"', 'LoadFromFileAsync', 'GetShader')) {
     if (!$loader.Contains($needle)) { throw "Main-plugin resource contract missing: $needle" }
 }

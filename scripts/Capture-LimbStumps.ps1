@@ -2,7 +2,7 @@
 param(
     # Output set name: images go to artifacts/stump-captures/<Label>/. Use e.g. 'before' and 'after'.
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Za-z0-9._-]+$')][string]$Label,
-    [Parameter(Mandatory=$true)][string]$SptInstallPath,
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL,
     # Extracted garment fixtures (scripts/Setup-ClothingHarness.ps1 -ExtractFixtures).
     [string]$FixtureDirectory,
     [uint32]$Seed = 123456,
@@ -15,6 +15,7 @@ param(
 # through the production cutter and LimbSeverSurface shader with EFT's own flesh/blood textures.
 # Needs a real GPU: Unity runs in batch mode but not with -nographics.
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/StumpCaptureUnity'
 $captures = Join-Path $repo 'artifacts/stump-captures'

@@ -35,7 +35,7 @@ The terminal death hook immediately cancels active and queued uncommitted living
 
 ```powershell
 $fika = (Resolve-Path -LiteralPath '.\.refs\Fika-2.4.4-release\BepInEx\plugins\Fika').Path
-.\scripts\Test-Rupture.ps1 -SptInstallPath D:\Tarkov-SPT-4.1 -FikaPluginPath $fika
+.\scripts\Test-Rupture.ps1 -FikaPluginPath $fika
 .\scripts\Build-PhysXBackend.ps1
 .\scripts\Test-LiveSeverRuntime.ps1
 .\scripts\Test-BloodEmitterRuntime.ps1

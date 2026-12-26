@@ -28,7 +28,7 @@ $entry += Read-Repo "src\Rupture\RuptureConfiguration.cs"
 $shader = Read-Repo "unity\RuptureWound\Assets\Rupture\BloodStream.shader"
 $preview = Read-Repo "unity\RuptureWound\Assets\Rupture\BloodStreams\BenchmarkAndPreviewPulsatingBloodStream.cs"
 $bundleBuild = Read-Repo "unity\RuptureWound\Assets\Editor\BuildRuptureWoundBundle.cs"
-$package = Read-Repo "scripts\Build-Package.ps1"
+$package = Read-Repo "scripts\Build.ps1"
 
 foreach ($needle in @('MaximumVisualEmitters = 64', 'MaximumRenderedEmitters = 24', 'Physics.Raycast(', 'EFTHardSettings.Instance.ENVIRONMENT_HIT_MASK', '_mesh.MarkDynamic();',
     'MaximumDecalsPerFrame = 3', 'MaximumDecalsPerSecond = 12', 'SpatialDecalCooldown',
@@ -177,7 +177,7 @@ foreach ($needle in @('Create All Examples', 'Heavy Entry', 'Head Exit', 'Entry 
 }
 Need $bundleBuild 'Rupture/PulsatingBloodStream' "Wound bundle builder does not verify the stream shader."
 if ($package -match 'blood_3dfx|SourceArchive|payloadRoot') { $failures.Add("Package still consumes the retired arterial payload.") }
-Need $package 'Rupture-$version-$workingTreeHash.zip' "Full package does not use the version and working-tree hash release archive name."
+Need $package '"$name-$version-$($props.SptLabel)-$workingTreeHash.zip"' "Full package does not use the version and working-tree hash release archive name."
 if ($preview.Contains('returningOrigin') -or $preview.Contains('returningVelocity')) {
 	$failures.Add("Unity preview still creates a separate returning-normal stream.")
 }

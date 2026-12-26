@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
-    [string]$SptInstallPath = 'D:\Tarkov-SPT-4.1')
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL)
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/LethalImpulseRuntimeUnity'
 $legacyBridge = Join-Path $project 'LegacyBridge/rpt_physx_bridge.dll'

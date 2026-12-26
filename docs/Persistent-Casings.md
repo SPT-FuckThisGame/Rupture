@@ -46,7 +46,7 @@ ABI **10** coordinates managed contracts, header, manifest and export checks. Th
 - Existing managed, native corpse, dependency, package and Unity reliability regressions. A non-graphical native scene has no casing service and rejects casing commands/readback.
 
 ```powershell
-.\scripts\Test-Rupture.ps1 -SptInstallPath D:\Tarkov-SPT -Native -UnityRuntime
+.\scripts\Test-Rupture.ps1 -Native -UnityRuntime
 # After the native build:
 .\artifacts\rupture-physx-native-build\release\rpt_physx_bridge_tests.exe --casings 4096 1 1
 .\artifacts\rupture-physx-native-build\release\rpt_physx_bridge_tests.exe --casing-fire 4096
@@ -57,7 +57,7 @@ $env:RPT_CASING_BENCHMARK = '1'
 .\artifacts\rupture-physx-native-build\release\rpt_physx_bridge_tests.exe
 Remove-Item Env:\RPT_CASING_BENCHMARK
 # Only after validation:
-.\scripts\Build-Package.ps1 -SptInstallPath D:\Tarkov-SPT
+.\scripts\Build.ps1
 ```
 
 **Live acceptance remains outstanding:** ordinary/automatic fire, shotgun/revolver ejection, real spent jams and pool reuse, observed-player firing, solo/Fika appearance and sound, unchanged corpse motion in real raids, moving map geometry, both environment policies on real maps, and headless firing/explosion counters staying at zero. Automated fixtures do not establish these results. Do not treat the native benchmark as FPS acceptance.

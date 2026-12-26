@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$SptInstallPath, [switch]$SkipData,
+param([string]$SptInstallPath = $env:TARKOV_SPT_INSTALL, [switch]$SkipData,
       [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $data = Join-Path $repo 'artifacts/ClothingLoadValidation'
 if (!$SkipData) {

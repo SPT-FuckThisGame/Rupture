@@ -14,7 +14,7 @@ $expected = @(
     "BepInEx/plugins/rupture/AssetsTools.NET-LICENSE.txt",
     "BepInEx/plugins/rupture/PhysX-LICENSE.txt"
 )
-$actual = @(Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/') })
+$actual = @(Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.TrimEnd('\','/').Length + 1).Replace('\','/') })
 $delta = @(Compare-Object ($expected | Sort-Object) ($actual | Sort-Object) -CaseSensitive)
 if ($delta.Count) { throw "Release payload differs from the exact allowlist: $($delta | Out-String)" }
 $plugin = Join-Path $root "BepInEx/plugins/rupture"

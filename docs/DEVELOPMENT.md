@@ -11,15 +11,14 @@ Run commands from the active `rupture` repository root. The former `spt_visceral
 - CMake **3.24 or later**, Visual Studio 2022 with x64 C++ tools and a Windows SDK, plus Git for the pinned PhysX checkout.
 - Python with NumPy for optional calibration, NumPy/Pillow for review images and UnityPy for clothing-fixture extraction. Check each script's input requirements before starting an extraction or sweep.
 
-`Directory.Build.props` accepts `SptInstallPath` or `SPT_ROOT`; its existing `E:\Games\Tarkov-SPT` fallback remains for local compatibility. Pass absolute installation/reference paths explicitly for reproducibility; MSBuild resolves relative hint paths from each project directory. `FikaPluginPath` defaults to the installation's `BepInEx/plugins/Fika` directory. Scripts that read the game installation require `-SptInstallPath`; none defaults to a machine-specific location.
+The game installation comes from the `TARKOV_SPT_INSTALL` environment variable. Override it with `-p:SptInstallPath=` for MSBuild or `-SptInstallPath` for scripts, using an absolute path: MSBuild resolves relative hint paths from each project directory. `FikaPluginPath` defaults to the installation's `BepInEx/plugins/Fika` directory.
 
 ```powershell
-$game = 'D:\Tarkov-SPT-4.1' # Replace with your local installation
 $fika = (Resolve-Path -LiteralPath '.\.refs\Fika-2.4.4-release\BepInEx\plugins\Fika').Path # Optional external reference directory
 $unity = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe'
 
-dotnet build Rupture.slnx -c Release -p:SptInstallPath="$game" -p:FikaPluginPath="$fika"
-.\scripts\Test-Rupture.ps1 -SptInstallPath $game -FikaPluginPath $fika
+dotnet build Rupture.slnx -c Release -p:FikaPluginPath="$fika"
+.\scripts\Test-Rupture.ps1 -FikaPluginPath $fika
 ```
 
 If installed Fika already matches the baseline, omit the Fika override. `.refs/` is ignored local reference storage, not supplied by a fresh source checkout. Build baselines are not runtime version-number gates; changed external APIs may still require an updated mod.
@@ -52,9 +51,9 @@ The sources under `unity/RuptureWound/` are templates/shared runtime inputs. Scr
 
 ```powershell
 .\scripts\Build-WoundBundle.ps1 -UnityEditorPath $unity
-.\scripts\Test-ClothingSoaking.ps1 -UnityEditorPath $unity -SptInstallPath $game
+.\scripts\Test-ClothingSoaking.ps1 -UnityEditorPath $unity
 .\scripts\Test-WoundBenchmarks.ps1 -UnityEditorPath $unity
-.\scripts\Test-Rupture.ps1 -SptInstallPath $game -FikaPluginPath $fika
+.\scripts\Test-Rupture.ps1 -FikaPluginPath $fika
 ```
 
 The soaking check requires the native bridge and installed native texture/compositor references. Build the native backend first on a clean machine. Bundle rebuilding must be followed by soaking and parcel/geometry verification before packaging. These commands update the maintained bundle/reports in `assets/bundles/`; preserve them as validation inputs rather than deleting them as generic outputs.
@@ -71,17 +70,18 @@ See [limb calibration](Limb-Clothing-Folds.md) and the [clothing harness](../uni
 
 ## Packaging and publication boundary
 
-The current source version is 1.8.0, impact protocol 20, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
+The version, plugin GUID and name are defined only in `Directory.Build.props`; the build generates `PluginInfo` from them. The current source version is 1.8.0, impact protocol 20, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
 
 Packaging requires **Rupture itself to be a Git repository** because the script enumerates non-ignored files with `git ls-files`.
 
 After successful managed, native and resource checks, use only:
 
 ```powershell
-.\scripts\Build-Package.ps1 -SptInstallPath $game -FikaPluginPath $fika -Configuration Release
+.\scripts\Build.ps1 -FikaPluginPath $fika            # build and package
+.\scripts\Build.ps1 -FikaPluginPath $fika -Install   # also install into TARKOV_SPT_INSTALL (EFT closed)
 ```
 
-The script builds managed/native outputs and validates resource and package layout. Its unchanged canonical result is `artifacts/Rupture-<version>-<githash>.zip`; the twelve-character suffix is a digest of non-ignored working-tree file paths/content, including untracked files. It is not merely the latest commit ID. Never manually create/rename deployment ZIPs. The payload is nine runtime/license files and excludes repository documentation, reports and game/reference assemblies.
+The script builds managed/native outputs and validates resource and package layout. Its unchanged canonical result is `artifacts/release/Rupture-<version>-SPT4.1-<treehash12>.zip` with `<zip>.receipt.json`; the twelve-character suffix is a digest of non-ignored working-tree file paths/content, including untracked files. It is not merely the latest commit ID. Never manually create/rename deployment ZIPs. `-Install` overwrites the payload files in `BepInEx/plugins/rupture/` and deletes nothing; `-SkipBuild` repackages existing build output. The payload is ten runtime/license files and excludes repository documentation, reports and game/reference assemblies.
 
 Keep `.refs/`, `.tools/`, `.vs/`, `artifacts/`, build outputs and editor/Python caches out of Git. Rupture-authored source, documentation and assets are covered by the root [MIT license](../LICENSE). Preserve the existing PhysX and AssetsTools.NET license notices and the vendored LZMA public-domain notice. External EFT/SPT/Fika references are build inputs, not redistributed Rupture content. Local historical evidence remains in `artifacts/`; do not treat it as current acceptance or disposable source.
 

@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
-    [Parameter(Mandatory=$true)][string]$SptInstallPath, [string]$FixtureDirectory,
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL, [string]$FixtureDirectory,
     # What runs before the first measured fracture: cold, prejit-old (the pre-warmup pre-JIT list), prejit, or warm (production).
     [ValidateSet('cold','prejit-old','prejit','warm')][string]$FirstUseMode = 'warm')
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/FractureRuntimeUnity'
 $env:RPT_FRACTURE_GAME_ROOT = $SptInstallPath

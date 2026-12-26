@@ -42,7 +42,7 @@ $packet = Read-RepoFile "src\Rupture.Fika\Dismemberment\Classes\Packets\HeadWoun
 $geometry = Read-RepoFile "unity\RuptureWound\Assets\Rupture\HeadWounds\ProceduralHeadWoundGeometry.cs"
 $shader = Read-RepoFile "unity\RuptureWound\Assets\Rupture\WoundInterior.shader"
 $benchmark = Read-RepoFile "unity\RuptureWound\Assets\Rupture\HeadWounds\BenchmarkAndPreviewProceduralHeadWound.cs"
-$fullPackage = Read-RepoFile "scripts\Build-Package.ps1"
+$fullPackage = Read-RepoFile "scripts\Build.ps1"
 
 
 Require-Text $kill 'DismemberForImpact(target, explosion ? damageInfo.MasterOrigin : damageInfo.HitPoint, damageInfo.Direction' "Explosion severing must use the blast origin while projectile severing retains the hit point and direction."
@@ -300,7 +300,7 @@ foreach ($package in @($fullPackage)) {
         $failures.Add("A package workflow still ships the rejected pb_CSG implementation.")
     }
 }
-foreach ($needle in @('$OutputFileName = "Rupture-$version-$workingTreeHash.zip"', 'ls-files -z --cached --others --exclude-standard', '$outputArchive = Join-Path $artifactRoot $OutputFileName')) {
+foreach ($needle in @('$zip = Join-Path $releaseRoot "$name-$version-$($props.SptLabel)-$workingTreeHash.zip"', 'ls-files -z --cached --others --exclude-standard', "`$releaseRoot = Join-Path `$artifacts 'release'")) {
     Require-Text $fullPackage $needle "Full package output is not constrained to the repository artifacts directory: $needle"
 }
 if ($fullPackage.Contains('[IO.Path]::GetTempPath()') -or $fullPackage.Contains('--artifacts-path')) {

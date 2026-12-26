@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][string]$SptInstallPath,
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL,
     [string]$FikaPluginPath,
     [string]$ClothingReport,
     [string]$FixtureDirectory,
@@ -10,6 +10,7 @@ param(
     [switch]$UnityRuntime
 )
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $referenceArgs = @("-p:SptInstallPath=$SptInstallPath")
 if ($FikaPluginPath) { $referenceArgs += "-p:FikaPluginPath=$FikaPluginPath" }

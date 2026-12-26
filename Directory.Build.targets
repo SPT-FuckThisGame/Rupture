@@ -1,0 +1,21 @@
+<Project>
+  <!-- C# projects only: the CMake-generated native projects under artifacts/ also import this file. -->
+  <Target Name="RequireSptInstallPath" BeforeTargets="ResolveAssemblyReferences" Condition="'$(MSBuildProjectExtension)' == '.csproj'">
+    <Error Condition="'$(SptInstallPath)' == ''" Text="SptInstallPath is empty. Set the TARKOV_SPT_INSTALL environment variable or pass -p:SptInstallPath=..." />
+    <Error Condition="'$(SptInstallPath)' != '' and !Exists('$(SptInstallPath)/BepInEx/core/BepInEx.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain BepInEx/core/BepInEx.dll." />
+    <Error Condition="'$(SptInstallPath)' != '' and !Exists('$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll." />
+  </Target>
+
+  <Target Name="GeneratePluginInfo" BeforeTargets="CoreCompile" Condition="'$(SptProjectKind)' == 'Client'">
+    <PropertyGroup>
+      <_PluginInfoFile>$(IntermediateOutputPath)PluginInfo.g.cs</_PluginInfoFile>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(_PluginInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+      Lines="// &lt;auto-generated/&gt;&#xA;namespace $(RootNamespace)%3B&#xA;&#xA;internal static class PluginInfo&#xA;{&#xA;    public const string Guid = &quot;$(PluginGuid)&quot;%3B&#xA;    public const string ModName = &quot;$(ModName)&quot;%3B&#xA;    public const string Name = &quot;$(PluginName)&quot;%3B&#xA;    public const string Version = &quot;$(Version)&quot;%3B&#xA;}" />
+    <ItemGroup>
+      <Compile Include="$(_PluginInfoFile)" />
+      <FileWrites Include="$(_PluginInfoFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,12 +1,13 @@
 param(
     [string]$ProjectPath,
-    [Parameter(Mandatory=$true)][string]$SptInstallPath,
+    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL,
     [switch]$ExtractFixtures,
     [switch]$AllLods,
     [string]$Python = 'py',
     [string]$PythonDependencyPath
 )
 $ErrorActionPreference = 'Stop'
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 if (!$ProjectPath) { $ProjectPath = Join-Path $repo 'artifacts\ClothingHarnessUnity' }
 $ProjectPath = [IO.Path]::GetFullPath($ProjectPath)
