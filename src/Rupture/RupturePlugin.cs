@@ -28,7 +28,7 @@ using MainThreadStage = Rupture.Ragdolls.Classes.ShadowRagdollWorld.MainThreadSt
 
 namespace Rupture;
 
-[BepInPlugin("com.rootdarkarchon.rupture", "Rupture", "1.8.0")]
+[BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency("com.janky.hollywoodfx", BepInDependency.DependencyFlags.SoftDependency)]
 [DefaultExecutionOrder(32000)]
@@ -93,8 +93,10 @@ public class RupturePlugin : BaseUnityPlugin
 		ConsoleScreen.Processor.RegisterCommand("RPTAngularDump", AngularDriveExperiment.Dump);
 		ConsoleScreen.Processor.RegisterCommand("RPTShadowStatus", ShadowRagdollWorld.LogStatus);
 		ConsoleScreen.Processor.RegisterCommand("RPTHeadWoundStatus", HeadWoundSystem.LogStatus);
-		ConsoleScreen.Processor.RegisterCommand("RPTLimbRenderDump", LimbDismembermentSystem.LogRenderDump);
-		Log.Initialization($"Rupture 1.8.0 initialized (build {typeof(RupturePlugin).Assembly.ManifestModule.ModuleVersionId:N}). Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
+		ConsoleScreen.Processor.RegisterCommand("RPTCorpseRenderDump", CorpseRenderDiagnostics.Dump);
+		ConsoleScreen.Processor.RegisterCommand("RPTCorpseBoundsTest", CorpseRenderDiagnostics.TestBounds);
+		ConsoleScreen.Processor.RegisterCommand("RPTCorpseOcclusionTest", CorpseRenderDiagnostics.TestOcclusion);
+		Log.Initialization($"Rupture {PluginInfo.Version} initialized (build {typeof(RupturePlugin).Assembly.ManifestModule.ModuleVersionId:N}). Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
 	}
 
 	private static void EnableNativeRagdollIntegration()
