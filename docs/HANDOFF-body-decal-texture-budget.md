@@ -1,11 +1,11 @@
 # Handoff: bounded body-decal texture budget
 
-Status: proposed, not implemented. Target: SPT 4.1 / EFT 0.16.9.40743 (Assembly-CSharp MVID `cc2d80b0-6d5b-4cb1-a581-6d2cc901d4c7`).
+Status: the resolution cap is implemented (`BodyDecalResolutionPatch`, **Maximum Body Decal Resolution**, default 512). **Procedural Body Wounds** (on by default, see `ARCHITECTURE-BLOOD.md`) keeps most body renderers out of the painter and lowers its initial pool to 16 textures. Change 1 and the texture ring below are proposed, not implemented; they matter only for renderers EFT still paints. Target: SPT 4.1 / EFT 0.16.9.40743 (Assembly-CSharp MVID `cc2d80b0-6d5b-4cb1-a581-6d2cc901d4c7`).
 Read `skill://tarkov-modding`, `skill://tarkov-investigate`, `skill://decompiler-mcp` and `skill://csharp-consistency` before you start. Re-verify every member ID below against the decompiler before you patch it.
 
 ## Problem
 
-EFT's `TextureDecalsPainter` (`02000879:T`) gives every painted body or clothing renderer its own 1024x1024 R8G8B8A8 RenderTexture (4 MiB). Within one game world it never releases any of them.
+EFT's `TextureDecalsPainter` (`02000879:T`) gives every painted body or clothing renderer its own R8G8B8A8 RenderTexture. EFT's `Effects.prefab` sets 256x256 (256 KiB); HollywoodFX's `Wound Decals on Bodies` (on by default) raises it to 1024x1024 (4 MiB) in its `Effects.Awake` prefix. Sizes below are at 1024x1024. Within one game world the painter never releases any of them.
 
 - `Awake` (`060046B0:M`): `new ObjectPool<RenderTexture>(128, CreateDecalTexture, null, DestroyDecalTexture)`. `ObjectPool<T>` (`02000699:T`) builds all 128 textures in its constructor. That is 512 MiB before the first hit.
 - `DrawDecal(Renderer)` (`060046B4:M`): on the first paint of a renderer it calls `_texturesPool.Withdraw()`. Once the pool is empty that builds a new texture, with no upper bound. The result goes into `_renderers` (`Dictionary<Renderer,RenderTexture>`, `04003B35:F`) and is bound on the renderer's material instance (`_DecalsTex`, `_DecalPower`).
@@ -28,6 +28,8 @@ Rupture adds to the growth but does not cause it:
 ## Change 1: limit hidden-skin admission to Rupture-initiated paints
 
 `AdmitHiddenSkin` should relax the `isVisible` check only while Rupture itself is painting.
+
+HollywoodFX's `TextureDecalsPainterVisCheckPatch` replaces `IsCorrectRenderer` and ignores `isVisible` for every hit, so this change has no effect while HollywoodFX is installed.
 
 - Add a re-entrancy-safe scope counter (for example `BodyDecalRendering.RupturePaintScope`, an `IDisposable` struct that increments and decrements a static int; main thread only).
 - Wrap Rupture's own `Effects.PlayerMeshesHit` submissions in it: `LimbDismembermentSystem.Decals.cs` (`PaintNativeBloodDeferred`, around `:144` and `:175`) and `HeadWoundLifetime.PaintBloodDecals` (`:44`, `:46`).
@@ -69,7 +71,7 @@ Own the painter's texture lifecycle. All allocation goes through one budget, whe
 |---|---|---|---|
 | `Maximum Body Decal Textures` | int, 0–1024 | 128 | 0 = unlimited (vanilla). 128 keeps the vanilla baseline (512 MiB at 1024²). Applies live. Lowering it evicts down to the new value at the next allocation or purge tick. |
 | `Paint Hidden LOD Skins` | enum | `RuptureOnly` | Change 1. |
-| `Body Decal Texture Resolution` (optional) | enum 256/512/1024 | 1024 | Set the painter's `_renderTexDimension` (`04003B27:F`) in an `Awake` prefix. 512 quarters the cost per renderer. Applies when the next world loads. Check the blit shader and UVs are resolution-independent first. |
+| `Maximum Body Decal Resolution` (done) | int 256/512/1024 | 512 | Caps the painter's `_renderTexDimension` (`04003B27:F`) in `Awake` and `CreateDecalTexture` prefixes; never raises it. Applies when the next world loads. |
 
 Descriptions must state the cost: about 4 MiB per texture at 1024², 1 MiB at 512². Eviction removes blood and bullet decals from the least-recently-hit bodies.
 

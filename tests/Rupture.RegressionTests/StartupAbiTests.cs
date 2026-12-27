@@ -105,10 +105,22 @@ internal static class StartupAbiTests
         Check(bindCapacity >= 0 && installCapacity > bindCapacity, "decal configuration is bound before the prefix is installed");
         Check(bindCapacity < Array.FindIndex(startupCalls, m => m.Name == "Install" && m.DeclaringType.Name == "ImpactHooks"),
             "configuration is initialized before impact hooks can consume it");
+        var clamp = plugin.GetType("Rupture.Dismemberment.Patches.BodyDecalResolutionPatch", true)
+            .GetMethod("Clamp", BindingFlags.Static | BindingFlags.NonPublic);
+        int Clamped(PowOfTwoDimensions size, int limit)
+        {
+            var painter = (TextureDecalsPainter)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(TextureDecalsPainter));
+            painter._renderTexDimension = size;
+            clamp.Invoke(null, new object[] { painter, limit });
+            return (int)painter._renderTexDimension;
+        }
+        Check(Clamped(PowOfTwoDimensions._1024, 512) == 512, "body decal cap lowers HollywoodFX's 1024 textures to 512");
+        Check(Clamped(PowOfTwoDimensions._256, 512) == 256, "body decal cap never raises EFT's own 256 textures");
+        Check(Clamped(PowOfTwoDimensions._1024, 1024) == 1024, "body decal cap of 1024 keeps HollywoodFX's size");
         var configType = rupture.MainModule.GetType("Rupture.RuptureConfiguration");
-        Check(configType.IsAbstract && configType.IsSealed && configType.Properties.Count == 53 &&
+        Check(configType.IsAbstract && configType.IsSealed && configType.Properties.Count == 55 &&
             configType.Properties.All(p => p.GetMethod.IsStatic && p.PropertyType.Name.StartsWith("ConfigEntry")) &&
             !rupture.MainModule.GetType("Rupture.RupturePlugin").Properties.Any(p => p.PropertyType.Name.StartsWith("ConfigEntry")),
-            "all fifty-three configuration entries belong to the static configuration class");
+            "all fifty-five configuration entries belong to the static configuration class");
     }
 }

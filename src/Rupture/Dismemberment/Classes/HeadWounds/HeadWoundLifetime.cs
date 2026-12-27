@@ -4,6 +4,7 @@ using UnityEngine.Rendering;
 using System.Collections.Generic;
 using Comfort.Common;
 using Systems.Effects;
+using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Dismemberment.Classes.Limbs;
 
 namespace Rupture.Dismemberment.Classes.HeadWounds;
@@ -41,10 +42,9 @@ internal sealed class HeadWoundLifetime : MonoBehaviour
 				new BodyRenderer { DecalType = EDecalTextureType.Blood, Renderers = new[] { skin } }
 			};
 			Vector3 direction = transform.TransformDirection(directionLocal).normalized;
-			// Use EFT's untouched painter, default decal textures and default size.
-			Singleton<Effects>.Instance.PlayerMeshesHit(renderers, transform.TransformPoint(entryLocal) - direction * 0.01f, direction);
+			BodyWoundSystem.PaintSplash(Singleton<Effects>.Instance, renderers, transform.TransformPoint(entryLocal) - direction * 0.01f, direction);
 			if (paintExit)
-				Singleton<Effects>.Instance.PlayerMeshesHit(renderers, transform.TransformPoint(exitLocal) + direction * 0.01f, -direction);
+				BodyWoundSystem.PaintSplash(Singleton<Effects>.Instance, renderers, transform.TransformPoint(exitLocal) + direction * 0.01f, -direction);
 			RupturePlugin.Log.LogInfo($"Head wound blood decals submitted: corpse={_key}, count={(paintExit ? 2 : 1)}.");
 			yield break;
 		}

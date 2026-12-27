@@ -80,6 +80,11 @@ internal static partial class RaidWarmup
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodStainWriter"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodTracks"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodSplatRenderer"),
+        // The first body hit of a raid runs all of these.
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BodyWoundSystem"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BodyWoundMesh"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BodyWoundSurface"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BodyWoundCameras"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BloodStreamMaterialProvider"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.BleedEmissionPolicy"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.ClothingSoakingSystem"),

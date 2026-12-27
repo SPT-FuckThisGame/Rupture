@@ -46,6 +46,7 @@ internal static class ImpactHooks
     {
         internal ImpactData Impact;
         internal Rupture.Ragdolls.Classes.LethalImpulseExperiment.ShotContext Lethal;
+        internal bool WoundsHandled;
     }
     internal static void ShotPrefix(EFT.Ballistics.Shot shotResult, out ShotScope __state)
     {
@@ -57,6 +58,7 @@ internal static class ImpactHooks
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitExitSpatter(shotResult);
         Rupture.Dismemberment.Classes.BloodStreams.PulsatingBloodStreamSystem.EmitBackSpatter(shotResult);
         Rupture.Dismemberment.Classes.BloodStreams.BloodTracks.BodyHit(shotResult);
+        __state.WoundsHandled = Rupture.Dismemberment.Classes.BloodStreams.BodyWoundSystem.BeginShot(shotResult);
     }
     /// <summary>
     /// Skipping prefix. ExitSpatterActive is false whenever the feature is off, headless or faulted, so vanilla then runs unchanged.
@@ -69,6 +71,7 @@ internal static class ImpactHooks
     {
         ImpactStateService.Current = __state.Impact;
         Rupture.Ragdolls.Classes.LethalImpulseExperiment.RestoreShot(__state.Lethal);
+        Rupture.Dismemberment.Classes.BloodStreams.BodyWoundSystem.EndShot(__state.WoundsHandled);
         return __exception;
     }
     private static void DamagePrefix(ActiveHealthController __instance, EBodyPart bodyPart, out float __state) =>

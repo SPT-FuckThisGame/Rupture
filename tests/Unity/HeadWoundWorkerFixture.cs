@@ -104,6 +104,11 @@ namespace Rupture.Dismemberment.Classes.Limbs
 }
 namespace Rupture.Dismemberment.Classes.BloodStreams
 {
+    public static class BodyWoundSystem
+    {
+        public static void CopyWounds(Renderer source, Renderer destination) { }
+        public static void PaintSplash(Systems.Effects.Effects effects, List<Systems.Effects.BodyRenderer> renderers, Vector3 point, Vector3 direction) { }
+    }
     public static class PulsatingBloodStreamSystem
     {
         public static void RejectHeadExit(string p, uint d) { }

@@ -206,6 +206,7 @@ internal static partial class HeadWoundSystem
             case HeadStage.TransferDecals:
                 var renderer = build.Candidates[build.Job.SourceIndex].Renderer;
                 Material before = build.Skin.sharedMaterial;
+                BodyWoundSystem.CopyWounds(renderer, build.Skin);
                 LimbDecalTextureTransfer.CopyExisting(renderer, build.Skin, out _);
                 if (build.Skin.sharedMaterial != before) build.OwnedDecalMaterial = build.Skin.sharedMaterial;
                 build.Stage = HeadStage.Commit;

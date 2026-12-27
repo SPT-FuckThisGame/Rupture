@@ -80,6 +80,10 @@
     <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BloodParcelRenderer.cs" Link="Dismemberment\Classes\BloodStreams\BloodParcelRenderer.cs" />
     <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BloodSplatRenderer.cs" Link="Dismemberment\Classes\BloodStreams\BloodSplatRenderer.cs" />
     <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BloodStainWriter.cs" Link="Dismemberment\Classes\BloodStreams\BloodStainWriter.cs" />
+    <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BodyWoundRenderer.cs" Link="Dismemberment\Classes\BloodStreams\BodyWoundRenderer.cs" />
+    <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BodyWoundProjection.cs" Link="Dismemberment\Classes\BloodStreams\BodyWoundProjection.cs" />
+    <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BodyWoundCameras.cs" Link="Dismemberment\Classes\BloodStreams\BodyWoundCameras.cs" />
+    <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\BloodStreams\BodyWoundVisibility.cs" Link="Dismemberment\Classes\BloodStreams\BodyWoundVisibility.cs" />
     <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\HeadWounds\ProceduralHeadWoundUnion.cs" Link="Rupture\Dismemberment\Classes\HeadWounds\ProceduralHeadWoundUnion.cs" />
     <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\HeadWounds\ProceduralHeadWoundGeometry.cs"
              Link="Rupture\Dismemberment\Classes\HeadWounds\ProceduralHeadWoundGeometry.cs" />

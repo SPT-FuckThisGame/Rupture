@@ -1,19 +1,30 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using UnityEditor;
 using UnityEngine;
 
 /// <summary>
-/// Builds <c>rupture-blood.bundle</c> (the procedural environment blood shader) in the fixture
-/// project that just verified it, reopens it, and writes a verification record that ties the
-/// bundle hash to the shader source hash.
+/// Builds <c>rupture-blood.bundle</c> (the environment blood and body wound shaders) in the fixture
+/// project that just verified the environment blood, reopens it, and writes a verification record
+/// that ties the bundle hash to the shader source hashes.
 /// </summary>
 public static class BuildRuptureBloodBundle
 {
-    private const string ShaderAssetPath = "Assets/Rupture/ProceduralBlood.shader";
-    private const string ShaderName = "Rupture/ProceduralBlood";
+    private static readonly string[] ShaderAssetPaths =
+    {
+        "Assets/Rupture/ProceduralBlood.shader", "Assets/Rupture/BodyWounds.shader", "Assets/Rupture/BodyWoundSheet.shader"
+    };
     private const string BundleFileName = "rupture-blood.bundle";
+
+    [Serializable]
+    private sealed class ShaderSource
+    {
+        public string name;
+        public string file;
+        public string sourceSha256;
+    }
 
     [Serializable]
     private sealed class Verification
@@ -22,22 +33,24 @@ public static class BuildRuptureBloodBundle
         public string sha256;
         public string unityVersion;
         public string verifiedUtc;
-        public string shader;
-        public string shaderSourceSha256;
+        public ShaderSource[] shaders;
     }
 
     public static void Build()
     {
-        var shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderAssetPath);
-        if (shader == null) throw new FileNotFoundException("Procedural blood shader was not found.", ShaderAssetPath);
-        if (ShaderUtil.ShaderHasError(shader)) throw new InvalidOperationException(ShaderName + " has compile errors.");
-
         string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+        ShaderSource[] sources = ShaderAssetPaths.Select(path =>
+        {
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(path);
+            if (shader == null) throw new FileNotFoundException("Blood shader was not found.", path);
+            if (ShaderUtil.ShaderHasError(shader)) throw new InvalidOperationException(shader.name + " has compile errors.");
+            return new ShaderSource { name = shader.name, file = Path.GetFileName(path), sourceSha256 = Sha256(File.ReadAllBytes(Path.Combine(projectRoot, path))) };
+        }).ToArray();
         string outputDirectory = Path.Combine(projectRoot, "AssetBundles");
         Directory.CreateDirectory(outputDirectory);
         AssetBundleManifest manifest = BuildPipeline.BuildAssetBundles(
             outputDirectory,
-            new[] { new AssetBundleBuild { assetBundleName = BundleFileName, assetNames = new[] { ShaderAssetPath } } },
+            new[] { new AssetBundleBuild { assetBundleName = BundleFileName, assetNames = ShaderAssetPaths } },
             BuildAssetBundleOptions.ForceRebuildAssetBundle | BuildAssetBundleOptions.ChunkBasedCompression,
             BuildTarget.StandaloneWindows64);
         string bundlePath = Path.Combine(outputDirectory, BundleFileName);
@@ -48,8 +61,9 @@ public static class BuildRuptureBloodBundle
         try
         {
             Shader[] shaders = bundle.LoadAllAssets<Shader>();
-            if (bundle.GetAllAssetNames().Length != 1 || shaders.Length != 1 || shaders[0] == null || shaders[0].name != ShaderName)
-                throw new InvalidDataException(BundleFileName + " must contain exactly " + ShaderName + ".");
+            string[] expected = sources.Select(source => source.name).ToArray();
+            if (bundle.GetAllAssetNames().Length != expected.Length || shaders.Length != expected.Length || shaders.Any(shader => shader == null || !expected.Contains(shader.name)))
+                throw new InvalidDataException(BundleFileName + " must contain exactly " + string.Join(", ", expected) + ".");
         }
         finally
         {
@@ -62,8 +76,7 @@ public static class BuildRuptureBloodBundle
             sha256 = Sha256(File.ReadAllBytes(bundlePath)),
             unityVersion = Application.unityVersion,
             verifiedUtc = DateTime.UtcNow.ToString("O"),
-            shader = ShaderName,
-            shaderSourceSha256 = Sha256(File.ReadAllBytes(Path.Combine(projectRoot, ShaderAssetPath)))
+            shaders = sources
         }, true));
         Debug.Log("Built and verified " + bundlePath);
     }

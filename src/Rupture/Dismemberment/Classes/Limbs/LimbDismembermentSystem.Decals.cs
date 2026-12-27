@@ -6,6 +6,7 @@ using Comfort.Common;
 using EFT;
 using Systems.Effects;
 using UnityEngine;
+using Rupture.Dismemberment.Classes.BloodStreams;
 
 namespace Rupture.Dismemberment.Classes.Limbs;
 
@@ -141,7 +142,7 @@ internal static partial class LimbDismembermentSystem
 						{
 							if (!TrySkinSample(bodySampleSource.BodyRenderer, bodySamples[bodyNext++],
 								out Vector3 point, out Vector3 normal)) continue;
-							effects.PlayerMeshesHit(bodyTargets,
+							BodyWoundSystem.PaintSplash(effects, bodyTargets,
 								point + normal * ProjectionStartOffset, -normal);
 							bodySubmitted++;
 							remaining--;
@@ -173,7 +174,7 @@ internal static partial class LimbDismembermentSystem
 								Vector3 normal = sample.Anchor.TransformDirection(sample.Normal).normalized;
 								Vector3 point = sample.Anchor.TransformPoint(sample.Point);
 								if (!IsFinite(point) || !IsFinite(normal)) continue;
-								effects.PlayerMeshesHit(gibTargets,
+								BodyWoundSystem.PaintSplash(effects, gibTargets,
 									point + normal * ProjectionStartOffset, -normal);
 								gibSubmitted++;
 							}
@@ -340,6 +341,7 @@ internal static partial class LimbDismembermentSystem
 		{
 			if (item?.GibRenderer == null || item.GibDecalTransfer != LimbDecalTransferResult.NoSourceTexture)
 				continue;
+			BodyWoundSystem.CopyWounds(item.Source.Native, item.GibRenderer);
 			item.GibDecalTransfer = LimbDecalTextureTransfer.CopyExisting(item.Source.Native, item.GibRenderer,
 				out string failure);
 			if (item.GibDecalTransfer == LimbDecalTransferResult.Unavailable)

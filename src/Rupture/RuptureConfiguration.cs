@@ -31,7 +31,9 @@ public static class RuptureConfiguration
 	public static ConfigEntry<bool> ExitWoundSpatter { get; private set; }
 	public static ConfigEntry<bool> EntryBackSpatter { get; private set; }
 	public static ConfigEntry<int> MaxDecals { get; private set; }
+	public static ConfigEntry<int> MaxBodyDecalResolution { get; private set; }
 	public static ConfigEntry<bool> ProceduralEnvironmentBlood { get; private set; }
+	public static ConfigEntry<bool> ProceduralBodyWounds { get; private set; }
 	public static ConfigEntry<int> EnvironmentBloodCapacity { get; private set; }
 	public static ConfigEntry<float> EnvironmentBloodDryTime { get; private set; }
 	public static ConfigEntry<int> BloodStressTestCount { get; private set; }
@@ -134,8 +136,16 @@ public static class RuptureConfiguration
 			"Capacity of EFT's static environment decal pool, which holds impact marks on static geometry and, while Procedural Environment Blood is off or unavailable, all blood decals. Impact marks on movable objects keep EFT's own pool size. Applied when the next world loads. Values below one use one decal.",
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
+		MaxBodyDecalResolution = config.Bind("Blood | Performance", "Maximum Body Decal Resolution", 512, new ConfigDescription(
+			"Largest size of the textures that hold blood and bullet holes on bodies, clothing and gear. EFT gives every painted mesh its own texture and creates 128 of them when a raid loads: about 32 MiB at 256, 128 MiB at 512 and 512 MiB at 1024, growing with every body hit. EFT itself uses 256; HollywoodFX's Wound Decals on Bodies raises it to 1024, and this setting overrides that. Lower values save video memory but make wound edges softer. It never raises the size. Applies from the next raid. Local setting: not synchronized.",
+			new AcceptableValueList<int>(256, 512, 1024),
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
 		ProceduralEnvironmentBlood = config.Bind("Blood | Performance", "Procedural Environment Blood", true, new ConfigDescription(
 			"Draws blood on floors and walls with Rupture's GPU stain shader instead of EFT's decal stamps: drops, growing pools that absorb later drips, runs on walls, exit-wound spatter, and drying over a few minutes. Each stain is one 64-byte GPU record instead of a decal stamp. When off, or when the shader is unavailable, EFT's blood decals are used. Turning it off removes the current stains. Local cosmetic setting: not synchronized, ignored on headless.",
+			null,
+			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 2 }));
+		ProceduralBodyWounds = config.Bind("Blood | Performance", "Procedural Body Wounds", true, new ConfigDescription(
+			"Draws bullet holes and blood on bodies, clothing and gear with Rupture's wound shader instead of EFT's painted textures: entry and exit wounds, dents with bared metal where a round hit armor, torn holes in packs and rigs, blood that soaks into cloth, runs down and dries. A wounded mesh costs about 0.15 MiB of video memory instead of a texture of its own. Meshes the shader cannot draw on, your own body in first person and blood soaking through clothing keep EFT's textures. Requires Blood Effects Enabled. When off, or when the shader is unavailable, EFT paints everything. Turning it off removes the wounds drawn so far. Local cosmetic setting: not synchronized, ignored on headless.",
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 2 }));
 		EnvironmentBloodCapacity = config.Bind("Blood | Performance", "Procedural Environment Blood Capacity", 32768, new ConfigDescription(

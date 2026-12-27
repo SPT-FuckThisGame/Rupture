@@ -16,12 +16,14 @@ internal static class BodyDecalRendering
 
     internal static bool CanPaint(Renderer renderer)
     {
+        if (!IsBodySurface(renderer)) return false;
+        return renderer is SkinnedMeshRenderer skin ? skin.sharedMesh != null : renderer.isVisible;
+    }
+
+    /// <summary>Whether the renderer is in use and has one of EFT's decal shaders, on screen or not.</summary>
+    internal static bool IsBodySurface(Renderer renderer)
+    {
         if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy) return false;
-        if (renderer is SkinnedMeshRenderer skin)
-        {
-            if (skin.sharedMesh == null) return false;
-        }
-        else if (!renderer.isVisible) return false;
         Material material = renderer.sharedMaterial;
         return material?.shader != null && IsDecalShader(material.shader);
     }

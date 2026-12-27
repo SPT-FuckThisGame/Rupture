@@ -15,7 +15,7 @@ namespace Rupture.Ragdolls.Classes
             CasingImpactSelection, CasingImpactExposure, CasingImpactCoverage, CasingQueueSubmit, CasingPosePublish, CasingAudio,
             CasingAudioSelection, CasingAudioSurface, CasingAudioPlayback, CasingAudioPick, CasingAudioBorrow, CasingAudioConfigure, CasingAudioStart,
             CasingAudioOcclusion, CasingAudioQueue, CasingCoverageRefresh,
-            BloodDecalEmit, BloodDecalUpload, BloodMeshBuild, BloodMeshUpload, BloodParcelSubmit, BloodHistory, BloodClothingSupply, BloodFlow, BloodImpactPrediction
+            BodyWounds, BloodDecalEmit, BloodDecalUpload, BloodMeshBuild, BloodMeshUpload, BloodParcelSubmit, BloodHistory, BloodClothingSupply, BloodFlow, BloodImpactPrediction
         }
         internal enum MainThreadWork
         {

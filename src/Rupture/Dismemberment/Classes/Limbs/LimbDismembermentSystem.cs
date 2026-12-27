@@ -1326,6 +1326,7 @@ internal static partial class LimbDismembermentSystem
 				item.DistalMesh = null;
 				item.DistalRenderer = null;
 				item.GibRenderer = renderer;
+				BodyWoundSystem.CopyWounds(item.Source.Native, renderer);
 				item.GibDecalTransfer = LimbDecalTextureTransfer.CopyExisting(item.Source.Native, renderer,
 					out string decalTransferFailure);
 				if (item.GibDecalTransfer == LimbDecalTransferResult.Unavailable)

@@ -1,8 +1,23 @@
 {
     "bundle": "rupture-blood.bundle",
-    "sha256": "DCFD28AFCC558C45D291D78DA79A33991991EFB100D2B999955AA19DA2C9DE79",
+    "sha256": "2483BFD62C244BC067743349D224206685F415862E5890AE4B563FEAEEADBF5D",
     "unityVersion": "2022.3.43f1",
-    "verifiedUtc": "2026-12-13T12:44:23.0366157Z",
-    "shader": "Rupture/ProceduralBlood",
-    "shaderSourceSha256": "B675C8C521E0173B7AE0A4E7DCC7FE16220DAC496F41212BE6AA5789479C84AA"
+    "verifiedUtc": "2026-12-27T21:56:14.3127087Z",
+    "shaders": [
+        {
+            "name": "Rupture/ProceduralBlood",
+            "file": "ProceduralBlood.shader",
+            "sourceSha256": "B675C8C521E0173B7AE0A4E7DCC7FE16220DAC496F41212BE6AA5789479C84AA"
+        },
+        {
+            "name": "Rupture/BodyWounds",
+            "file": "BodyWounds.shader",
+            "sourceSha256": "18CBE7E1CF372790618F03D2D9EF708F6E0B63E92CB67A206A10269244FD3601"
+        },
+        {
+            "name": "Hidden/Rupture/BodyWoundSheet",
+            "file": "BodyWoundSheet.shader",
+            "sourceSha256": "16002B5F27029AEBB053A121930F4D8337563161706717903700E11DE91810A1"
+        }
+    ]
 }

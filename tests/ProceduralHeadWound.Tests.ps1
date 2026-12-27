@@ -74,8 +74,7 @@ foreach ($needle in @('PaintVanillaBloodDecals(state.Lifetime,', 'GetBodyRendere
 }
 $headLifetime = Read-RepoFile "src\Rupture\Dismemberment\Classes\HeadWounds\HeadWoundLifetime.cs"
 foreach ($needle in @('CanAcceptNativeDecal(skin)', 'frame < 120', 'EDecalTextureType.Blood',
-	'transform.TransformPoint(entryLocal)', 'transform.TransformPoint(exitLocal)', 'PlayerMeshesHit(renderers',
-	'Use EFT''s untouched painter, default decal textures and default size.')) {
+	'transform.TransformPoint(entryLocal)', 'transform.TransformPoint(exitLocal)', 'BodyWoundSystem.PaintSplash(Singleton<Effects>.Instance, renderers')) {
 	Require-Text $headLifetime $needle "Head decals do not target the visible replacement with bounded moving-corpse projection: $needle"
 }
 foreach ($rejected in @('EnableCharacterBloodCoating', 'Blood Coating on Characters',

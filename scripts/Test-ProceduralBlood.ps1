@@ -19,7 +19,10 @@ foreach ($directory in @('Assets/Editor','Assets/Rupture/BloodStreams','ProjectS
 Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0","com.unity.modules.imageconversion":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0"}}'
 $sources = Join-Path $repo 'unity/RuptureWound/Assets'
-Copy-Item -LiteralPath (Join-Path $sources 'Rupture/ProceduralBlood.shader') -Destination (Join-Path $project 'Assets/Rupture') -Force
+# The body wound shaders ship in the same bundle; scripts/Test-BodyWounds.ps1 verifies them.
+foreach ($file in @('ProceduralBlood.shader','BodyWounds.shader','BodyWoundSheet.shader')) {
+    Copy-Item -LiteralPath (Join-Path $sources "Rupture/$file") -Destination (Join-Path $project 'Assets/Rupture') -Force
+}
 Copy-Item -LiteralPath (Join-Path $sources 'Editor/BuildRuptureBloodBundle.cs') -Destination (Join-Path $project 'Assets/Editor') -Force
 foreach ($file in @('BloodSplatRenderer.cs','BloodStainWriter.cs','ProceduralBloodPreview.cs','ProceduralBloodScene.cs','ProceduralBloodWindow.cs','ProceduralBloodVerification.cs','ProceduralBloodBenchmark.cs')) {
     Copy-Item -LiteralPath (Join-Path $sources "Rupture/BloodStreams/$file") -Destination (Join-Path $project 'Assets/Rupture/BloodStreams') -Force

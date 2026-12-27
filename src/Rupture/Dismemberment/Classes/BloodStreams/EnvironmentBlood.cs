@@ -163,12 +163,12 @@ internal static class EnvironmentBlood
             if (attached.Hdr == camera.allowHDR) return;
             Detach(camera, attached);
         }
-        else if (!Eligible(camera)) return;
+        else if (!IsEligible(camera)) return;
         Attach(camera);
     }
 
     /// <summary>EFT's own rule for static decals (<c>DeferredDecalRenderer.CanBeRendered</c>), minus its "has decals" test.</summary>
-    private static bool Eligible(Camera camera)
+    internal static bool IsEligible(Camera camera)
     {
         if (!camera.isActiveAndEnabled || camera.actualRenderingPath != RenderingPath.DeferredShading ||
             !EFTHardSettings.Instance.DEFERRED_DECALS_ENABLED) return false;

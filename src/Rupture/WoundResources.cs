@@ -12,7 +12,7 @@ internal static class WoundResources
     internal static string PluginRoot => Path.Combine(BepInEx.Paths.PluginPath, "rupture");
     /// <summary>Shipped bundles, loaded in order, with what is lost when one is missing.</summary>
     private static readonly string[] BundleNames = { "rupture-wound.bundle", "rupture-blood.bundle" };
-    private static readonly string[] BundleFeatures = { "procedural surfaces are", "procedural environment blood is" };
+    private static readonly string[] BundleFeatures = { "procedural surfaces are", "procedural blood on floors, walls and bodies is" };
     private static readonly Dictionary<string, Shader> Shaders = new Dictionary<string, Shader>();
     private static readonly Dictionary<string, ComputeShader> ComputeShaders = new Dictionary<string, ComputeShader>();
     private static readonly List<AssetBundle> Bundles = new List<AssetBundle>(2);

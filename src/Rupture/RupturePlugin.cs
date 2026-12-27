@@ -71,6 +71,8 @@ public class RupturePlugin : BaseUnityPlugin
 		new DecalCapacityPatch().Enable();
 		new DecalMeshIndexFormatPatch().Enable();
 		BodyDecalLodPatch.Install();
+		BodyDecalResolutionPatch.Install();
+		if (!MultiplayerRuntime.Current.IsHeadless) BodyWoundPaintPatch.Install();
 		new HeavyBleedingPatch().Enable();
 		new KillPatch().Enable();
 		new BodiesImpulsePatch().Enable();
@@ -237,6 +239,7 @@ public class RupturePlugin : BaseUnityPlugin
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.ShotImpacts, raidWorldActive)) ShotImpactProcessor.Update();
 			if (headCutsFirst) using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.HeadWounds, raidWorldActive)) HeadWoundSystem.Update();
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.Blood, raidWorldActive)) PulsatingBloodStreamSystem.Update();
+			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.BodyWounds, raidWorldActive)) BodyWoundSystem.Update();
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.FracturesUpdate, raidWorldActive)) FractureSystem.Update();
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.Coordinator, raidWorldActive)) RagdollCoordinator.Update();
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.ShadowUpdate, raidWorldActive)) ShadowRagdollWorld.Update(raidWorldActive, raidSimulationActive);
@@ -316,6 +319,7 @@ public class RupturePlugin : BaseUnityPlugin
 		KillWindowTrace.Reset();
 		HeadWoundSystem.Reset();
 		PulsatingBloodStreamSystem.Reset();
+		BodyWoundSystem.Reset();
 		FractureSystem.Reset();
 		RagdollCoordinator.Reset();
 		RagdollPhysicsDiagnostics.Reset();
@@ -331,10 +335,13 @@ public class RupturePlugin : BaseUnityPlugin
 		ResetRuntimeServices();
 		ExternalPhysicsBackendLoader.Shutdown();
 		EnvironmentBlood.Shutdown();
+		BodyWoundSystem.Shutdown();
 		WoundResources.Shutdown();
 		ImpactHooks.Shutdown();
 		Health.BotSeverHooks.Shutdown();
 		BodyDecalLodPatch.Shutdown();
+		BodyDecalResolutionPatch.Shutdown();
+		BodyWoundPaintPatch.Shutdown();
 		if (!MultiplayerRuntime.Current.IsHeadless) Casings.CasingHooks.Shutdown();
 		if (!MultiplayerRuntime.Current.IsHeadless) BloodDecalBatch.Shutdown();
 		MultiplayerRuntime.Shutdown();

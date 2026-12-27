@@ -63,6 +63,7 @@ internal static class Program
         LivingExplosionSeverTests.Run(assembly);
         StartupAbiTests.Run(assembly);
         BodyDecalLodTests.Run(assembly);
+        BodyWoundTests.Run(assembly);
         BleedingTests.Run(assembly, Bridge);
         FractureTests.Run(assembly);
 		ReliabilityBehaviorTests.Run(assembly);
