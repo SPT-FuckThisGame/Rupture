@@ -590,6 +590,7 @@ public sealed partial class ExternalPhysXRuntime
 		internal ExternalJoint[] Joints;
 		internal ExternalCasingFrame CasingFrame;
 		internal NativeApi.BodyState[] StepStates;
+		internal int StepBodies;
 		internal int PublishedBodies;
 		internal bool AwakeBodies;
 		internal long CommandVersion;
@@ -607,7 +608,7 @@ public sealed partial class ExternalPhysXRuntime
 			if (casingFrame != null) scene.CasingCommands(casingFrame);
 			long simulationStarted = casingFrame != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 			Phase = "native simulation and body readback";
-			StepStates = scene.Step(DeltaTime, StepCount, out PublishedBodies, out AwakeBodies);
+			StepStates = scene.Step(DeltaTime, StepCount, out StepBodies, out PublishedBodies, out AwakeBodies);
 			if (casingFrame != null) casingFrame.SimulationMilliseconds = (System.Diagnostics.Stopwatch.GetTimestamp() - simulationStarted) * 1000d / System.Diagnostics.Stopwatch.Frequency;
 			if (casingFrame != null) Phase = "casing readback";
 			if (casingFrame != null) scene.ReadCasings(casingFrame);
@@ -626,6 +627,7 @@ public sealed partial class ExternalPhysXRuntime
 			Joints = null;
 			CasingFrame = null;
 			StepStates = null;
+			StepBodies = 0;
 			PublishedBodies = 0;
 			AwakeBodies = false;
 			CommandVersion = 0;

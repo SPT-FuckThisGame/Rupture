@@ -247,21 +247,22 @@ internal sealed class NativeScene : IDisposable
 	private NativeApi.BodyState[] _bodyStates = Array.Empty<NativeApi.BodyState>();
 	private readonly BodyStatePublication _publication = new BodyStatePublication();
 	/// <summary>Runs <paramref name="stepCount"/> fixed substeps of <paramref name="stepSeconds"/> in one native call and reads the body states back once.</summary>
-	internal NativeApi.BodyState[] Step(float stepSeconds, int stepCount, out int published, out bool awake)
+	/// <returns>A buffer of which only the first <paramref name="published"/> of <paramref name="bodies"/> states are to be applied.</returns>
+	internal NativeApi.BodyState[] Step(float stepSeconds, int stepCount, out int bodies, out int published, out bool awake)
 	{
 		// Exactly one step is in flight. CompleteStep consumes this array before
-		// the next submission, so stable populations can reuse their publication.
+		// the next submission, so every step reuses it; it only ever grows.
 		while (true)
 		{
 			int result = _api.Step(_handle, stepSeconds, (uint)stepCount, _bodyStates, (uint)_bodyStates.Length, out uint written);
 			if (result == NativeApi.BufferTooSmall)
 			{
-				Array.Resize(ref _bodyStates, checked((int)written));
+				_bodyStates = new NativeApi.BodyState[Math.Max(checked((int)written), _bodyStates.Length * 2)];
 				continue;
 			}
 			_api.Check(result, "rptpx_step");
-			if (written != _bodyStates.Length) Array.Resize(ref _bodyStates, checked((int)written));
-			published = _publication.Filter(_bodyStates, out awake);
+			bodies = checked((int)written);
+			published = _publication.Filter(_bodyStates.AsSpan(0, bodies), out awake);
 			return _bodyStates;
 		}
 	}

@@ -421,7 +421,7 @@ internal sealed class RagdollRigSimulation : IDisposable
 
     internal void Step()
     {
-        NativeApi.BodyState[] states = _scene.Step(StepSeconds, 1, out _, out _);
+        NativeApi.BodyState[] states = _scene.Step(StepSeconds, 1, out _, out _, out _);
         bool sleeping = true;
         foreach (NativeApi.BodyState state in states)
         {

@@ -873,7 +873,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		_completedCasingFrame = work.CasingFrame;
 		_completedSequence = work.Sequence;
 		result = new ExternalStepResult(true, false, work.Stopwatch.Elapsed.TotalMilliseconds, mainWait, wasReady, work.Sequence,
-			work.PublishedBodies, (work.StepStates?.Length ?? 0) - work.PublishedBodies);
+			work.PublishedBodies, work.StepBodies - work.PublishedBodies);
 		return true;
 	}
 

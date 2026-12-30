@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Rupture.PhysXBackend;
@@ -7,7 +8,7 @@ namespace Rupture.PhysXBackend;
 internal sealed class BodyStatePublication
 {
     private readonly Dictionary<ulong, NativeApi.BodyState> _sleeping = new Dictionary<ulong, NativeApi.BodyState>();
-    internal int Filter(NativeApi.BodyState[] states, out bool awake)
+    internal int Filter(Span<NativeApi.BodyState> states, out bool awake)
     {
         int count = 0; awake = false;
         for (int i = 0; i < states.Length; i++)

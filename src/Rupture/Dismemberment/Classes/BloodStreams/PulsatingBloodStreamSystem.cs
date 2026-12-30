@@ -250,6 +250,20 @@ internal static partial class PulsatingBloodStreamSystem
 		return LivingWounds.ContainsKey((player.ProfileId, part, kind));
 	}
 
+	/// <summary>Whether the player has light bleeding wounds and no heavy one.</summary>
+	internal static bool HasOnlyLightWounds(Player player)
+	{
+		if (LivingWounds.Count == 0) return false;
+		string profileId = player.ProfileId; // copies the string on every read
+		bool light = false;
+		for (int part = 0; part < 7; part++)
+		{
+			if (LivingWounds.ContainsKey((profileId, (EBodyPart)part, BloodStreamTriggerKind.HeavyWound))) return false;
+			light |= LivingWounds.ContainsKey((profileId, (EBodyPart)part, BloodStreamTriggerKind.LightWound));
+		}
+		return light;
+	}
+
 	/// <summary>Whether one of the player's streams is rendered this frame, and so drops its own blood.</summary>
 	internal static bool HasRenderedStream(Player player)
 	{

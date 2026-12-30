@@ -532,7 +532,7 @@ public static class RagdollRigRuntimeTests
                 ulong heavyActor = scene.CreateActor(ActorSnapshot.CaptureBody(heavy, new[] { heavy.GetComponent<Collider>() }, 1, false, 23, 1,
                     Rupture.Ragdolls.External.ExternalCollisionProfile.EnvironmentOnly)).Handle;
                 scene.CreateJoint(JointSnapshot.Capture(joint, lightActor, heavyActor));
-                foreach (NativeApi.BodyState state in scene.Step(RagdollRigSimulation.StepSeconds, 1, out _, out _))
+                foreach (NativeApi.BodyState state in scene.Step(RagdollRigSimulation.StepSeconds, 1, out _, out _, out _))
                     if (state.Actor == heavyActor) return state.LinearVelocity.X;
                 return float.NaN;
             }

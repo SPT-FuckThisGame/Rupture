@@ -716,7 +716,7 @@ internal static class BloodTracks
         for (int i = 0; i < players.Count; i++)
         {
             Player player = players[i];
-            if (player == null || !LightBleeding(player)) continue;
+            if (player == null || !PulsatingBloodStreamSystem.HasOnlyLightWounds(player)) continue;
             int slot = FindLightBleeder(player);
             if (slot < 0)
             {
@@ -737,17 +737,6 @@ internal static class BloodTracks
         }
         for (int i = 0; i < LightBleeders.Length; i++)
             if (LightBleeders[i].Player != null && LightBleeders[i].Scan != scan) LightBleeders[i] = default;
-    }
-
-    private static bool LightBleeding(Player player)
-    {
-        bool light = false;
-        for (int part = 0; part < 7; part++)
-        {
-            if (PulsatingBloodStreamSystem.HasLivingWound(player, (EBodyPart)part, BloodStreamTriggerKind.HeavyWound)) return false;
-            light |= PulsatingBloodStreamSystem.HasLivingWound(player, (EBodyPart)part, BloodStreamTriggerKind.LightWound);
-        }
-        return light;
     }
 
     private static int FindLightBleeder(Player player)
