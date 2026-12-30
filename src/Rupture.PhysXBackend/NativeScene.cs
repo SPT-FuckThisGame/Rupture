@@ -1128,14 +1128,18 @@ internal sealed class EnvironmentShape
 	private NativeActor _actor;
 	private int _index;
 	internal readonly Collider Collider;
+	// Kept because reading Collider.gameObject creates a new wrapper, and the audit asks for dozens per frame.
+	private readonly GameObject _object;
 	internal readonly int ColliderId;
 	internal bool LastEnabled;
+	internal bool ColliderActive => Collider != null && Collider.enabled && _object.activeInHierarchy;
 	internal ulong NativeHandle => _index < _actor.ShapeHandles.Count ? _actor.ShapeHandles[_index] : 0;
 	internal EnvironmentShape(ShapeSnapshot snapshot, NativeActor actor, int index)
 	{
 		_actor = actor;
 		_index = index;
 		Collider = snapshot.Collider;
+		_object = Collider != null ? Collider.gameObject : null;
 		ColliderId = snapshot.ColliderId;
 		LastEnabled = snapshot.Enabled;
 	}

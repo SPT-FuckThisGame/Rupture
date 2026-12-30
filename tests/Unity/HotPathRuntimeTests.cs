@@ -99,7 +99,7 @@ public static class HotPathRuntimeTests
             var impact = new CasingImpact { Start = Point(), End = Point(), Kind = (uint)(sample % 3), Radius = (float)random.NextDouble() * 3 };
             if (sample % 7 == 0) impact.End = impact.Start;
             var query = new CasingImpactQuery(impact);
-            bool box = query.TryCellBounds(4096, out Vector3Int min, out Vector3Int max); if (box) bounded++;
+            bool box = query.TryCellBounds(4096, out GridCell min, out GridCell max); if (box) bounded++;
             for (int x = -12; x <= 12; x++) for (int y = -12; y <= 12; y++) for (int z = -12; z <= 12; z++)
             {
                 Vector3 position = new Vector3(x + .5f, y + .5f, z + .5f);
@@ -108,7 +108,7 @@ public static class HotPathRuntimeTests
                 bool expected = impact.Kind == 0 ? (position - (impact.Start + segment * t)).sqrMagnitude < 1f :
                     (position - impact.Start).sqrMagnitude <= (impact.Radius + 1) * (impact.Radius + 1);
                 if (expected != query.MayReach(position, 1)) throw new Exception("Impact reach changed");
-                if (expected && box && (x < min.x || x > max.x || y < min.y || y > max.y || z < min.z || z > max.z))
+                if (expected && box && (x < min.X || x > max.X || y < min.Y || y > max.Y || z < min.Z || z > max.Z))
                     throw new Exception("Spatial query dropped an occupied cell");
             }
         }

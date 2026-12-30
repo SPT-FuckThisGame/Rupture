@@ -7,6 +7,7 @@ using EFT;
 using Il2CppSystems.Effects;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Rupture.Casings;
 using Rupture.Dismemberment.Classes.Limbs;
 using Rupture.Dismemberment.Classes.Packets;
 using Rupture.Ragdolls.Classes;
@@ -403,7 +404,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
             for (int i = 0; i < wound.Source.Posed.Length; i++) { float distance = (wound.Source.Posed[i] - point).sqrMagnitude; if (distance < nearest) { nearest = distance; seed = i; } }
             if (seed < 0) throw new InvalidOperationException("wound does not reach the selected garment surface");
             var field = new ClothingSoakField(wound.Source.Topology); field.SeedPatch(seed, wound.Source.Posed, 0.018f); wound.Seed = field.Saturation;
-            var cells = new Dictionary<(string, Vector3Int), List<int>>();
+            var cells = new Dictionary<(string, GridCell), List<int>>();
             for (int i = 0; i < wound.Source.Posed.Length; i++)
             { var key = (wound.Source.DominantBone(i), Cell(wound.Source.Posed[i])); if (!cells.TryGetValue(key, out var vertices)) cells.Add(key, vertices = new List<int>()); vertices.Add(i); }
             foreach (var target in wound.Targets)
@@ -412,10 +413,10 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
                 target.Pose(); int mapped = 0;
                 for (int v = 0; v < target.Map.Length; v++)
                 {
-                    int match = -1; float distance = CellSize * CellSize; Vector3Int cell = Cell(target.Posed[v]); string bone = target.DominantBone(v);
+                    int match = -1; float distance = CellSize * CellSize; GridCell cell = Cell(target.Posed[v]); string bone = target.DominantBone(v);
                     for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
                     {
-                        if (!cells.TryGetValue((bone, cell + new Vector3Int(x, y, z)), out var candidates)) continue;
+                        if (!cells.TryGetValue((bone, new GridCell(cell.X + x, cell.Y + y, cell.Z + z)), out var candidates)) continue;
                         foreach (int candidate in candidates)
                         {
                             float d = (target.Posed[v] - wound.Source.Posed[candidate]).sqrMagnitude;
@@ -429,7 +430,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
         }
         private static bool Compatible(SkinnedMeshRenderer skin) => skin.sharedMesh != null && skin.sharedMaterial?.shader != null &&
             skin.sharedMaterial.shader.name.IndexOf("_Decal", StringComparison.Ordinal) >= 0;
-        private static Vector3Int Cell(Vector3 p) => new Vector3Int(Mathf.FloorToInt(p.x / CellSize), Mathf.FloorToInt(p.y / CellSize), Mathf.FloorToInt(p.z / CellSize));
+        private static GridCell Cell(Vector3 p) => GridCell.Containing(p / CellSize);
         private static RenderTexture Scratch(RenderTexture destination)
         {
             foreach (var texture in ScratchTargets)

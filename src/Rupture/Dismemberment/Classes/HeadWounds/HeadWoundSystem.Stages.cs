@@ -11,7 +11,6 @@ namespace Rupture.Dismemberment.Classes.HeadWounds;
 
 internal static partial class HeadWoundSystem
 {
-    private static readonly string[] HeadStageMarkers = Enum.GetNames(typeof(HeadStage)).Select(s => "RPT.HeadWound." + s).ToArray();
     private static bool _warmResourcesPending;
     private static long _warmResourceTicks, _warmResourceMaxTicks;
     private static int _warmResourceCalls;
@@ -27,7 +26,6 @@ internal static partial class HeadWoundSystem
     {
         if (!_warmResourcesPending || MultiplayerRuntime.Current.IsHeadless || !FrameWorkBudget.CanRunStage) return;
         long started = Stopwatch.GetTimestamp();
-        UnityEngine.Profiling.Profiler.BeginSample(HeadStageMarkers[(int)HeadStage.Resources]);
         try
         {
             if (HeadWoundMaterialProvider.TryGet(out _, out _)) _warmResourcesPending = false;
@@ -39,7 +37,6 @@ internal static partial class HeadWoundSystem
             _warmResourceMaxTicks = Math.Max(_warmResourceMaxTicks, ticks);
             _warmResourceCalls++;
             FrameWorkBudget.RecordStage(ticks);
-            UnityEngine.Profiling.Profiler.EndSample();
             if (RupturePlugin.Log.IsDebugEnabled && !_warmResourcesPending)
                 RupturePlugin.Log.LogInfo($"RPT head wound resource warmup: totalMainMs={_warmResourceTicks * 1000d / Stopwatch.Frequency:F3}, maxAtomicMainMs={_warmResourceMaxTicks * 1000d / Stopwatch.Frequency:F3}, calls={_warmResourceCalls}.");
             if (RupturePlugin.Log.IsDebugEnabled && ticks * 1000d / Stopwatch.Frequency > FrameWorkBudget.BudgetMilliseconds)
@@ -61,7 +58,6 @@ internal static partial class HeadWoundSystem
             // Pending jobs are polled without a stage, allocation or worker wait.
             if (stage == HeadStage.WaitForGeometry && !build.Job.Completed) return ApplyResult.Waiting;
             long started = Stopwatch.GetTimestamp();
-            UnityEngine.Profiling.Profiler.BeginSample(HeadStageMarkers[(int)stage]);
             ApplyResult result;
             try { result = TryApply(work, key, out failure); }
             finally
@@ -72,7 +68,6 @@ internal static partial class HeadWoundSystem
                 work.StageMaxTicks[(int)stage] = Math.Max(work.StageMaxTicks[(int)stage], ticks);
                 work.StageCalls[(int)stage]++;
                 if (stage >= HeadStage.Select && stage <= HeadStage.Enqueue) build.CaptureMilliseconds += ticks * 1000d / Stopwatch.Frequency;
-                UnityEngine.Profiling.Profiler.EndSample();
                 if (RupturePlugin.Log.IsDebugEnabled && ticks * 1000d / Stopwatch.Frequency > FrameWorkBudget.BudgetMilliseconds)
                     RupturePlugin.Log.LogInfo($"RPT head wound budget overrun: stage={stage}, atomicMainMs={ticks * 1000d / Stopwatch.Frequency:F3}, budgetMs={FrameWorkBudget.BudgetMilliseconds:F3}.");
             }

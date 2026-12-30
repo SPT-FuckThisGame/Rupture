@@ -8,7 +8,7 @@ foreach ($directory in @('Assets/Casings','ProjectSettings','Packages')) {
 }
 Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}'
-foreach ($source in @('src/Rupture/Casings/CasingWorld.cs','src/Rupture/Casings/CasingGeometry.cs','src/Rupture/Casings/CasingImpactQuery.cs',
+foreach ($source in @('src/Rupture/Casings/CasingWorld.cs','src/Rupture/Casings/CasingGeometry.cs','src/Rupture/Casings/CasingImpactQuery.cs','src/Rupture/Casings/GridCell.cs',
     'src/Rupture/Ragdolls/External/ExternalCasingContracts.cs','src/Rupture/Ragdolls/External/ExternalEnvironmentPrefetchContracts.cs','src/Rupture/ObjectLifetime.cs','tests/Unity/MainThreadTracingFixture.cs','tests/Unity/InteropFixture.cs','tests/Unity/CasingRuntimeTests.cs')) {
     $content = Get-Content -LiteralPath (Join-Path $repo $source) -Raw
     $content = $content.Replace('.GetInstanceID()', '.GetEntityId().GetHashCode()')

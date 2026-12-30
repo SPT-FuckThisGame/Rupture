@@ -54,8 +54,8 @@ internal sealed class CasingWorld
         internal Rigidbody[] Bodies = Array.Empty<Rigidbody>();
         internal bool[] BodyKinematic, BodyCollisions;
         internal Vector3[] BodyVelocity, BodySpin;
-        internal readonly HashSet<Vector3Int> Coverage = new HashSet<Vector3Int>();
-        internal readonly HashSet<Vector3Int> DesiredCoverage = new HashSet<Vector3Int>();
+        internal readonly HashSet<GridCell> Coverage = new HashSet<GridCell>();
+        internal readonly HashSet<GridCell> DesiredCoverage = new HashSet<GridCell>();
     }
     /// <summary>One consumer's hold on a metre-cell environment region, see <see cref="AcquireCell"/>.</summary>
     private class Support
@@ -134,15 +134,15 @@ internal sealed class CasingWorld
     private readonly WrapperMap<AmmoPoolObject, Entry> _byVisual = new WrapperMap<AmmoPoolObject, Entry>();
     private readonly LinkedList<Entry> _order = new LinkedList<Entry>();
     private readonly Dictionary<(string, Vector3), CasingDescriptor> _geometry = new Dictionary<(string, Vector3), CasingDescriptor>();
-    private readonly Dictionary<Vector3Int, Cell> _cells = new Dictionary<Vector3Int, Cell>();
+    private readonly Dictionary<GridCell, Cell> _cells = new Dictionary<GridCell, Cell>();
     private readonly List<ulong> _removes = new List<ulong>();
     private readonly List<PendingImpact> _impacts = new List<PendingImpact>();
     private readonly List<Entry> _pending = new List<Entry>();
     private readonly List<Entry> _moving = new List<Entry>();
-    private readonly List<Vector3Int> _cellScratch = new List<Vector3Int>();
+    private readonly List<GridCell> _cellScratch = new List<GridCell>();
     private readonly HashSet<Entry> _affected = new HashSet<Entry>();
-    private readonly Dictionary<Vector3Int, ExposureCell> _exposureCells = new Dictionary<Vector3Int, ExposureCell>();
-    private readonly List<Vector3Int> _exposureScratch = new List<Vector3Int>();
+    private readonly Dictionary<GridCell, ExposureCell> _exposureCells = new Dictionary<GridCell, ExposureCell>();
+    private readonly List<GridCell> _exposureScratch = new List<GridCell>();
     private readonly List<CasingContact> _audible = new List<CasingContact>(512);
     /// <summary>Casings the latest completed frame published; <see cref="Present"/> draws them between their previous and latest pose.</summary>
     private List<Entry> _presenting = new List<Entry>();
@@ -425,12 +425,12 @@ internal sealed class CasingWorld
                     ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingImpactCells, _cells.Count);
                     _affected.Clear();
                     var query = new CasingImpactQuery(impact);
-                    if (query.TryCellBounds(_cells.Count, out Vector3Int min, out Vector3Int max))
+                    if (query.TryCellBounds(_cells.Count, out GridCell min, out GridCell max))
                     {
                         long visits = 0;
-                        for (int x = min.x; x <= max.x; x++) for (int y = min.y; y <= max.y; y++) for (int z = min.z; z <= max.z; z++)
+                        for (int x = min.X; x <= max.X; x++) for (int y = min.Y; y <= max.Y; y++) for (int z = min.Z; z <= max.Z; z++)
                         {
-                            visits++; var key = new Vector3Int(x, y, z);
+                            visits++; var key = new GridCell(x, y, z);
                             if (_cells.TryGetValue(key, out Cell cell)) CollectAffected(query, key, cell);
                         }
                         ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingImpactQueries, visits);
@@ -478,9 +478,9 @@ internal sealed class CasingWorld
             RupturePlugin.Log.LogInfo($"RPT casings: retained={_order.Count}, retiring={_retiring.Count}, cells={_cells.Count}, exposure={_exposureCells.Count}, admitted={_admitted}, evicted={_evicted}, fallbacks={_fallbacks}, syncPending={_syncPending}, syncDirect={_syncDirect}, held={_holds}, areaRequests={_areaRequests}, prefetch={_prefetch != null && !_prefetchFaulted}, poses={_poses}, sounds={_sounds}, audioDropped={_audioDropped}, mainMs={_mainMs:F3}, posesMs={_poseMs:F3}, audioMs={_audioMs:F3}, commandsMs={_commandMs:F3}, sharedSceneMs={_simulationMs:F3}, readMs={_readMs:F3}.");
         }
     }
-    private void CollectAffected(CasingImpactQuery query, Vector3Int key, Cell cell)
+    private void CollectAffected(CasingImpactQuery query, GridCell key, Cell cell)
     {
-        if (!query.MayReach((Vector3)key + Vector3.one * .5f, 1f)) return;
+        if (!query.MayReach(key.Center, 1f)) return;
         ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingImpactCandidates, cell.Owners.Count);
         foreach (Entry candidate in cell.Owners)
             if (candidate.Submitted && query.MayReach(candidate.Position)) _affected.Add(candidate);
@@ -563,8 +563,8 @@ internal sealed class CasingWorld
         bool covered = CoverSegment(entry, position, urgentEnd, true);
         covered &= CoverSegment(entry, urgentEnd, end, false);
         _cellScratch.Clear();
-        foreach (Vector3Int key in entry.Coverage) if (!entry.DesiredCoverage.Contains(key)) _cellScratch.Add(key);
-        foreach (Vector3Int key in _cellScratch) { DropCell(key, entry); entry.Coverage.Remove(key); }
+        foreach (GridCell key in entry.Coverage) if (!entry.DesiredCoverage.Contains(key)) _cellScratch.Add(key);
+        foreach (GridCell key in _cellScratch) { DropCell(key, entry); entry.Coverage.Remove(key); }
         return covered;
     }
     /// <summary>Seconds of travel that must be bound before a step of <paramref name="delta"/> seconds is submitted.</summary>
@@ -578,7 +578,7 @@ internal sealed class CasingWorld
         for (int i = 0; i <= samples; i++)
         {
             Vector3 point = Vector3.Lerp(from, to, (float)i / samples);
-            Vector3Int key = new Vector3Int(Mathf.FloorToInt(point.x), Mathf.FloorToInt(point.y), Mathf.FloorToInt(point.z));
+            GridCell key = GridCell.Containing(point);
             if (!entry.DesiredCoverage.Add(key)) continue;
             if (!_cells.TryGetValue(key, out Cell cell))
             {
@@ -598,7 +598,7 @@ internal sealed class CasingWorld
     /// unavailable asynchronous path uses the synchronous capture as before.
     /// </summary>
     /// <returns>False while the caller must hold; true when the cell is bound or may stay pending.</returns>
-    private bool AcquireCell(Vector3Int key, Support cell, bool urgent, bool mayHold, ref float heldSince)
+    private bool AcquireCell(GridCell key, Support cell, bool urgent, bool mayHold, ref float heldSince)
     {
         float now = Time.realtimeSinceStartup;
         if (cell.Bound && now - cell.Refreshed <= CellRefreshSeconds)
@@ -606,7 +606,7 @@ internal sealed class CasingWorld
             ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingCoverageReused, 1);
             return true;
         }
-        Vector3 center = (Vector3)key + Vector3.one * .5f;
+        Vector3 center = key.Center;
         ExternalEnvironmentPrefetchState state = ExternalEnvironmentPrefetchState.Failed;
         if (_prefetch != null && !_prefetchFaulted)
         {
@@ -653,7 +653,7 @@ internal sealed class CasingWorld
         cell.Bound = true; cell.Refreshed = now;
         return true;
     }
-    private void DropCell(Vector3Int key, Entry entry)
+    private void DropCell(GridCell key, Entry entry)
     {
         if (!_cells.TryGetValue(key, out Cell cell)) return;
         cell.Owners.Remove(entry);
@@ -671,7 +671,7 @@ internal sealed class CasingWorld
         for (int index = 0; index <= count; index++)
         {
             Vector3 point = Vector3.Lerp(origin, target, (float)index / count);
-            var key = new Vector3Int(Mathf.FloorToInt(point.x), Mathf.FloorToInt(point.y), Mathf.FloorToInt(point.z));
+            GridCell key = GridCell.Containing(point);
             if (!_exposureCells.TryGetValue(key, out ExposureCell cell))
             {
                 cell = new ExposureCell { Consumer = NextCellConsumer() };
@@ -687,9 +687,9 @@ internal sealed class CasingWorld
         if (_exposureCells.Count == 0) return;
         float now = Time.realtimeSinceStartup;
         _exposureScratch.Clear();
-        foreach (KeyValuePair<Vector3Int, ExposureCell> pair in _exposureCells)
+        foreach (KeyValuePair<GridCell, ExposureCell> pair in _exposureCells)
             if (now - pair.Value.LastUsed > ExposureRetentionSeconds) _exposureScratch.Add(pair.Key);
-        foreach (Vector3Int key in _exposureScratch)
+        foreach (GridCell key in _exposureScratch)
         {
             runtime.ReleaseEnvironment(_exposureCells[key].Consumer);
             _exposureCells.Remove(key);
@@ -783,7 +783,7 @@ internal sealed class CasingWorld
         if (!entry.Sleeping) _awake--;
         _order.Remove(entry.Node);
         if (entry.Submitted) _removes.Add(entry.Id);
-        foreach (Vector3Int key in entry.Coverage) DropCell(key, entry);
+        foreach (GridCell key in entry.Coverage) DropCell(key, entry);
         entry.Coverage.Clear();
         if (entry.Submitted && entry.Visual != null)
         {

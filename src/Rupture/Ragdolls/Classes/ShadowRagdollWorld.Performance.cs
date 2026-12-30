@@ -48,13 +48,20 @@ internal static partial class ShadowRagdollWorld
 
 	private static readonly TimingMetric[] MainThreadStageTimings = CreateMainThreadStageTimings();
 	private static readonly string[] MainThreadStageNames = Enum.GetNames(typeof(MainThreadStage));
-	private static readonly string[] MainThreadMarkerNames = CreateMainThreadMarkerNames();
+	/// <summary>
+	/// Bytes allocated on the game's own heap so far, or 0 when unknown. Only a measuring tool sets it, which also turns
+	/// collection on: the counter sits at an address that changes with every game build. Other game threads add to it too.
+	/// </summary>
+	internal static Func<long> EngineHeapCounter;
+	private struct StageBytes { internal long Clr, Engine; }
+	private static readonly StageBytes[] MainThreadStageBytes = new StageBytes[(int)MainThreadStage.Count];
 	private static int _mainThreadTimingGeneration;
 	private static int _performanceReportPending;
 	private static Exception _performanceReportFailure;
 	private sealed class PerformanceReport
 	{
 		internal readonly TimingMetric[] Stages = CreateMainThreadStageTimings();
+		internal readonly StageBytes[] Bytes = new StageBytes[(int)MainThreadStage.Count];
 		internal readonly TimingMetric[] Callbacks = new TimingMetric[12];
 		internal readonly TimingMetric Wait = new TimingMetric(1000);
 		internal readonly long[] Work = new long[(int)MainThreadWork.Count];
@@ -71,13 +78,6 @@ internal static partial class ShadowRagdollWorld
 		var metrics = new TimingMetric[(int)MainThreadStage.Count];
 		for (int index = 0; index < metrics.Length; index++) metrics[index] = new TimingMetric();
 		return metrics;
-	}
-
-	private static string[] CreateMainThreadMarkerNames()
-	{
-		var names = new string[(int)MainThreadStage.Count];
-		for (int index = 0; index < names.Length; index++) names[index] = "RPT.MainThread." + (MainThreadStage)index;
-		return names;
 	}
 
 	private static int _frameWorstFrame = -1;
@@ -120,28 +120,27 @@ internal static partial class ShadowRagdollWorld
 	internal readonly struct MainThreadTrace : IDisposable
 	{
 		private readonly MainThreadStage _stage;
-		private readonly long _started;
+		private readonly long _started, _clrBytes, _engineBytes;
 		private readonly int _generation;
 		internal MainThreadTrace(MainThreadStage stage)
 		{
 			_stage = stage;
 			_generation = _mainThreadTimingGeneration;
-			UnityEngine.Profiling.Profiler.BeginSample(MainThreadMarkerNames[(int)stage]);
+			_clrBytes = GC.GetAllocatedBytesForCurrentThread();
+			_engineBytes = EngineHeapCounter?.Invoke() ?? 0L;
 			_started = Stopwatch.GetTimestamp();
 		}
 		public void Dispose()
 		{
 			if (_started == 0L) return;
-			try
-			{
-				if (_generation == _mainThreadTimingGeneration)
-				{
-					double milliseconds = (Stopwatch.GetTimestamp() - _started) * 1000d / Stopwatch.Frequency;
-					MainThreadStageTimings[(int)_stage].Record(milliseconds);
-					RecordFrameStage(_stage, milliseconds);
-				}
-			}
-			finally { UnityEngine.Profiling.Profiler.EndSample(); }
+			if (_generation != _mainThreadTimingGeneration) return;
+			double milliseconds = (Stopwatch.GetTimestamp() - _started) * 1000d / Stopwatch.Frequency;
+			ref StageBytes bytes = ref MainThreadStageBytes[(int)_stage];
+			bytes.Clr += GC.GetAllocatedBytesForCurrentThread() - _clrBytes;
+			// Zero at the start means the counter was installed while the stage ran.
+			if (_engineBytes != 0L && EngineHeapCounter != null) bytes.Engine += EngineHeapCounter() - _engineBytes;
+			MainThreadStageTimings[(int)_stage].Record(milliseconds);
+			RecordFrameStage(_stage, milliseconds);
 		}
 	}
 
@@ -155,6 +154,7 @@ internal static partial class ShadowRagdollWorld
 		_frameWorstMilliseconds = 0d;
 		foreach (TimingMetric metric in MainThreadStageTimings) metric.Reset();
 		Array.Clear(MainThreadWorkCounts, 0, MainThreadWorkCounts.Length);
+		Array.Clear(MainThreadStageBytes, 0, MainThreadStageBytes.Length);
 	}
 
 	private static void LogMainThreadStageTimings()
@@ -170,6 +170,7 @@ internal static partial class ShadowRagdollWorld
 			Report.Sink = RupturePlugin.Log;
 			for (int i = 0; i < MainThreadStageTimings.Length; i++) MainThreadStageTimings[i].CopyTo(Report.Stages[i]);
 			Array.Copy(MainThreadWorkCounts, Report.Work, MainThreadWorkCounts.Length);
+			Array.Copy(MainThreadStageBytes, Report.Bytes, MainThreadStageBytes.Length);
 			Report.Physics = CapturePerformanceStatus(Report.Callbacks, Report.Wait);
 			if (!ThreadPool.QueueUserWorkItem(WritePerformanceReport)) Interlocked.Exchange(ref _performanceReportPending, 0);
 		}
@@ -191,7 +192,7 @@ internal static partial class ShadowRagdollWorld
 		LogStageRange("Blood rendering detail", MainThreadStage.BloodDecalEmit, MainThreadStage.BloodParcelSubmit);
 		LogStageRange("Blood emitter detail", MainThreadStage.BloodHistory, MainThreadStage.BloodImpactPrediction);
 		LogStageRange("ShotImpacts children", MainThreadStage.ShotHeadWound, MainThreadStage.ShotLog);
-		var work = new StringBuilder("RPT main thread work: traceSchema=13; optimization=coarse-soaking-sleep-aware-physics-4hz-roots; diagnosticFormatting=worker; countsSinceReset; updateFrames=");
+		var work = new StringBuilder("RPT main thread work: traceSchema=14; optimization=coarse-soaking-sleep-aware-physics-4hz-roots; diagnosticFormatting=worker; countsSinceReset; updateFrames=");
 		work.Append(Report.Frames);
 		for (int index = 0; index < Report.Work.Length; index++)
 			work.Append(", ").Append(MainThreadWorkNames[index]).Append('=').Append(Report.Work[index]);
@@ -210,7 +211,7 @@ internal static partial class ShadowRagdollWorld
 	private static void LogStageRange(string group, MainThreadStage first, MainThreadStage last)
 	{
 		var text = new StringBuilder("RPT main thread stages: ");
-		text.Append(group).Append("; inclusive ms/call=last/avgSinceReset/avgRecent512/p99Recent512/maxSinceReset; callsSinceReset; extra=totalMsSinceReset,avgMsPerUpdateFrame; updateFrames=")
+		text.Append(group).Append("; inclusive ms/call=last/avgSinceReset/avgRecent512/p99Recent512/maxSinceReset; callsSinceReset; extra=totalMsSinceReset,avgMsPerUpdateFrame,clrBytesSinceReset,engineBytesSinceReset; updateFrames=")
 			.Append(Report.Frames).Append("; ");
 		for (int index = (int)first; index <= (int)last; index++)
 		{
@@ -223,7 +224,8 @@ internal static partial class ShadowRagdollWorld
 				.Append(metric.P99Milliseconds().ToString("F3", CultureInfo.InvariantCulture)).Append('/')
 				.Append(metric.MaximumMilliseconds.ToString("F3", CultureInfo.InvariantCulture)).Append("ms/").Append(metric.Samples)
 				.Append("[totalMs=").Append(metric.TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture))
-				.Append(",perUpdateFrame=").Append(metric.AveragePerFrame(Report.Frames).ToString("F6", CultureInfo.InvariantCulture)).Append(']');
+				.Append(",perUpdateFrame=").Append(metric.AveragePerFrame(Report.Frames).ToString("F6", CultureInfo.InvariantCulture))
+				.Append(",clrB=").Append(Report.Bytes[index].Clr).Append(",engineB=").Append(Report.Bytes[index].Engine).Append(']');
 		}
 		WriteReportLine(text.ToString());
 	}

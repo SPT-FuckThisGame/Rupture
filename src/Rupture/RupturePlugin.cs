@@ -52,7 +52,13 @@ public class RupturePlugin : BasePlugin
 		}
 		RegisterComponents();
 		bool graphical = !MultiplayerRuntime.Current.IsHeadless;
-		if (graphical) AddComponent<WeaponColliderDebugView>();
+		if (graphical)
+		{
+			// Unity calls an enabled component every frame, which allocates even when the view draws nothing.
+			WeaponColliderDebugView view = AddComponent<WeaponColliderDebugView>();
+			view.enabled = RuptureConfiguration.WeaponColliderWireframe.Value;
+			RuptureConfiguration.WeaponColliderWireframe.SettingChanged += (_, _) => view.enabled = RuptureConfiguration.WeaponColliderWireframe.Value;
+		}
 		if (graphical) Casings.CasingHooks.Install();
 		if (graphical) BloodDecalBatch.Install();
 		Clothing.ClothingBundleLoader.Install();

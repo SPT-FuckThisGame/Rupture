@@ -415,7 +415,6 @@ internal static partial class LimbDismembermentSystem
 			long started = Stopwatch.GetTimestamp();
 			SeverStage executedStage = request.Stage;
 			int materializeIndex = request.MaterializeIndex;
-			UnityEngine.Profiling.Profiler.BeginSample("RPT.LimbCut." + executedStage);
 			try
 			{
 				switch (executedStage)
@@ -454,7 +453,6 @@ internal static partial class LimbDismembermentSystem
 			finally
 			{
 				FrameWorkBudget.RecordStage(Stopwatch.GetTimestamp() - started);
-				UnityEngine.Profiling.Profiler.EndSample();
 			}
 
 			double atomicMilliseconds = ElapsedMilliseconds(started);

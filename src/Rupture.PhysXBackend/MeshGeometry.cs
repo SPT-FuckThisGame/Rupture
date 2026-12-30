@@ -102,7 +102,7 @@ internal sealed class MeshGeometry
 	internal static string HashGeometry(Vector3[] vertices, uint[] indices)
 	{
 		using SHA256 hash = SHA256.Create();
-		byte[] chunk = new byte[HashChunkBytes];
+		byte[] chunk = HashChunk ??= new byte[HashChunkBytes];
 		int offset = 0;
 		foreach (Vector3 vertex in vertices)
 		{
@@ -132,6 +132,7 @@ internal sealed class MeshGeometry
 	}
 
 	private const int HashChunkBytes = 12 * 1024;
+	[ThreadStatic] private static byte[] HashChunk; // geometry is hashed on several workers
 	private static readonly char[] HexDigits = "0123456789abcdef".ToCharArray();
 
 	private static void WriteSingle(byte[] bytes, ref int offset, float value)

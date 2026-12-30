@@ -9,7 +9,7 @@ foreach ($directory in @('Assets/Editor','Assets/Plugins','ProjectSettings','Pac
 }
 Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.particlesystem":"1.0.0"}}'
-foreach ($source in @('src/Rupture/Casings/CasingImpactQuery.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
+foreach ($source in @('src/Rupture/Casings/CasingImpactQuery.cs','src/Rupture/Casings/GridCell.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
     'src/Rupture.PhysXBackend/EnvironmentHierarchyFilter.cs','src/Rupture.PhysXBackend/EnvironmentTransformProbe.cs',
     'src/Rupture.PhysXBackend/SimulationActivity.cs','src/Rupture.PhysXBackend/BodyStatePublication.cs','src/Rupture.PhysXBackend/NativeApi.cs',
     'tests/Unity/PhysicsIdleRuntimeTests.cs','src/Rupture/Dismemberment/Classes/BloodStreams/BloodDecalBatch.cs',

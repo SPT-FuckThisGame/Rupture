@@ -4,28 +4,28 @@
     "samples":  [
                     {
                         "wounds":  1,
-                        "initializationMs":  149.5402,
-                        "meanFrameCpuMs":  0.004339166666666664,
-                        "p99FrameCpuMs":  0.11950000000000001,
-                        "gpuReadbackWaitMs":  0.6408,
+                        "initializationMs":  78.92920000000001,
+                        "meanFrameCpuMs":  0.0031324999999999979,
+                        "p99FrameCpuMs":  0.0995,
+                        "gpuReadbackWaitMs":  0.5293,
                         "allocatedBytes":  0,
                         "textureBytes":  196608
                     },
                     {
                         "wounds":  8,
-                        "initializationMs":  513.2764000000001,
-                        "meanFrameCpuMs":  0.026613333333333358,
-                        "p99FrameCpuMs":  0.4706,
-                        "gpuReadbackWaitMs":  0.6963,
+                        "initializationMs":  501.202,
+                        "meanFrameCpuMs":  0.01985333333333332,
+                        "p99FrameCpuMs":  0.22310000000000003,
+                        "gpuReadbackWaitMs":  1.9614,
                         "allocatedBytes":  0,
                         "textureBytes":  1572864
                     },
                     {
                         "wounds":  24,
-                        "initializationMs":  1501.3753000000002,
-                        "meanFrameCpuMs":  0.05695833333333321,
-                        "p99FrameCpuMs":  0.9455,
-                        "gpuReadbackWaitMs":  1.1949,
+                        "initializationMs":  1511.4417,
+                        "meanFrameCpuMs":  0.046352499999999959,
+                        "p99FrameCpuMs":  0.794,
+                        "gpuReadbackWaitMs":  2.0746,
                         "allocatedBytes":  0,
                         "textureBytes":  4718592
                     }
@@ -64,7 +64,7 @@
                                    "colorSpace":  "Linear",
                                    "comparison":  "shared wounds, partial uploads and two-pass composition vs dense immediate native merge; 100 steps; maximum 3-byte RGBA rounding error"
                                },
-    "runtimeSourceSha256":  "1EE6338A2F7EE625A1B99F472BD118CC2F94317FFC2852D50B7751D308059777",
+    "runtimeSourceSha256":  "1C5531C13643ACCF3EA4941CE2F02944F7E78CAF453A603396D6C83297910CA2",
     "fieldSourceSha256":  "4B8276BDE6825F65A0069FD6E1E99059994FEE61C654FCC8FD7CCBADBEC5A5CF",
     "gpuSourceSha256":  "0198A61D5E5913F15C1CD953BF1A52966987072F79FBF88F90FBA70AA93A6AB8",
     "computeSourceSha256":  "C11BA406A1658CAD8E9ABBA9A50CDDBD398DBD4D2B3E088CF8460FA9DF22C55D",

@@ -462,7 +462,9 @@ internal static partial class ShadowRagdollWorld
 	internal static bool Enabled => _runtimeAvailable && RuptureConfiguration.LocalizedRagdollPhysics?.Value == true;
 	private static bool ContinuousSimulationEnabled => Enabled && RuptureConfiguration.ContinuouslySimulateShadowScene?.Value == true;
 	private static bool StatusLoggingEnabled => RuptureConfiguration.EnableDebugLogging?.Value == true && RuptureConfiguration.LogShadowSceneStatusEverySecond?.Value == true;
-	internal static bool PerformanceLoggingEnabled => RuptureConfiguration.EnableDebugLogging?.Value == true && RuptureConfiguration.LogShadowScenePerformanceEverySecond?.Value == true;
+	private static bool PerformanceReportEnabled => RuptureConfiguration.EnableDebugLogging?.Value == true && RuptureConfiguration.LogShadowScenePerformanceEverySecond?.Value == true;
+	/// <summary>An attached measuring tool collects without debug logging, whose messages would be part of the measurement.</summary>
+	internal static bool PerformanceLoggingEnabled => EngineHeapCounter != null || PerformanceReportEnabled;
 	private static bool UsingExternalBackend => _externalRuntime != null;
 	internal static bool RequiresAuthorityStateBoundary => UsingExternalBackend;
 	internal static void GetAuthoritySimulationTimeline(out float authorityTime, out float simulationDeltaTime)
@@ -1107,7 +1109,7 @@ internal static partial class ShadowRagdollWorld
 		else if (performanceLogging && now >= _nextPerformanceLogTimestamp)
 		{
 			_nextPerformanceLogTimestamp = now + Stopwatch.Frequency;
-			LogMainThreadStageTimings();
+			if (PerformanceReportEnabled) LogMainThreadStageTimings();
 		}
 	}
 

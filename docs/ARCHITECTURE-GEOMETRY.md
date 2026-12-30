@@ -100,7 +100,7 @@ Native paint is copied while the replacement is hidden; entry/exact-exit decal s
 
 Head and limb stages share [one frame allowance](../src/Rupture/FrameWorkBudget.cs), including main-thread housekeeping, reset once by the plugin. The existing `Procedural Limb Cut Main Thread Budget (ms)` configuration key and 2 ms default are retained, with shared semantics described in its help. The plugin alternates first access each frame without moving limb work ahead of the shadow-world update. A native operation may exceed the soft allowance; neither consumer can start another stage once it is exhausted. Worker computation is not charged to this main-thread allowance. Head materials are prepared when raid resources become available, with the existing throttled retry if textures are still absent.
 
-Profiler samples use `RPT.HeadWound.<stage>`. With debug logging enabled, each head transaction reports per-stage total CPU ms, largest atomic step ms and call count, plus geometry-worker and end-to-end time; atomic overruns are logged separately. Channel/submesh calls share the Acquire/UploadHead stage labels. Waiting for a pending worker adds no stage calls. CPU totals across frames are distinct from end-to-end latency and do not establish a live raid frame-time improvement.
+With debug logging enabled, each head transaction reports per-stage total CPU ms, largest atomic step ms and call count, plus geometry-worker and end-to-end time; atomic overruns are logged separately. Channel/submesh calls share the Acquire/UploadHead stage labels. Waiting for a pending worker adds no stage calls. CPU totals across frames are distinct from end-to-end latency and do not establish a live raid frame-time improvement.
 
 ### Bounded head wound recovery
 

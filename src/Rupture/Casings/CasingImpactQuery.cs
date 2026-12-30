@@ -21,7 +21,7 @@ internal readonly struct CasingImpactQuery
     }
     // Query the existing spatial dictionary only when its conservative cell box
     // costs less than scanning occupied cells (including very large explosions).
-    internal bool TryCellBounds(int occupied, out Vector3Int min, out Vector3Int max)
+    internal bool TryCellBounds(int occupied, out GridCell min, out GridCell max)
     {
         Vector3 low = _impact.Kind == 0 ? Vector3.Min(_impact.Start, _impact.End) : _impact.Start;
         Vector3 high = _impact.Kind == 0 ? Vector3.Max(_impact.Start, _impact.End) : _impact.Start;
@@ -31,9 +31,9 @@ internal readonly struct CasingImpactQuery
         for (int axis = 0; axis < 3; axis++)
         {
             if (float.IsNaN(low[axis]) || float.IsNaN(high[axis]) || low[axis] < -2147483000d || high[axis] > 2147483000d) return false;
-            min[axis] = (int)Math.Floor(low[axis]); max[axis] = (int)Math.Floor(high[axis]);
         }
-        double volume = ((double)max.x - min.x + 1) * ((double)max.y - min.y + 1) * ((double)max.z - min.z + 1);
+        min = GridCell.Containing(low); max = GridCell.Containing(high);
+        double volume = ((double)max.X - min.X + 1) * ((double)max.Y - min.Y + 1) * ((double)max.Z - min.Z + 1);
         return volume < occupied;
     }
 }

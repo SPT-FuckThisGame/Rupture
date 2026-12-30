@@ -1264,7 +1264,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	{
 		foreach (EnvironmentShape shape in actor.Shapes)
 		{
-			bool shapeEnabled = enabled && shape.Collider != null && shape.Collider.enabled && shape.Collider.gameObject.activeInHierarchy;
+			bool shapeEnabled = enabled && shape.ColliderActive;
 			shape.LastEnabled = shapeEnabled;
 			QueueEnvironmentShapeEnabled(shape, shapeEnabled);
 		}
@@ -1373,7 +1373,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			EnvironmentShape shape = actor.Shapes[_shapeAuditIndex++];
 			checkedCount++;
 			bool actorEnabled = IsFullPrebake || actor.References > 0;
-			bool enabled = actorEnabled && shape.Collider != null && shape.Collider.enabled && shape.Collider.gameObject.activeInHierarchy;
+			bool enabled = actorEnabled && shape.ColliderActive;
 			if (enabled == shape.LastEnabled) continue;
 			shape.LastEnabled = enabled;
 			QueueEnvironmentShapeEnabled(shape, enabled);
