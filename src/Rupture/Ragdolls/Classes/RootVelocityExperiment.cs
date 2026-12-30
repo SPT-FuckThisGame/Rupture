@@ -20,7 +20,7 @@ internal static class RootVelocityExperiment
         internal LethalImpulseExperiment.Record Lethal;
         internal Vector3 Raw, Seed, Delta;
         internal float CreatedAt;
-        internal bool Inherited, Started, Evaluated, Prepared, InFlight, GroundedFall;
+        internal bool Inherited, Started, Evaluated, Prepared, InFlight, NearGround;
         internal bool Production, Angular;
         internal int CreatedFrame;
     }
@@ -73,20 +73,42 @@ internal static class RootVelocityExperiment
             Angular = production && RuptureConfiguration.AngularResistance.Value,
             Inherited = production ? RuptureConfiguration.InheritRootVelocity.Value : _inherited };
         record.Delta = raw - record.Seed;
-        // EFT can report accumulated fall speed for a character that flickers between grounded and airborne (frozen or
-        // not yet active bots). Restored into a corpse already touching the floor, it drives every body into the ground
-        // and the solver launches the ragdoll. Vanilla hides it behind the 2 m/s seed clamp, which stays in place.
-        if (record.Delta.y < 0f && IsNearGround(ragdoll))
+        if (raw.y != 0f)
         {
-            record.Delta.y = 0f;
-            record.GroundedFall = true;
+            record.NearGround = IsNearGround(ragdoll);
+            record.Delta.y = MissingVertical(raw.y, record.Seed.y, record.NearGround);
         }
         Records.Add(record);
-        if (!Finite(raw) || raw.sqrMagnitude > 225f || !Allowed(record))
+        if (!Finite(raw) || (record.Seed + record.Delta).sqrMagnitude > 225f || !Allowed(record))
         { record.Evaluated = true; Event(record, "excluded", "invalid/over-15mps-root-or-network-role"); }
-        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}, groundedFallDropped={record.GroundedFall}");
+        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}, nearGround={record.NearGround}");
         return record;
     }
+    /// <summary>
+    /// Vertical speed to add to a corpse that EFT starts at <paramref name="seed"/> after its 2 m/s clamp. EFT's character
+    /// speed is the position change of one frame divided by its duration, so a character lifted 8 cm onto a step or out of
+    /// the floor reports 9 m/s upward for that frame, and one that flickers between grounded and airborne reports a fall
+    /// speed it does not have. Restoring either throws the corpse into the air: the first directly, the second by driving it
+    /// into the floor. So upward speed is never restored, and near the ground what EFT kept of it is taken back.
+    /// </summary>
+    internal static float MissingVertical(float raw, float seed, bool nearGround)
+    {
+        if (raw > 0f) return nearGround ? -seed : 0f;
+        return nearGround ? 0f : raw - seed;
+    }
+
+    /// <summary>
+    /// Starting velocity of a corpse's weapon. EFT gives it the character's speed without any clamp, so its upward part is
+    /// limited to the one the body starts with.
+    /// </summary>
+    internal static Vector3 WeaponStart(CorpseRagdoll ragdoll, Vector3 velocity)
+    {
+        foreach (Record record in Records)
+            if (record.Raw.y > 0f && record.Ragdoll?.Pointer == ragdoll?.Pointer)
+                velocity.y = Mathf.Min(velocity.y, record.Seed.y + record.Delta.y);
+        return velocity;
+    }
+
     /// <summary>Reused by <see cref="IsNearGround"/> to walk the lowest body's bones without allocating per death.</summary>
     private static readonly Il2CppSystem.Collections.Generic.List<Transform> GroundProbeBones = new Il2CppSystem.Collections.Generic.List<Transform>(32);
 

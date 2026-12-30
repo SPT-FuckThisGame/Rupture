@@ -2548,6 +2548,7 @@ internal static partial class ShadowRagdollWorld
 			}
 
 			ShadowBody body = rig.BodiesByNative[weapon];
+			body.NativeVelocity = RootVelocityExperiment.WeaponStart(ragdoll, body.NativeVelocity);
 			DetachWeaponFromCorpse(rig);
 			ApplyNativeIgnorePairs(rig);
 			body.Proxy.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
@@ -3886,6 +3887,8 @@ internal static partial class ShadowRagdollWorld
 			failure = failure ?? "the attached weapon rigidbody is already kinematic";
 			return false;
 		}
+		ShadowBody body = rig.BodiesByNative[weapon];
+		body.NativeVelocity = RootVelocityExperiment.WeaponStart(ragdoll, body.NativeVelocity);
 		return true;
 	}
 

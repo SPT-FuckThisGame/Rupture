@@ -138,6 +138,8 @@ internal static partial class ShadowRagdollWorld
                 CollisionDetectionMode.Discrete, player, _livingNeverStill, player.PlayerBody,
                 (Func<bool>)player.PlayerBody.IsVisible, _livingRagdollStopped, false, false);
             Transform skeleton = player.PlayerBody.SkeletonRootJoint.transform;
+            Vector3 startVelocity = player.Velocity;
+            startVelocity.y = 0f; // a single step up or down reads as many m/s, see RootVelocityExperiment.MissingVertical
             var byNative = new Dictionary<Rigidbody, LivingBody>();
             foreach (RigidbodySpawner spawner in rig.Pool.RigidbodySpawners)
             {
@@ -151,7 +153,7 @@ internal static partial class ShadowRagdollWorld
                     out IExternalPhysicsBody external, out failure)) throw new InvalidOperationException(failure);
                 var body = new LivingBody { Native = native, Bone = native.transform, External = external,
                     Path = BodyHierarchyPath.RelativeTo(skeleton, native.transform), Position = native.position, Rotation = native.rotation };
-                external.Velocity = player.Velocity;
+                external.Velocity = startVelocity;
                 rig.Bodies.Add(body); byNative[native] = body;
                 if (body.Bone == player.PlayerBones.Pelvis.Original) rig.RecoveryBody = body;
                 if (body.Path == null) throw new InvalidOperationException("living body is outside the replicated skeleton");
@@ -172,7 +174,7 @@ internal static partial class ShadowRagdollWorld
             }
             _environmentSyncFallbacks++;
             if (rig.Bodies.Count == 0 || !_externalRuntime.EnsureEnvironment(rig.Group, player.Transform.Original.position,
-                player.Transform.Original.position + player.Velocity, out _, out failure)) throw new InvalidOperationException(failure ?? "empty living rig");
+                player.Transform.Original.position + startVelocity, out _, out failure)) throw new InvalidOperationException(failure ?? "empty living rig");
             foreach (RigidbodySpawner spawner in rig.Pool.RigidbodySpawners)
             {
                 Rigidbody native = spawner.Rigidbody;

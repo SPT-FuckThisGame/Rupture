@@ -20,6 +20,13 @@ internal static class AngularDriveTests
         Check(Calls(angular,"Select","Inherited") && Calls("Rupture.Ragdolls.Classes.RootVelocityExperiment","Select","get_Enabled") &&
             Calls("Rupture.Ragdolls.Patches.RootVelocityHooks/StartPatch","Postfix","Capture"),
             "angular controls fix inherited velocity and capture the native Start pose");
+        var vertical=assembly.GetType("Rupture.Ragdolls.Classes.RootVelocityExperiment",true).GetMethod("MissingVertical",flags);
+        float Start(float raw,float seed,bool ground)=>seed+(float)vertical.Invoke(null,new object[]{raw,seed,ground});
+        Check(Start(9.231f,1.99f,true)==0f && Start(4.995f,2f,true)==0f && Start(9.231f,1.99f,false)==1.99f &&
+            Start(-12.16f,-2f,true)==-2f && Start(-6f,-2f,false)==-6f,
+            "a one-frame step up or down never launches a corpse, a real fall keeps its speed");
+        Check(Calls(world,"AttachLateWeapon","WeaponStart") && Calls(world,"TryCreateWeaponBody","WeaponStart"),
+            "a corpse's weapon starts no faster upward than the body");
         Check(Calls(world,"Simulate","BeforeExternalStep") && Calls(world,"CompleteExternalStep","ExternalStepCompleted") &&
             Calls(world,"MakeDormant","End") && Calls("Rupture.Ragdolls.Classes.LethalImpulseExperiment","End","End"),
             "angular lifetime follows the existing owner, dormancy and settlement boundaries");

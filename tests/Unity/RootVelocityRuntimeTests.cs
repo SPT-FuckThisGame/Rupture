@@ -42,7 +42,9 @@ public static partial class LethalImpulseRuntimeTests
                 Check((ShadowRagdollWorld.Native.Velocity - nativeVelocity).sqrMagnitude < 0.000001f,
                     "admission retains integrated native motion before optional correction");
                 RootVelocityExperiment.BeforeExternalStep();
-                Vector3 expected = nativeVelocity + (inherited ? raw - record.Seed : Vector3.zero);
+                Vector3 missing = raw - record.Seed;
+                if (raw.y > 0f) missing.y = 0f; // upward speed is never restored
+                Vector3 expected = nativeVelocity + (inherited ? missing : Vector3.zero);
                 Check(record.Prepared && (ShadowRagdollWorld.Native.Velocity - expected).sqrMagnitude < 0.000001f &&
                     (ShadowRagdollWorld.Native.Angular - nativeAngular).sqrMagnitude < 0.000001f,
                     "boundary adds missing linear component exactly once with angular motion unchanged, inherited=" + inherited);
@@ -104,7 +106,7 @@ public static partial class LethalImpulseRuntimeTests
                     bool grounded = groundTop > -0.5f; // lowest bone at the origin, reach 0.5 m
                     Vector3 missing = raw - record.Seed;
                     Vector3 expected = grounded ? new Vector3(missing.x, 0f, missing.z) : missing;
-                    Check(record.GroundedFall == grounded && (record.Delta - expected).sqrMagnitude < 0.000001f,
+                    Check(record.NearGround == grounded && (record.Delta - expected).sqrMagnitude < 0.000001f,
                         "downward missing velocity is dropped only with ground within reach, horizontal kept, groundTop=" + groundTop);
                     SelectVelocityImpulse(c);
                     Vector3 before = ShadowRagdollWorld.Native.Velocity;
