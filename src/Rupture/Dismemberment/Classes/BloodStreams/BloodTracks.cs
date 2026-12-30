@@ -637,7 +637,7 @@ internal static class BloodTracks
         {
             amount = 1f;
             RecordWound(player, bodyPart.Collider != null ? bodyPart.Collider.transform : bodyPart.transform, damage, now);
-            Vector3 velocity = player.Velocity;
+            Vector3 velocity = CharacterMotion.Velocity(player);
             drift = new Vector3(velocity.x, 0f, velocity.z);
         }
         int drops = Mathf.Clamp(Mathf.RoundToInt((2f + damage / 30f) * amount), 1, 5);
@@ -730,7 +730,7 @@ internal static class BloodTracks
             bleeder.NextAt = now + Random.Range(3f, 6f);
             if (PulsatingBloodStreamSystem.HasRenderedStream(player) ||
                 !GroundHit(player.Position + Vector3.up * 0.3f, 1.5f, GroundMask, out RaycastHit hit)) continue;
-            Vector3 velocity = player.Velocity;
+            Vector3 velocity = CharacterMotion.Velocity(player);
             Vector2 offset = Random.insideUnitCircle * 0.12f;
             writer.AddSplat(hit.point + new Vector3(offset.x, 0f, offset.y), hit.normal,
                 new Vector3(velocity.x, 0f, velocity.z) + Vector3.down * 2.5f, Random.Range(0.012f, 0.022f), 0.5f, Next(), now, 0.05f);
@@ -794,7 +794,7 @@ internal static class BloodTracks
             if (!(bleeder.Key is Player player) || PulsatingBloodStreamSystem.HasRenderedStream(player)) continue;
             if (!Physics.Raycast(player.Position, Vector3.down, out RaycastHit hit, maxDistance, EFTHardSettings.Instance.ENVIRONMENT_HIT_MASK,
                 QueryTriggerInteraction.Ignore)) continue;
-            Vector3 velocity = player.Velocity;
+            Vector3 velocity = CharacterMotion.Velocity(player);
             Vector3 fall = velocity + Vector3.down * 2.5f;
             // One drop with a pool share (a standing bleeder pools up in a few seconds) and two
             // smaller drops trailing behind a moving one.

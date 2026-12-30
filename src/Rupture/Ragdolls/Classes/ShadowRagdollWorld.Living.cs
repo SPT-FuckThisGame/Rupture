@@ -133,13 +133,12 @@ internal static partial class ShadowRagdollWorld
             rig.Group = ++_externalGroupSequence;
             _livingNeverStill ??= (Func<bool, float, bool>)((sleeping, elapsed) => false);
             _livingRagdollStopped ??= (Action)(() => { });
+            Vector3 startVelocity = CharacterMotion.Velocity(player);
             rig.NativeRagdoll = new CorpseRagdoll(rig.Pool.RigidbodySpawners, rig.Pool.JointSpawners,
-                rig.Pool.PlayerRigidbodySleepHierarchy, player.Velocity, EFTHardSettings.Instance.CorpseMaxDepenetrationVelocity,
+                rig.Pool.PlayerRigidbodySleepHierarchy, startVelocity, EFTHardSettings.Instance.CorpseMaxDepenetrationVelocity,
                 CollisionDetectionMode.Discrete, player, _livingNeverStill, player.PlayerBody,
                 (Func<bool>)player.PlayerBody.IsVisible, _livingRagdollStopped, false, false);
             Transform skeleton = player.PlayerBody.SkeletonRootJoint.transform;
-            Vector3 startVelocity = player.Velocity;
-            startVelocity.y = 0f; // a single step up or down reads as many m/s, see RootVelocityExperiment.MissingVertical
             var byNative = new Dictionary<Rigidbody, LivingBody>();
             foreach (RigidbodySpawner spawner in rig.Pool.RigidbodySpawners)
             {

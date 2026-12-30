@@ -1,26 +1,25 @@
 using System;
 using System.Collections.Generic;
+using EFT;
 using EFT.Interactive;
 using UnityEngine;
 
 namespace Rupture.Ragdolls.Classes;
 
-// Captures the pre-clamp root once per corpse and transfers only its missing
-// linear velocity at the first external submission. Existing forces are retained.
+// EFT starts a corpse at the character's reported speed, clamped to 2 m/s. This takes the speed the character really
+// moved at once per corpse, and transfers the difference at the first external submission. Existing forces are retained.
 internal static class RootVelocityExperiment
 {
     internal const int MaximumRecords = 32, MaximumEvents = 256;
-    /// <summary>How far above the lowest ragdoll bone the ground probe starts, so a bone resting on or slightly inside the floor still finds it.</summary>
-    private const float GroundProbeLift = 0.25f;
-    /// <summary>Ground closer than this below the lowest ragdoll bone counts as standing on it: restored downward speed is dropped.</summary>
-    private const float GroundReach = 0.5f;
     internal sealed class Record
     {
         internal CorpseRagdoll Ragdoll;
         internal LethalImpulseExperiment.Record Lethal;
         internal Vector3 Raw, Seed, Delta;
+        /// <summary>Velocity the corpse should start with; <see cref="Delta"/> leads there from EFT's <see cref="Seed"/>.</summary>
+        internal Vector3 Start;
         internal float CreatedAt;
-        internal bool Inherited, Started, Evaluated, Prepared, InFlight, NearGround;
+        internal bool Inherited, Started, Evaluated, Prepared, InFlight;
         internal bool Production, Angular;
         internal int CreatedFrame;
     }
@@ -72,76 +71,26 @@ internal static class RootVelocityExperiment
             CreatedAt = Time.realtimeSinceStartup, CreatedFrame = Time.frameCount, Production = production,
             Angular = production && RuptureConfiguration.AngularResistance.Value,
             Inherited = production ? RuptureConfiguration.InheritRootVelocity.Value : _inherited };
-        record.Delta = raw - record.Seed;
-        if (raw.y != 0f)
-        {
-            record.NearGround = IsNearGround(ragdoll);
-            record.Delta.y = MissingVertical(raw.y, record.Seed.y, record.NearGround);
-        }
+        Player player = (ragdoll._owner as Corpse)?.GetComponentInParent<Player>();
+        record.Start = player != null ? CharacterMotion.Velocity(player) : record.Seed;
+        record.Delta = record.Start - record.Seed;
         Records.Add(record);
-        if (!Finite(raw) || (record.Seed + record.Delta).sqrMagnitude > 225f || !Allowed(record))
+        if (!Finite(raw) || record.Start.sqrMagnitude > 225f || !Allowed(record))
         { record.Evaluated = true; Event(record, "excluded", "invalid/over-15mps-root-or-network-role"); }
-        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, missing={record.Delta:F4}, nearGround={record.NearGround}");
+        else Event(record, "captured", $"raw={raw:F4}, stockSeed={record.Seed:F4}, start={record.Start:F4}, missing={record.Delta:F4}");
         return record;
     }
     /// <summary>
-    /// Vertical speed to add to a corpse that EFT starts at <paramref name="seed"/> after its 2 m/s clamp. EFT's character
-    /// speed is the position change of one frame divided by its duration, so a character lifted 8 cm onto a step or out of
-    /// the floor reports 9 m/s upward for that frame, and one that flickers between grounded and airborne reports a fall
-    /// speed it does not have. Restoring either throws the corpse into the air: the first directly, the second by driving it
-    /// into the floor. So upward speed is never restored, and near the ground what EFT kept of it is taken back.
-    /// </summary>
-    internal static float MissingVertical(float raw, float seed, bool nearGround)
-    {
-        if (raw > 0f) return nearGround ? -seed : 0f;
-        return nearGround ? 0f : raw - seed;
-    }
-
-    /// <summary>
-    /// Starting velocity of a corpse's weapon. EFT gives it the character's speed without any clamp, so its upward part is
-    /// limited to the one the body starts with.
+    /// Starting velocity of a corpse's weapon: that of the body. EFT gives it the character's reported speed without any clamp.
     /// </summary>
     internal static Vector3 WeaponStart(CorpseRagdoll ragdoll, Vector3 velocity)
     {
         foreach (Record record in Records)
-            if (record.Raw.y > 0f && record.Ragdoll?.Pointer == ragdoll?.Pointer)
-                velocity.y = Mathf.Min(velocity.y, record.Seed.y + record.Delta.y);
+            if (record.Ragdoll?.Pointer == ragdoll?.Pointer)
+                return record.Start;
         return velocity;
     }
 
-    /// <summary>Reused by <see cref="IsNearGround"/> to walk the lowest body's bones without allocating per death.</summary>
-    private static readonly Il2CppSystem.Collections.Generic.List<Transform> GroundProbeBones = new Il2CppSystem.Collections.Generic.List<Transform>(32);
-
-    /// <summary>
-    /// Whether corpse-collidable environment lies within <see cref="GroundReach"/> below the lowest point of the skeleton.
-    /// Probed geometrically because EFT's grounded flag is unreliable for exactly the characters that report bogus fall
-    /// speed. The ragdoll has no foot bodies, and a calf body's origin is the knee, about 0.5 m above the floor of a
-    /// standing character, so the probe starts from the lowest bone below the lowest body (the foot or toe).
-    /// </summary>
-    private static bool IsNearGround(CorpseRagdoll ragdoll)
-    {
-        int mask = ShadowRagdollWorld.LocalEnvironmentMask;
-        RigidbodySpawner[] spawners = ragdoll._rigidbodySpawners;
-        if (mask == 0 || spawners == null) return false;
-        Transform lowestBody = null;
-        foreach (RigidbodySpawner spawner in spawners)
-        {
-            if (spawner == null) continue;
-            Transform body = spawner.transform;
-            if (lowestBody == null || body.position.y < lowestBody.position.y) lowestBody = body;
-        }
-        if (lowestBody == null) return false;
-        Vector3 lowest = lowestBody.position;
-        lowestBody.GetComponentsInChildren(true, GroundProbeBones);
-        for (int i = 0; i < GroundProbeBones.Count; i++)
-        {
-            Vector3 bone = GroundProbeBones[i].position;
-            if (bone.y < lowest.y) lowest = bone;
-        }
-        GroundProbeBones.Clear();
-        return Physics.Raycast(lowest + Vector3.up * GroundProbeLift, Vector3.down,
-            GroundProbeLift + GroundReach, mask, QueryTriggerInteraction.Ignore);
-    }
     internal static void AfterStart(Record record, Vector3 seed, bool ran)
     {
         if (record == null || record.Evaluated) return;

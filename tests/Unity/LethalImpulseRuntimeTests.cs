@@ -847,6 +847,7 @@ namespace Rupture
     internal static class MultiplayerRuntime { internal static FixtureRuntime Current = new StandaloneRuntime(); }
     internal sealed class FixtureLog
     { internal bool IsDebugEnabled => true; internal void Initialization(object m) => Debug.Log(m); internal void InitializationWarning(object m) => Debug.LogWarning(m); internal void LogWarning(object m) => Debug.LogWarning(m); internal void LogInfo(object m) => Debug.Log(m); }
+    internal static class CharacterMotion { internal static Vector3 Fixture; internal static Vector3 Velocity(EFT.Player player) => Fixture; }
     internal static class RupturePlugin { internal static FixtureLog Log = new FixtureLog(); }
     internal static class RuptureConfiguration
     {

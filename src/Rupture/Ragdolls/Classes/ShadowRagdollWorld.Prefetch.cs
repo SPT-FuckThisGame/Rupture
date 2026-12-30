@@ -98,7 +98,7 @@ internal static partial class ShadowRagdollWorld
 			bool moved = (center - existing.Center).sqrMagnitude > BotPrefetchRefreshDistance * BotPrefetchRefreshDistance;
 			if (age < BotPrefetchRefreshIntervalSeconds || (!moved && age < BotPrefetchTimeToLiveSeconds * 0.5f)) return;
 		}
-		RequestBotPrefetch(runtime, player, profileId, center, PredictEnvironmentSweepEnd(center, player.Velocity), now);
+		RequestBotPrefetch(runtime, player, profileId, center, PredictEnvironmentSweepEnd(center, CharacterMotion.Velocity(player)), now);
 	}
 
 	/// <summary>
@@ -121,7 +121,7 @@ internal static partial class ShadowRagdollWorld
 			return;
 		}
 		if (!TryGetPrefetchCenter(player, out Vector3 center)) return;
-		RequestBotPrefetch(runtime, player, profileId, center, PredictEnvironmentSweepEnd(center, player.Velocity), now);
+		RequestBotPrefetch(runtime, player, profileId, center, PredictEnvironmentSweepEnd(center, CharacterMotion.Velocity(player)), now);
 	}
 
 	private static void RequestBotPrefetch(IExternalEnvironmentPrefetchRuntime runtime, Player player, string profileId,

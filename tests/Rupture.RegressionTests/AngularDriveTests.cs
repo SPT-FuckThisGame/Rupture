@@ -20,13 +20,27 @@ internal static class AngularDriveTests
         Check(Calls(angular,"Select","Inherited") && Calls("Rupture.Ragdolls.Classes.RootVelocityExperiment","Select","get_Enabled") &&
             Calls("Rupture.Ragdolls.Patches.RootVelocityHooks/StartPatch","Postfix","Capture"),
             "angular controls fix inherited velocity and capture the native Start pose");
-        var vertical=assembly.GetType("Rupture.Ragdolls.Classes.RootVelocityExperiment",true).GetMethod("MissingVertical",flags);
-        float Start(float raw,float seed,bool ground)=>seed+(float)vertical.Invoke(null,new object[]{raw,seed,ground});
-        Check(Start(9.231f,1.99f,true)==0f && Start(4.995f,2f,true)==0f && Start(9.231f,1.99f,false)==1.99f &&
-            Start(-12.16f,-2f,true)==-2f && Start(-6f,-2f,false)==-6f,
-            "a one-frame step up or down never launches a corpse, a real fall keeps its speed");
+        // Positions of two bots recorded in a raid while EFT reported 10.6 m/s sideways and 10.7 m/s upward for them.
+        Type motion=assembly.GetType("Rupture.CharacterMotion",true), track=motion.GetNestedType("Track",flags);
+        const BindingFlags member=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        System.Numerics.Vector3 At(float x,float y,float z)=>new(x,y,z);
+        System.Numerics.Vector3 Measure(float now,System.Numerics.Vector3 last,params (float At,System.Numerics.Vector3 Position)[] samples)
+        {
+            object state=Activator.CreateInstance(track);
+            foreach(var sample in samples) track.GetMethod("Add",member).Invoke(state,new object[]{sample.Position,sample.At});
+            return (System.Numerics.Vector3)track.GetMethod("VelocityTo",member).Invoke(state,new object[]{last,now});
+        }
+        bool Near(System.Numerics.Vector3 v,float x,float y,float z)=>(v-At(x,y,z)).Length()<.01f;
+        Check(Near(Measure(5.15f,At(.21f,.031f,0f),(5f,At(0f,.031f,0f)),(5.1f,At(.14f,.031f,0f))),1.4f,0f,0f) &&
+            Near(Measure(5.15f,At(0f,-.074f,0f),(5f,At(0f,-.107f,0f)),(5.1f,At(0f,-.085f,0f))),0f,.22f,0f),
+            "a corpse starts at the speed its character moved at, whatever EFT reports");
+        Check(Near(Measure(5.15f,At(.825f,0f,0f),(5f,At(0f,0f,0f)),(5.1f,At(.55f,0f,0f))),5.5f,0f,0f) &&
+            Near(Measure(5.15f,At(0f,-.9f,0f),(5f,At(0f,0f,0f)),(5.1f,At(0f,-.6f,0f))),0f,-6f,0f),
+            "sprints and real falls keep their speed");
+        Check(Near(Measure(5.01f,At(.08f,.08f,0f),(5f,At(0f,0f,0f))),0f,0f,0f) && Near(Measure(9f,At(30f,0f,0f),(5f,At(0f,0f,0f))),0f,0f,0f),
+            "a character without a usable measurement starts at rest");
         Check(Calls(world,"AttachLateWeapon","WeaponStart") && Calls(world,"TryCreateWeaponBody","WeaponStart"),
-            "a corpse's weapon starts no faster upward than the body");
+            "a corpse's weapon starts at the body's speed");
         Check(Calls(world,"Simulate","BeforeExternalStep") && Calls(world,"CompleteExternalStep","ExternalStepCompleted") &&
             Calls(world,"MakeDormant","End") && Calls("Rupture.Ragdolls.Classes.LethalImpulseExperiment","End","End"),
             "angular lifetime follows the existing owner, dormancy and settlement boundaries");

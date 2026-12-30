@@ -141,6 +141,7 @@ public class RupturePlugin : BasePlugin
 					HeadWoundSystem.PrepareResources();
 					RaidWarmup.Begin();
 				}
+				if (raidWorldActive) CharacterMotion.Update();
 			}
 			bool raidSimulationActive = raidWorldActive && _raidSimulationStarted;
 			using (ShadowRagdollWorld.TraceMainThread(MainThreadStage.ImpactNetwork, raidWorldActive)) ImpactNetwork.Update();
@@ -220,6 +221,7 @@ public class RupturePlugin : BasePlugin
 	// their distinct decal, patch, network, backend and bundle shutdown scopes.
 	private static void ResetRuntimeServices()
 	{
+		CharacterMotion.Reset();
 		Health.BotSeverStateService.Reset();
 		ShotImpactProcessor.Reset();
 		LethalHeadgearDetach.Reset();

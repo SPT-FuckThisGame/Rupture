@@ -12,7 +12,7 @@ public static partial class LethalImpulseRuntimeTests
     private static RootVelocityExperiment.Record StartVelocity(Case c, Vector3 raw)
     {
         var shot = MakeShot(c); CaptureTerminal(c, shot);
-        c.Ragdoll._velocity = raw; c.Ragdoll.Start();
+        c.Ragdoll._velocity = raw; CharacterMotion.Fixture = raw; c.Ragdoll.Start();
         return (RootVelocityExperiment.Record)VelocityRecords[VelocityRecords.Count - 1];
     }
     private static void SelectVelocityImpulse(Case c)
@@ -42,9 +42,7 @@ public static partial class LethalImpulseRuntimeTests
                 Check((ShadowRagdollWorld.Native.Velocity - nativeVelocity).sqrMagnitude < 0.000001f,
                     "admission retains integrated native motion before optional correction");
                 RootVelocityExperiment.BeforeExternalStep();
-                Vector3 missing = raw - record.Seed;
-                if (raw.y > 0f) missing.y = 0f; // upward speed is never restored
-                Vector3 expected = nativeVelocity + (inherited ? missing : Vector3.zero);
+                Vector3 expected = nativeVelocity + (inherited ? raw - record.Seed : Vector3.zero);
                 Check(record.Prepared && (ShadowRagdollWorld.Native.Velocity - expected).sqrMagnitude < 0.000001f &&
                     (ShadowRagdollWorld.Native.Angular - nativeAngular).sqrMagnitude < 0.000001f,
                     "boundary adds missing linear component exactly once with angular motion unchanged, inherited=" + inherited);
@@ -86,39 +84,6 @@ public static partial class LethalImpulseRuntimeTests
                     Check(!record.Prepared, "late lethal source selection cannot correct a rig after its first boundary");
                 }
                 MultiplayerRuntime.Current.HasRemotePeers = false;
-            }
-        }
-        // Ground probe: layer 3 keeps the fixture's own layer-0 corpse collider out of the probe mask.
-        foreach (float groundTop in new[] { -0.1f, -0.45f, -0.7f })
-        {
-            RootVelocityExperiment.Inherited();
-            var ground = new GameObject("velocity-ground") { layer = 3 };
-            ground.AddComponent<BoxCollider>();
-            ground.transform.position = Vector3.up * (groundTop - 0.5f);
-            ShadowRagdollWorld.LocalEnvironmentMask = 1 << 3;
-            Physics.SyncTransforms();
-            try
-            {
-                using (var c = new Case(capture: false))
-                {
-                    Vector3 raw = new Vector3(3f, -6f, 0f);
-                    var record = StartVelocity(c, raw);
-                    bool grounded = groundTop > -0.5f; // lowest bone at the origin, reach 0.5 m
-                    Vector3 missing = raw - record.Seed;
-                    Vector3 expected = grounded ? new Vector3(missing.x, 0f, missing.z) : missing;
-                    Check(record.NearGround == grounded && (record.Delta - expected).sqrMagnitude < 0.000001f,
-                        "downward missing velocity is dropped only with ground within reach, horizontal kept, groundTop=" + groundTop);
-                    SelectVelocityImpulse(c);
-                    Vector3 before = ShadowRagdollWorld.Native.Velocity;
-                    RootVelocityExperiment.BeforeExternalStep();
-                    Check(record.Prepared && (ShadowRagdollWorld.Native.Velocity - before - expected).sqrMagnitude < 0.000001f,
-                        "boundary applies the ground-corrected delta, groundTop=" + groundTop);
-                }
-            }
-            finally
-            {
-                ShadowRagdollWorld.LocalEnvironmentMask = 0;
-                UnityEngine.Object.DestroyImmediate(ground);
             }
         }
         RootVelocityExperiment.Inherited();
