@@ -30,31 +30,31 @@ internal static class BotSeverStateService
         internal uint PoseSequence, LastPose;
         internal float NextSnapshot;
     }
-    private static readonly Dictionary<Player, Actor> Actors = new Dictionary<Player, Actor>();
-    private static readonly List<Player> Removed = new List<Player>();
+    private static readonly Dictionary<IntPtr, Actor> Actors = new Dictionary<IntPtr, Actor>();
+    private static readonly List<Actor> Removed = new List<Actor>();
     private static readonly Dictionary<string, (BotSeverData Data, float Deadline)> Incoming = new Dictionary<string, (BotSeverData, float)>();
     private static readonly List<string> Expired = new List<string>();
     /// <summary>Living-leg severing writes bot health/effects and ownership; a local-only client does not own the bot, so it never runs it.</summary>
     internal static bool Owns => !MultiplayerRuntime.Current.IsRemoteClient && !MultiplayerRuntime.Current.IsLocalOnlyClient;
     internal static int Leg(EBodyPart part) => part == EBodyPart.LeftLeg ? 0 : part == EBodyPart.RightLeg ? 1 : -1;
     internal static EBodyPart Part(int leg) => leg == 0 ? EBodyPart.LeftLeg : EBodyPart.RightLeg;
-    internal static bool Eligible(Player player) => Owns && player != null && player.IsAI && !player.IsYourPlayer &&
+    internal static bool Eligible(Player player) => BotSeverHooks.Installed && Owns && player != null && player.IsAI && !player.IsYourPlayer &&
         player.AIData?.BotOwner != null && !player.UsedSimplifiedSkeleton && player.HealthController?.IsAlive == true &&
         !MultiplayerRuntime.Current.IsDowned(player) && player.PlayerBody != null &&
         BotSeverRolePolicy.Allowed(player.Profile?.Info?.Settings?.Role, RuptureConfiguration.LivingLegSeveringSpecialAI?.Value == true);
-    internal static Actor Get(Player player) => player != null && Actors.TryGetValue(player, out Actor actor) &&
-        ReferenceEquals(actor.Health, player.HealthController) ? actor : null;
+    internal static Actor Get(Player player) => player != null && Actors.TryGetValue(player.Pointer, out Actor actor) &&
+        actor.Health?.Pointer == player.HealthController?.Pointer ? actor : null;
     private static Actor Add(Player player)
     {
         Actor actor = Get(player);
         if (actor != null) return actor;
         actor = new Actor { Player = player, Health = player.HealthController };
-        Actors[player] = actor; return actor;
+        Actors[player.Pointer] = actor; return actor;
     }
-    internal static bool Restricted(Player player) => player?.HealthController?.IsAlive == true && Get(player)?.Policy.SeveredMask > 0;
-    internal static bool FallingHands(object hands)
+    internal static bool Restricted(Player player) => Actors.Count != 0 && player?.HealthController?.IsAlive == true && Get(player)?.Policy.SeveredMask > 0;
+    internal static bool FallingHands(Player.AbstractHandsController hands)
     {
-        foreach (Actor actor in Actors.Values) if (actor.Player != null && ReferenceEquals(actor.Player.HandsController, hands))
+        foreach (Actor actor in Actors.Values) if (actor.Player != null && actor.Player.HandsController == hands)
             return ShadowRagdollWorld.LivingFallActive(actor.Player);
         return false;
     }
@@ -114,7 +114,7 @@ internal static class BotSeverStateService
                 ImpactStateService.Get(player).Limbs[leg + 2].Complete(true);
                 actor.Levels[leg] = completion.Level;
                 actor.Visuals |= (byte)(1 << leg);
-                if (!Eligible(player) || !ReferenceEquals(Get(player), actor)) return;
+                if (!Eligible(player) || Get(player) != actor) return;
                 actor.Policy.Sever(leg);
                 ActiveHealthController health = player.ActiveHealthController;
                 health.BodyState[part].Health.Current = 0f;
@@ -206,10 +206,10 @@ internal static class BotSeverStateService
         if (!simulationActive) return;
         DrainIncoming();
         Removed.Clear();
-        foreach (var pair in Actors)
+        foreach (Actor actor in Actors.Values)
         {
-            Actor actor = pair.Value; Player player = actor.Player;
-            if (player == null || !ReferenceEquals(player.HealthController, actor.Health)) { Removed.Add(pair.Key); continue; }
+            Player player = actor.Player;
+            if (player == null || player.HealthController?.Pointer != actor.Health?.Pointer) { Removed.Add(actor); continue; }
             if (!actor.Health.IsAlive) { ShadowRagdollWorld.CancelLivingFall(player); continue; }
             if (actor.Policy.SeveredMask != 0) EnforceProne(player);
             if (!Owns) continue;
@@ -233,7 +233,7 @@ internal static class BotSeverStateService
                     }
                 }
                 if (health.IsAlive && BotSeverPolicy.Tick(Time.deltaTime, settings.EnergyLoopTime, ref actor.EnergyTime[leg]))
-                    health.ChangeEnergy(-settings.DamageEnergy);
+                    health.ChangeEnergy(-settings.DamageEnergy, null);
             }
             if (actor.Policy.SeveredMask != 0 && Time.realtimeSinceStartup >= actor.NextSnapshot)
             {
@@ -242,7 +242,7 @@ internal static class BotSeverStateService
                 Publish(actor, !falling);
             }
         }
-        foreach (Player player in Removed) { ShadowRagdollWorld.CancelLivingFall(player); Actors.Remove(player); }
+        foreach (Actor actor in Removed) { ShadowRagdollWorld.CancelLivingFall(actor.Player); Actors.Remove(actor.Player.Pointer); }
     }
     internal static void Publish(Actor actor, bool reliable)
     {
@@ -290,8 +290,12 @@ internal static class BotSeverStateService
         foreach (var pair in Incoming)
         {
             BotSeverData data = pair.Value.Data; Player player = null;
-            foreach (Player candidate in Singleton<GameWorld>.Instance.AllAlivePlayersList)
+            var alive = Singleton<GameWorld>.Instance.AllAlivePlayersList;
+            for (int i = 0; i < alive.Count; i++)
+            {
+                Player candidate = alive[i];
                 if (candidate != null && candidate.ProfileId == data.ProfileId && MultiplayerRuntime.Current.PlayerId(candidate) == data.PlayerId) { player = candidate; break; }
+            }
             if (player == null) { if (Time.realtimeSinceStartup > pair.Value.Deadline) Expired.Add(pair.Key); continue; }
             Expired.Add(pair.Key);
             if (player.IsYourPlayer || !MultiplayerRuntime.Current.IsObservedPlayer(player) || !player.HealthController.IsAlive) continue;

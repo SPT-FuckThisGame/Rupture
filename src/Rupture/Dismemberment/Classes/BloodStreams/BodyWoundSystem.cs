@@ -1,12 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Comfort.Common;
 using EFT;
+using EFT.AssetsManager;
 using EFT.Interactive;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using UnityEngine.Rendering;
+using Rupture.Clothing;
+using SPTushonka.Reflection.Il2Cpp;
 using Rupture.Dismemberment.Classes.Limbs;
+using BodyRendererList = Il2CppSystem.Collections.Generic.List<BodyRenderer>;
 
 namespace Rupture.Dismemberment.Classes.BloodStreams;
 
@@ -16,8 +21,8 @@ namespace Rupture.Dismemberment.Classes.BloodStreams;
 /// each mesh's rest pose, and the wound is kept as one 80-byte record that every camera draws from.
 /// </summary>
 /// <remarks>
-/// Main thread only, apart from the jobs. EFT's painter keeps every renderer this cannot draw: an unreadable mesh, a scaled
-/// renderer, the local player's own body, or everything while the feature is off, headless or failed.
+/// Main thread only, apart from the jobs. EFT's painter keeps every renderer this cannot draw: a mesh in an unknown vertex format, a
+/// scaled renderer, the local player's own body, or everything while the feature is off, headless or failed.
 /// </remarks>
 internal static class BodyWoundSystem
 {
@@ -55,7 +60,15 @@ internal static class BodyWoundSystem
     {
         internal Mesh Source;
         internal BodyWoundMesh Data;
+        /// <summary>The bundles that may hold an unreadable mesh, the item's own first; null for a readable one.</summary>
+        internal ClothingBundleSource[] Bundles;
+        /// <summary>Runs while an unreadable mesh is read from its bundle.</summary>
+        internal Task<BodyWoundMesh> Reading;
+        /// <summary>Jobs that need the mesh being read.</summary>
+        internal readonly List<WoundJob> Parked = new List<WoundJob>();
         internal bool IsSupported;
+        /// <summary>Read once per mesh.</summary>
+        internal int BindposeCount;
     }
 
     /// <summary>Bone matrices at the moment of a hit, shared by the jobs of one frame and then reused.</summary>
@@ -166,12 +179,14 @@ internal static class BodyWoundSystem
     private static readonly Dictionary<int, Skin> Skins = new Dictionary<int, Skin>();
     private static readonly List<Skin> Wounded = new List<Skin>();
     private static readonly Dictionary<int, Rest> Rests = new Dictionary<int, Rest>();
+    /// <summary>Rests whose mesh is being read from its bundle.</summary>
+    private static readonly List<Rest> BeingRead = new List<Rest>();
     private static readonly List<int> Stale = new List<int>();
     private static readonly Stack<Pose> FreePoses = new Stack<Pose>();
     private static readonly Queue<WoundJob> Waiting = new Queue<WoundJob>();
     private static readonly Queue<WoundJob> Running = new Queue<WoundJob>();
-    private static readonly List<BodyRenderer> BodyRenderers = new List<BodyRenderer>();
-    private static readonly List<BodyRenderer> LeftToEft = new List<BodyRenderer>();
+    private static readonly BodyRendererList BodyRenderers = new BodyRendererList();
+    private static readonly BodyRendererList LeftToEft = new BodyRendererList();
     private static readonly List<Renderer> UnsupportedRenderers = new List<Renderer>();
     private static readonly (Vector3 Point, float Time)[] RecentHits = new (Vector3, float)[16];
     private static int _nextRecentHit;
@@ -216,7 +231,7 @@ internal static class BodyWoundSystem
     internal static void EndShot(bool previous) => _isShotHandled = previous;
 
     /// <summary>Paints blood without damage through EFT's own entry point, for wounds that are real geometry.</summary>
-    internal static void PaintSplash(Effects effects, List<BodyRenderer> renderers, Vector3 point, Vector3 direction)
+    internal static void PaintSplash(Effects effects, BodyRendererList renderers, Vector3 point, Vector3 direction)
     {
         _isSplash = true;
         try
@@ -234,7 +249,7 @@ internal static class BodyWoundSystem
     /// </summary>
     /// <param name="direction">Into the surface.</param>
     /// <returns>What EFT's painter still has to paint; <paramref name="renderers"/> itself when that is everything.</returns>
-    internal static List<BodyRenderer> TakePaint(List<BodyRenderer> renderers, Vector3 point, Vector3 direction)
+    internal static BodyRendererList TakePaint(BodyRendererList renderers, Vector3 point, Vector3 direction)
     {
         if (!IsActive || renderers == null || BelongsToLocalPlayer(renderers)) return renderers;
         try
@@ -339,7 +354,7 @@ internal static class BodyWoundSystem
         return true;
     }
 
-    private static void Queue(List<BodyRenderer> renderers, BodyWoundHit hit, Transform bone, bool isStopped, bool exit)
+    private static void Queue(BodyRendererList renderers, BodyWoundHit hit, Transform bone, bool isStopped, bool exit)
     {
         HitJob job = null;
         // An exit is searched up to a body's thickness away from the entry.
@@ -347,7 +362,8 @@ internal static class BodyWoundSystem
         for (int group = 0; group < renderers.Count; group++)
         {
             BodyRenderer entry = renderers[group];
-            if (entry.Renderers == null) continue;
+            var members = entry.Renderers;
+            if (members == null) continue;
             bool isGear = entry.DecalType != EDecalTextureType.Blood;
             BodyWoundHit placed = hit;
             if (isStopped)
@@ -363,32 +379,42 @@ internal static class BodyWoundSystem
                 placed.Volume *= 0.35f;
             }
             placed.ReachNeighbours = !isGear && !exit;
-            for (int i = 0; i < entry.Renderers.Length; i++)
+            for (int i = 0; i < members.Length; i++)
             {
-                Renderer renderer = entry.Renderers[i];
+                Renderer renderer = members[i];
                 if (!BodyDecalRendering.IsBodySurface(renderer) || !TryGetSkin(renderer, entry.DecalType, out Skin skin, out Mesh mesh, out Rest rest) ||
                     renderer.bounds.SqrDistance(hit.Point) > reach * reach) continue;
-                job ??= new HitJob();
-                job.Targets.Add(new Target
+                var target = new Target
                 {
                     Skin = skin, Mesh = mesh, Rest = rest, Pose = CapturePose(skin), Bone = FindBone(skin.Bones, bone), Hit = placed
-                });
+                };
+                if (IsBeingRead(rest))
+                {
+                    // Reading takes a moment; the rest of the body must not wait for it.
+                    var parked = new HitJob();
+                    parked.Targets.Add(target);
+                    rest.Parked.Add(parked);
+                    continue;
+                }
+                job ??= new HitJob();
+                job.Targets.Add(target);
             }
         }
         if (job != null) Waiting.Enqueue(job);
     }
 
-    private static List<BodyRenderer> KeepUnsupported(List<BodyRenderer> renderers)
+    private static BodyRendererList KeepUnsupported(BodyRendererList renderers)
     {
         LeftToEft.Clear();
         for (int group = 0; group < renderers.Count; group++)
         {
             BodyRenderer entry = renderers[group];
-            if (entry.Renderers == null) continue;
+            var members = entry.Renderers;
+            if (members == null) continue;
             UnsupportedRenderers.Clear();
-            for (int i = 0; i < entry.Renderers.Length; i++)
+            for (int i = 0; i < members.Length; i++)
             {
-                Renderer renderer = entry.Renderers[i];
+                Renderer renderer = members[i];
                 if (BodyDecalRendering.IsBodySurface(renderer) && !TryGetSkin(renderer, entry.DecalType, out _, out _, out _)) UnsupportedRenderers.Add(renderer);
             }
             if (UnsupportedRenderers.Count > 0)
@@ -401,13 +427,13 @@ internal static class BodyWoundSystem
     /// <summary>
     /// The local player's own body is drawn as first-person arms and a shadow; EFT's painter keeps handling it until death.
     /// </summary>
-    private static bool BelongsToLocalPlayer(List<BodyRenderer> renderers)
+    private static bool BelongsToLocalPlayer(BodyRendererList renderers)
     {
         Player local = Singleton<GameWorld>.Instance?.MainPlayer;
         if (local == null || local.HealthController == null || !local.HealthController.IsAlive) return false;
         for (int group = 0; group < renderers.Count; group++)
         {
-            Renderer[] entry = renderers[group].Renderers;
+            var entry = renderers[group].Renderers;
             for (int i = 0; entry != null && i < entry.Length; i++)
                 if (entry[i] != null) return entry[i].transform.IsChildOf(local.Transform.Original);
         }
@@ -458,7 +484,7 @@ internal static class BodyWoundSystem
         mesh = skin.CurrentMesh;
         rest = null;
         if (mesh == null) return false;
-        rest = GetRest(mesh);
+        rest = GetRest(mesh, renderer);
         if (!rest.IsSupported) return false;
         if (skin.Body == null)
         {
@@ -467,7 +493,7 @@ internal static class BodyWoundSystem
             return IsUnit(scale.x) && IsUnit(scale.y) && IsUnit(scale.z);
         }
         skin.Bones ??= skin.Body.bones;
-        return skin.Bones.Length > 0 && skin.Bones.Length == mesh.bindposeCount;
+        return skin.Bones.Length > 0 && skin.Bones.Length == rest.BindposeCount;
     }
 
     private static bool IsUnit(float scale) => scale > 0.8f && scale < 1.25f;
@@ -481,20 +507,83 @@ internal static class BodyWoundSystem
             ? BodyWoundSurfaceKind.Skin : BodyWoundSurfaceKind.Fabric;
     }
 
-    private static Rest GetRest(Mesh mesh)
+    private static Rest GetRest(Mesh mesh, Renderer renderer)
     {
         int id = mesh.GetInstanceID();
         if (!Rests.TryGetValue(id, out Rest rest))
         {
             rest = new Rest { Source = mesh, IsSupported = BodyWoundMesh.Supports(mesh) };
+            if (rest.IsSupported && !mesh.isReadable)
+            {
+                rest.Bundles = ClothingBundleLoader.SourcesFor(ItemBundle(renderer));
+                rest.IsSupported = rest.Bundles.Length > 0;
+                if (!rest.IsSupported && RupturePlugin.Log.IsDebugEnabled)
+                    RupturePlugin.Log.LogInfo($"RPT gear mesh has no known bundle, EFT's painter marks it: mesh={mesh.name}, renderer={renderer.name}.");
+            }
+            // Mesh.bindposeCount is stripped from the game's engine, and reading the array copies it.
+            if (rest.IsSupported) rest.BindposeCount = mesh.bindposes.Length;
             Rests.Add(id, rest);
         }
         return rest;
     }
 
+    /// <summary>The bundle of the item the renderer belongs to; null when it is not part of an item.</summary>
+    private static string ItemBundle(Renderer renderer) =>
+        renderer.GetComponentInParent<AssetPoolObject>(true)?.ResourceType?.ItemTemplate?.Prefab?.path;
+
+    /// <summary>Whether a job has to wait for the mesh. The first question about an unreadable mesh starts reading it.</summary>
+    private static bool IsBeingRead(Rest rest)
+    {
+        if (rest.Reading != null) return true;
+        if (rest.Bundles == null || rest.Data != null || !rest.IsSupported || rest.Source == null) return false;
+        Mesh mesh = rest.Source;
+        Bounds bounds = mesh.bounds;
+        var request = new BundleMeshRequest
+        {
+            Bundles = rest.Bundles, Name = mesh.name, VertexCount = mesh.vertexCount, IndexCounts = new int[mesh.subMeshCount],
+            Bounds = new[] { bounds.center.x, bounds.center.y, bounds.center.z, bounds.extents.x, bounds.extents.y, bounds.extents.z }
+        };
+        for (int i = 0; i < request.IndexCounts.Length; i++) request.IndexCounts[i] = (int)mesh.GetIndexCount(i);
+        Matrix4x4[] bindposes = mesh.bindposes;
+        rest.Reading = Task.Run(() =>
+        {
+            BodyWoundMeshSource source = BundleMeshReader.Read(request);
+            // Unity's vector math runs in the engine.
+            using (MainThread.AttachToIl2Cpp()) return new BodyWoundMesh(source, bindposes);
+        });
+        BeingRead.Add(rest);
+        return true;
+    }
+
+    private static void FinishReading()
+    {
+        for (int i = BeingRead.Count - 1; i >= 0; i--)
+        {
+            Rest rest = BeingRead[i];
+            if (!rest.Reading.IsCompleted) continue;
+            BeingRead.RemoveAt(i);
+            string name = rest.Source != null ? rest.Source.name : "unloaded";
+            if (rest.Reading.IsCompletedSuccessfully)
+            {
+                rest.Data = rest.Reading.Result;
+                if (RupturePlugin.Log.IsDebugEnabled)
+                    RupturePlugin.Log.LogInfo($"RPT gear mesh read: mesh={name}, vertices={rest.Data.Positions.Length}, waitingWounds={rest.Parked.Count}, bundle={rest.Bundles[0].Key}.");
+            }
+            else
+            {
+                // The waiting hits stay without a wound; EFT's painter gets the next ones.
+                rest.IsSupported = false;
+                RupturePlugin.Log.LogWarning($"Gear mesh '{name}' could not be read from {rest.Bundles[0].Key}; EFT's painter marks it instead: {rest.Reading.Exception?.GetBaseException()}");
+            }
+            rest.Reading = null;
+            for (int job = 0; job < rest.Parked.Count; job++) Waiting.Enqueue(rest.Parked[job]);
+            rest.Parked.Clear();
+        }
+    }
+
     private static bool TryBuildRest(Rest rest, long deadline)
     {
-        if (rest.Data != null || rest.Source == null) return true;
+        if (rest.Data != null || !rest.IsSupported || rest.Source == null) return true;
         if (System.Diagnostics.Stopwatch.GetTimestamp() > deadline) return false;
         rest.Data = new BodyWoundMesh(rest.Source);
         return true;
@@ -532,7 +621,7 @@ internal static class BodyWoundSystem
         for (int depth = 0; depth < BoneSearchDepth && collider != null; depth++, collider = collider.parent)
         {
             for (int i = 0; i < bones.Length; i++)
-                if (ReferenceEquals(bones[i], collider)) return i;
+                if (bones[i] == collider) return i;
         }
         return -1;
     }
@@ -581,7 +670,8 @@ internal static class BodyWoundSystem
         }
         if (skin.Rebuild != null) job.Late.AddRange(skin.Rebuild.Late);
         skin.Rebuild = job;
-        Waiting.Enqueue(job);
+        if (IsBeingRead(rest)) rest.Parked.Add(job);
+        else Waiting.Enqueue(job);
     }
 
     #endregion
@@ -604,6 +694,7 @@ internal static class BodyWoundSystem
             if (!_sheet.IsCreated()) CreateSheet();
             Shader.SetGlobalFloat(BloodSplatRenderer.TimeId, now);
             Shader.SetGlobalFloat(BloodSplatRenderer.DryTimeId, RuptureConfiguration.EnvironmentBloodDryTime.Value);
+            FinishReading();
             while (Running.Count > 0 && Running.Peek().Completed)
             {
                 WoundJob job = Running.Dequeue();
@@ -638,6 +729,7 @@ internal static class BodyWoundSystem
         for (int i = 0; i < Wounded.Count; i++) Wounded[i].Surface.Dispose();
         Wounded.Clear();
         Skins.Clear();
+        BeingRead.Clear();
         foreach (Rest rest in Rests.Values) rest.Data?.Dispose();
         Rests.Clear();
         Array.Clear(RecentHits, 0, RecentHits.Length);
@@ -675,6 +767,8 @@ internal static class BodyWoundSystem
             _material.EnableKeyword("LIGHTPROBE_SH");
         }
         if (_sheet == null) CreateSheet();
+        // Its shader property ids come from the engine: resolve them here, before a job can be the first to touch the class.
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(BodyWoundSurface).TypeHandle);
         _cameras = new BodyWoundCameras(_material, CameraEvent.BeforeLighting, EnvironmentBlood.IsEligible);
         return true;
     }
@@ -694,12 +788,12 @@ internal static class BodyWoundSystem
             Skin skin = Wounded[i];
             if (skin.Renderer == null) continue;
             Mesh mesh = skin.CurrentMesh;
-            if (ReferenceEquals(mesh, skin.Mesh) || mesh == null) continue;
+            if (mesh == null || mesh == skin.Mesh) continue;
             // Triangle indices of the old mesh mean nothing on the new one, so nothing is drawn until the rebuild is applied.
             _cameras.Remove(skin.Surface);
             skin.Mesh = mesh;
             skin.Bones = null;
-            Rest rest = GetRest(mesh);
+            Rest rest = GetRest(mesh, skin.Renderer);
             if (rest.IsSupported) QueueRebuild(skin, skin.Surface, mesh, rest);
         }
     }
@@ -718,7 +812,7 @@ internal static class BodyWoundSystem
         for (int i = 0; i < Stale.Count; i++) Skins.Remove(Stale[i]);
         Stale.Clear();
         foreach (KeyValuePair<int, Rest> entry in Rests)
-            if (entry.Value.Source == null) Stale.Add(entry.Key);
+            if (entry.Value.Source == null && entry.Value.Reading == null) Stale.Add(entry.Key);
         for (int i = 0; i < Stale.Count; i++)
         {
             Rests[Stale[i]].Data?.Dispose();

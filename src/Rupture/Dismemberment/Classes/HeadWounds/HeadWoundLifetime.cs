@@ -3,7 +3,7 @@ using System.Collections;
 using UnityEngine.Rendering;
 using System.Collections.Generic;
 using Comfort.Common;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Dismemberment.Classes.Limbs;
 
@@ -19,6 +19,8 @@ internal sealed class HeadWoundLifetime : MonoBehaviour
 	private Material _ownedDecalMaterial;
 	internal Renderer SkinRenderer => _replacementRenderers?[0];
 	internal Renderer CavityRenderer => _replacementRenderers?[1];
+
+	public HeadWoundLifetime(System.IntPtr pointer) : base(pointer) { }
 
 	internal void QueueBloodDecals(Vector3 entryLocal, Vector3 exitLocal, Vector3 directionLocal, bool paintExit)
 	{
@@ -37,10 +39,9 @@ internal sealed class HeadWoundLifetime : MonoBehaviour
 			if (!LimbDecalTextureTransfer.CanAcceptNativeDecal(skin) ||
 				!Singleton<Effects>.Instantiated || Singleton<Effects>.Instance?.TexDecals == null ||
 				!Singleton<Effects>.Instance.UseDecalPainter) continue;
-			var renderers = new List<BodyRenderer>
-			{
-				new BodyRenderer { DecalType = EDecalTextureType.Blood, Renderers = new[] { skin } }
-			};
+			var renderers = new Il2CppSystem.Collections.Generic.List<BodyRenderer>();
+			renderers.Add(
+				new BodyRenderer { DecalType = EDecalTextureType.Blood, Renderers = new[] { skin } });
 			Vector3 direction = transform.TransformDirection(directionLocal).normalized;
 			BodyWoundSystem.PaintSplash(Singleton<Effects>.Instance, renderers, transform.TransformPoint(entryLocal) - direction * 0.01f, direction);
 			if (paintExit)

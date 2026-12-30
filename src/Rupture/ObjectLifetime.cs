@@ -10,10 +10,14 @@ internal sealed class ObjectLifetime : MonoBehaviour
 {
 	private readonly Dictionary<string, Action> _removed = new Dictionary<string, Action>();
 	private bool _destroying;
+
+	public ObjectLifetime(IntPtr pointer) : base(pointer) { }
+
 	internal static void Bind(GameObject owner, string key, Action removed)
 	{
 		if (owner == null) throw new ArgumentNullException(nameof(owner));
-		ObjectLifetime lifetime = owner.GetComponent<ObjectLifetime>() ?? owner.AddComponent<ObjectLifetime>();
+		ObjectLifetime lifetime = owner.GetComponent<ObjectLifetime>();
+		if (lifetime == null) lifetime = owner.AddComponent<ObjectLifetime>();
 		lifetime._removed[key] = removed;
 	}
 

@@ -1,16 +1,17 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe', [string]$FixturePath)
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe', [string]$FixturePath)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/WeaponColliderGeometryUnity'
 foreach ($directory in @('Assets/Geometry','Assets/Plugins/x86_64','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.jsonserialize":"1.0.0"}}'
 foreach ($source in @('src/Rupture/Ragdolls/Classes/WeaponColliderGeometry.cs',
     'src/Rupture.PhysXBackend/MeshGeometry.cs','src/Rupture.PhysXBackend/NativeApi.cs',
-    'src/Rupture/Ragdolls/External/ExternalPhysicsContracts.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
+    'src/Rupture/Ragdolls/External/ExternalPhysicsContracts.cs','src/Rupture/Ragdolls/External/ExternalCasingContracts.cs',
+    'src/Rupture/Ragdolls/External/HumanJointAnatomy.cs','src/Rupture/Ragdolls/External/DyingPhase.cs',
     'tests/Unity/WeaponColliderGeometryTests.cs','tests/Unity/WeaponColliderShapeRuntimeTests.cs')) {
     $content = Get-Content -LiteralPath (Join-Path $repo $source) -Raw
     if ($content -match '(?m)^namespace [\w.]+;\r?$') {

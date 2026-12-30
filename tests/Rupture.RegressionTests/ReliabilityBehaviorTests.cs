@@ -23,13 +23,11 @@ internal static class ReliabilityBehaviorTests
 		TestEvents(rupture);
 		TestEffectLifetimes(rupture);
 		TestFixedSimulationClock(rupture);
-		string sourceRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(rupture.Location), "../../../.."));
-		string configuration = new DirectoryInfo(Path.GetDirectoryName(rupture.Location)).Parent.Name;
-		Assembly backend = Assembly.LoadFrom(Path.Combine(sourceRoot, "Rupture.PhysXBackend/bin", configuration, "netstandard2.1/Rupture.PhysXBackend.dll"));
+		Assembly backend = Binaries.Backend;
 		TestOwnership(backend);
 		BackendThreadingTests.Run(backend);
 		TestOwnerWatchdog(backend);
-		TestHash(backend);
+		TestHash();
 	}
 
 	private static void TestFixedSimulationClock(Assembly assembly)
@@ -209,7 +207,7 @@ internal static class ReliabilityBehaviorTests
 		Type type = assembly.GetType("Rupture.PhysXBackend.ExternalPhysXRuntime", true);
 		foreach (bool queuedBehindOtherWork in new[] { false, true })
 		{
-		object runtime = Activator.CreateInstance(type);
+		object runtime = BackendThreadingTests.NewRuntime(type);
 		using var release = new ManualResetEventSlim();
 		using var entered = new ManualResetEventSlim();
 		var owner = new Thread(() => type.GetMethod("OwnerLoop", Flags).Invoke(runtime, null)) { IsBackground = true };
@@ -242,13 +240,12 @@ internal static class ReliabilityBehaviorTests
 		try { type.GetMethod("InvokeOwner", Flags).Invoke(runtime, new object[] { (Action)(() => throw new Exception("must never execute")), "rejected-operation" }); }
 		catch (TargetInvocationException error) when (error.InnerException is InvalidOperationException) { rejected = true; }
 		Check(rejected, "quarantine rejects later work instead of waiting on a stopped owner");
-		((IDisposable)runtime).Dispose();
 		}
 	}
 
-	private static void TestHash(Assembly assembly)
+	private static void TestHash()
 	{
-		MethodInfo hash = assembly.GetType("Rupture.PhysXBackend.MeshGeometry", true).GetMethod("HashGeometry", Flags);
+		MethodInfo hash = Binaries.Linked.GetType("Rupture.PhysXBackend.MeshGeometry", true).GetMethod("HashGeometry", Flags);
 		Vector3[] fixture = { new Vector3(-0f, 1.25f, -9.5f), new Vector3(float.Epsilon, float.MaxValue, float.NaN) };
 		uint[] indices = { 0, 1, uint.MaxValue };
 		List<byte> bytes = new List<byte>();

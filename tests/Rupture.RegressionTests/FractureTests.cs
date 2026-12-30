@@ -49,8 +49,8 @@ internal static class FractureTests
             Math.Abs(upperSecond / (double)upper - .5) < .02 && Math.Abs(lowerSecond / (double)lower - .5) < .02 &&
             Math.Abs(upperLeftLowerRight / 10000d - .25) < .02,
             $"40,000 deterministic fracture descriptors: upper={upper}, lower={lower}, opposite wounds={second}; independent feature/limb streams");
-        var anatomy = plugin.GetType("Rupture.Dismemberment.Classes.Limbs.ProceduralLimbWoundGeometry", true);
-        var level = plugin.GetType("Rupture.Dismemberment.Classes.Limbs.LimbSeverLevel", true);
+        var anatomy = Binaries.Linked.GetType("Rupture.Dismemberment.Classes.Limbs.ProceduralLimbWoundGeometry", true);
+        var level = Binaries.Linked.GetType("Rupture.Dismemberment.Classes.Limbs.LimbSeverLevel", true);
         float[][] expected = { new[] { 20f, 18f }, new[] { 16f, 11f }, new[] { 15f, 11f },
             new[] { 29f, 26f }, new[] { 27f, 20f }, new[] { 14f, 14f } };
         int caseIndex = 0;
@@ -64,18 +64,13 @@ internal static class FractureTests
                         Math.Abs(diameters[1] * 1000 - expected[caseIndex++][1]) < .001, "shared fracture/gib anatomical diameter " + caseIndex);
                 }
         using var assembly = AssemblyDefinition.ReadAssembly(plugin.Location);
-        using var game = AssemblyDefinition.ReadAssembly(typeof(EFT.Ballistics.Shot).Assembly.Location);
-        var predicate = game.MainModule.Types.Single(t => t.FullName == "EFT.HealthSystem.BaseHealthController`1").NestedTypes.Single(t => t.Name == "CG_IsBodyPartBroken")
-            .Methods.Single(m => m.Name == "method_0");
-        Check(predicate.Body.Instructions.Any(i => i.OpCode == OpCodes.Isinst && ((TypeReference)i.Operand).FullName == "EFT.HealthSystem.IFracture") &&
-            predicate.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Active"), "installed EFT fracture predicate remains active EFT.HealthSystem.IFracture");
         var system = assembly.MainModule.GetType("Rupture.Dismemberment.Classes.Fractures.FractureSystem");
         var mask = system.Methods.Single(m => m.Name == "FractureMask");
         Check(mask.Body.Instructions.Any(i => i.OpCode == OpCodes.Isinst && ((TypeReference)i.Operand).FullName == "EFT.HealthSystem.IFracture") &&
             !mask.Body.Instructions.Any(i => i.Operand is MethodReference m && (m.Name == "GetBodyPartHealth" || m.Name == "IsBodyPartDestroyed")),
             "fracture state has no HP/blackout exclusion");
         var startup = assembly.MainModule.GetType("Rupture.RupturePlugin");
-        foreach (string method in new[] { "Update", "LateUpdate", "OnDestroy" })
+        foreach (string method in new[] { "OnUpdate", "OnLateUpdate", "OnShutdown" })
         {
             var calls = startup.Methods.Single(m => m.Name == method).Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
             bool direct = calls.Any(m => m.DeclaringType.FullName == system.FullName);

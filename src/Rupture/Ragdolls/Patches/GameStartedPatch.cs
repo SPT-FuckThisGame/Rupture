@@ -1,26 +1,28 @@
+using System;
 using System.Reflection;
 using EFT;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
 
 namespace Rupture.Ragdolls.Patches;
 
-public class GameStartedPatch : ModulePatch
+internal sealed class GameStartedPatch : RupturePatch
 {
-	protected override MethodBase GetTargetMethod()
-	{
-		return typeof(GameWorld).GetMethod("OnGameStarted");
-	}
+	private static readonly HookProbe Probe = new HookProbe(nameof(GameStartedPatch));
+
+	protected override MethodBase GetTargetMethod() => Target(typeof(GameWorld), "OnGameStarted");
 
 	[PatchPostfix]
-	private static void Postfix(GameWorld __instance)
+	private static void Postfix()
 	{
-		if (RupturePlugin.Instance == null)
+		Probe.Hit();
+		try
 		{
-			return;
+			RagdollCoordinator.Reset();
+			ShotImpactProcessor.Reset();
+			ShadowRagdollWorld.OnGameStarted();
 		}
-		RagdollCoordinator.Reset();
-		ShotImpactProcessor.Reset();
-		ShadowRagdollWorld.OnGameStarted();
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 }

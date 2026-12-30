@@ -16,7 +16,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
             Next = Shader.PropertyToID("_Next"), GravitySpeed = Shader.PropertyToID("_GravitySpeed"),
             PaintCurrent = Shader.PropertyToID("_SoakCurrent"), PaintMap = Shader.PropertyToID("_SoakMap"),
             PaintPrevious = Shader.PropertyToID("_SoakPrevious");
-        internal static ComputeBuffer Buffer<T>(T[] data, int stride) where T : struct
+        internal static ComputeBuffer Buffer<T>(T[] data, int stride) where T : unmanaged
         {
             var buffer = new ComputeBuffer(Math.Max(1, data.Length), stride);
             try { if (data.Length != 0) buffer.SetData(data); return buffer; }
@@ -76,7 +76,8 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
         internal bool RecordSkin(CommandBuffer commands, Matrix4x4[] matrices, uint epoch)
         {
             if (_epoch == epoch) return false;
-            commands.SetBufferData(Bones, matrices);
+            // Written at once, before the commands that read it run: once per pose, and only this geometry binds it.
+            Bones.SetData(matrices);
             commands.DispatchCompute(Shader, SkinKernel, (Count + 63) / 64, 1, 1);
             _epoch = epoch; return true;
         }

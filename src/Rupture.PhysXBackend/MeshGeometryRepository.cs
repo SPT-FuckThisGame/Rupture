@@ -34,7 +34,8 @@ internal static class MeshGeometryRepository
 	private static readonly Dictionary<int, HeightFieldCacheEntry> HeightFields = new Dictionary<int, HeightFieldCacheEntry>();
 	/// <summary>Heightmap edit count per <see cref="TerrainData"/> instance id, bumped by <see cref="TerrainCallbacks.heightmapChanged"/>.</summary>
 	private static readonly Dictionary<int, int> TerrainDataEdits = new Dictionary<int, int>();
-	private static readonly TerrainCallbacks.HeightmapChangedCallback HeightmapChangedHandler = OnHeightmapChanged;
+	/// <summary>Unity keeps only a native reference to a subscribed delegate, so the converted one is held here.</summary>
+	private static readonly TerrainCallbacks.HeightmapChangedCallback HeightmapChangedHandler = (Action<Terrain, RectInt, bool>)OnHeightmapChanged;
 	private static IMeshGeometrySource _source;
 	private static bool _subscribed;
 	private static readonly List<int> PruneScratch = new List<int>();
@@ -99,8 +100,9 @@ internal static class MeshGeometryRepository
 			_heightFieldHits++;
 			return cached.Geometry;
 		}
+		TerrainData data = TerrainLookup.DataOf(collider);
+		if (data == null) throw new UnityPhysXShapeUnavailableException(collider, "it has no Terrain component to read its terrain data from");
 		HeightFieldGeometry geometry = _source.Read(collider);
-		TerrainData data = collider.terrainData;
 		int dataId = data.GetInstanceID();
 		TerrainDataEdits.TryGetValue(dataId, out int edits);
 		if (replaced)
@@ -134,7 +136,7 @@ internal static class MeshGeometryRepository
 
 	private static bool IsCurrent(HeightFieldCacheEntry entry, TerrainCollider collider)
 	{
-		TerrainData data = collider.terrainData;
+		TerrainData data = TerrainLookup.DataOf(collider);
 		if (data == null || data.GetInstanceID() != entry.TerrainDataId || data.heightmapResolution != entry.HeightmapResolution) return false;
 		TerrainDataEdits.TryGetValue(entry.TerrainDataId, out int edits);
 		if (edits != entry.Edits) return false;

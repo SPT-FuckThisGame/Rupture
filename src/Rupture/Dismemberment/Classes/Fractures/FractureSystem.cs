@@ -65,11 +65,14 @@ internal static class FractureSystem
             Keys[renderer] = new KeyEntry(transform, key);
             return key;
         }
+        // One IL2CPP delegate for both directions: converting the method again would not unsubscribe.
+        private readonly Il2CppSystem.Action<EFT.HealthSystem.IHealthEffect> _changed;
         internal Actor(Player player)
         {
             Player = player; Health = player.HealthController;
-            Health.EffectAddedEvent += Changed; Health.EffectStartedEvent += Changed;
-            Health.EffectUpdatedEvent += Changed; Health.EffectResidualEvent += Changed; Health.EffectRemovedEvent += Changed;
+            _changed = new Action<EFT.HealthSystem.IHealthEffect>(Changed);
+            Health.add_EffectAddedEvent(_changed); Health.add_EffectStartedEvent(_changed);
+            Health.add_EffectUpdatedEvent(_changed); Health.add_EffectResidualEvent(_changed); Health.add_EffectRemovedEvent(_changed);
         }
         private void Changed(EFT.HealthSystem.IHealthEffect effect) { if (effect is EFT.HealthSystem.IFracture) Dirty = true; }
         internal void Reconcile(float now)
@@ -85,8 +88,8 @@ internal static class FractureSystem
         }
         public void Dispose()
         {
-            Health.EffectAddedEvent -= Changed; Health.EffectStartedEvent -= Changed;
-            Health.EffectUpdatedEvent -= Changed; Health.EffectResidualEvent -= Changed; Health.EffectRemovedEvent -= Changed;
+            Health.remove_EffectAddedEvent(_changed); Health.remove_EffectStartedEvent(_changed);
+            Health.remove_EffectUpdatedEvent(_changed); Health.remove_EffectResidualEvent(_changed); Health.remove_EffectRemovedEvent(_changed);
             Keys.Clear();
             for (int i = 0; i < Slots.Length; i++) { Slots[i]?.Dispose(); Slots[i] = null; }
         }
@@ -368,7 +371,7 @@ internal static class FractureSystem
         for (int i = Actors.Count - 1; i >= 0; i--)
         {
             Actor actor = Actors[i];
-            if (actor.Player == null || !actor.Health.IsAlive || actor.Player.HealthController != actor.Health || actor.Seen != _scan)
+            if (actor.Player == null || !actor.Health.IsAlive || !actor.Health.Equals(actor.Player.HealthController) || actor.Seen != _scan)
             { actor.Dispose(); Actors.RemoveAt(i); continue; }
             actor.Reconcile(now);
             for (int j = 0; j < actor.Slots.Length; j++) actor.Slots[j]?.Refresh(now);
@@ -389,7 +392,7 @@ internal static class FractureSystem
         for (int i = Actors.Count - 1; i >= 0; i--)
         {
             Actor actor = Actors[i];
-            if (actor.Player == null || !actor.Health.IsAlive || actor.Player.HealthController != actor.Health)
+            if (actor.Player == null || !actor.Health.IsAlive || !actor.Health.Equals(actor.Player.HealthController))
             { actor.Dispose(); Actors.RemoveAt(i); continue; }
             actor.Reconcile(now); // Effects changed after our Update must disappear before rendering.
             for (int j = 0; j < actor.Slots.Length; j++)

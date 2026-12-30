@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -711,11 +712,11 @@ internal static partial class ProceduralLimbCutGeometry
 		return mesh;
 	}
 
-	internal static bool TryBuild(Mesh source, Transform rendererTransform, Transform[] bones,
+	internal static bool TryBuild(Mesh source, Transform[] bones,
 		IReadOnlyList<CutSpec> activeCuts, int newCutIndex, bool buildDebugOverlay,
 		out Result result, out string failure)
 	{
-		return TryBuild(source, rendererTransform, bones, activeCuts, newCutIndex, buildDebugOverlay,
+		return TryBuild(source, bones, activeCuts, newCutIndex, buildDebugOverlay,
 			analysisOnly: false, buildDistal: true, out result, out failure);
 	}
 
@@ -723,12 +724,12 @@ internal static partial class ProceduralLimbCutGeometry
 	// classification. ClassificationWork contains managed arrays, strings and value
 	// types only; the dedicated cut worker must never dereference Mesh, Transform,
 	// Renderer, GameObject, or another UnityEngine.Object.
-	internal static bool TryCaptureClassificationWork(Mesh source, Transform rendererTransform, Transform[] bones,
+	internal static bool TryCaptureClassificationWork(Mesh source, Transform[] bones,
 		IReadOnlyList<CutSpec> activeCuts, out ClassificationWork work, out string failure)
 	{
 		work = null;
 		failure = null;
-		if (source == null || rendererTransform == null || bones == null || activeCuts == null || activeCuts.Count == 0)
+		if (source == null || bones == null || activeCuts == null || activeCuts.Count == 0)
 		{
 			failure = "classification capture input is incomplete";
 			return false;
@@ -766,7 +767,7 @@ internal static partial class ProceduralLimbCutGeometry
 			capturedBones[index] = new BoneSnapshot(bone?.name, parentIndex, bindPosition);
 		}
 
-		float worldScale = AverageScale(rendererTransform.lossyScale);
+		float worldScale = SkinnedScale(bones, data.Bindposes);
 		int paletteSignature = BonePaletteSignature(bones);
 		CapturedCut[] capturedCuts = new CapturedCut[activeCuts.Count];
 		string[] boneNames = new string[capturedBones.Length];
@@ -934,13 +935,13 @@ internal static partial class ProceduralLimbCutGeometry
 		return true;
 	}
 
-	internal static bool TryBuild(Mesh source, Transform rendererTransform, Transform[] bones,
+	internal static bool TryBuild(Mesh source, Transform[] bones,
 		IReadOnlyList<CutSpec> activeCuts, int newCutIndex, bool buildDebugOverlay,
 		bool analysisOnly, bool buildDistal, out Result result, out string failure)
 	{
 		result = null;
 		failure = null;
-		if (source == null || rendererTransform == null || bones == null || activeCuts == null ||
+		if (source == null || bones == null || activeCuts == null ||
 			newCutIndex < 0 || newCutIndex >= activeCuts.Count)
 		{
 			failure = "limb cut input is incomplete";
@@ -964,7 +965,7 @@ internal static partial class ProceduralLimbCutGeometry
 			return false;
 		}
 		double sourceCaptureMilliseconds = ElapsedMilliseconds(sourceStarted);
-		float worldScale = AverageScale(rendererTransform.lossyScale);
+		float worldScale = SkinnedScale(bones, data.Bindposes);
 		long classificationStarted = Stopwatch.GetTimestamp();
 		List<BindCut> cuts = new List<BindCut>(activeCuts.Count);
 		using (new ProfileScope("RPT.LimbCut.ClassificationConnectivity"))
@@ -1339,9 +1340,10 @@ internal static partial class ProceduralLimbCutGeometry
 		}
 		List<BlendShapeFrame> blendShapes = new List<BlendShapeFrame>();
 		int deltaCount = source.blendShapeCount > 0 ? source.vertexCount : 0;
-		Vector3[] deltaVertices = new Vector3[deltaCount];
-		Vector3[] deltaNormals = new Vector3[deltaCount];
-		Vector3[] deltaTangents = new Vector3[deltaCount];
+		// Unity writes the deltas into these; a managed array would be copied in and never copied back.
+		var deltaVertices = new Il2CppStructArray<Vector3>(deltaCount);
+		var deltaNormals = new Il2CppStructArray<Vector3>(deltaCount);
+		var deltaTangents = new Il2CppStructArray<Vector3>(deltaCount);
 		for (int shape = 0; shape < source.blendShapeCount; shape++)
 		{
 			string shapeName = source.GetBlendShapeName(shape);
@@ -1352,9 +1354,9 @@ internal static partial class ProceduralLimbCutGeometry
 				{
 					Name = shapeName,
 					Weight = source.GetBlendShapeFrameWeight(shape, frame),
-					DeltaVertices = (Vector3[])deltaVertices.Clone(),
-					DeltaNormals = (Vector3[])deltaNormals.Clone(),
-					DeltaTangents = (Vector3[])deltaTangents.Clone()
+					DeltaVertices = deltaVertices,
+					DeltaNormals = deltaNormals,
+					DeltaTangents = deltaTangents
 				});
 			}
 		}
@@ -2573,9 +2575,21 @@ internal static partial class ProceduralLimbCutGeometry
 		if (!values.Contains(value)) values.Add(value);
 	}
 
-	private static float AverageScale(Vector3 scale)
+	/// <summary>
+	/// Metres per mesh unit. Bones size a skinned mesh; its renderer's own scale has no effect, and three EFT garments
+	/// carry 0.1 there. Rounded because posed bones multiply out to slightly different values, and the scale is part of a cache key.
+	/// </summary>
+	private static float SkinnedScale(Transform[] bones, Matrix4x4[] bindposes)
 	{
-		return Mathf.Max(0.0001f, (Mathf.Abs(scale.x) + Mathf.Abs(scale.y) + Mathf.Abs(scale.z)) / 3f);
+		for (int index = 0; index < bones.Length; index++)
+		{
+			if (bones[index] == null) continue;
+			Matrix4x4 skin = bones[index].localToWorldMatrix * bindposes[index];
+			float scale = (new Vector3(skin.m00, skin.m10, skin.m20).magnitude + new Vector3(skin.m01, skin.m11, skin.m21).magnitude +
+				new Vector3(skin.m02, skin.m12, skin.m22).magnitude) / 3f;
+			return Mathf.Max(0.0001f, Mathf.Round(scale * 1000f) / 1000f);
+		}
+		return 1f;
 	}
 
 	private static bool IsFinite(Vector3 value)

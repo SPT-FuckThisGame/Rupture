@@ -10,7 +10,9 @@ using UnityEngine;
 internal static class LivingExplosionSeverTests
 {
     private const BindingFlags Flags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    internal static void Run(Assembly core)
+    /// <param name="core">The policy and event sources compiled against managed Unity.</param>
+    /// <param name="plugin">The built plugin, for the hook wiring.</param>
+    internal static void Run(Assembly core, Assembly plugin)
     {
         void Check(bool ok, string name)
         { if (!ok) throw new Exception("Living explosion: " + name); Console.WriteLine("PASS: living explosion " + name); }
@@ -67,7 +69,7 @@ internal static class LivingExplosionSeverTests
         long Sequence(Vector3 center) => (long)scope.GetMethod("SequenceFor", Flags).Invoke(null, new object[] { center });
         (bool Found, long Sequence, Vector3 Center, float Radius) Resolve(Vector3 origin, float now, EDamageType type = EDamageType.GrenadeFragment)
         {
-            var damage = default(DamageInfo); damage.DamageType = type; damage.MasterOrigin = origin;
+            var damage = new DamageInfo { DamageType = type, MasterOrigin = origin };
             object[] args = { damage, sample, now, 0L, default(Vector3), 0f };
             bool found = (bool)events.GetMethod("ResolveAt", Flags).Invoke(null, args);
             return (found, (long)args[3], (Vector3)args[4], (float)args[5]);
@@ -104,18 +106,19 @@ internal static class LivingExplosionSeverTests
             "global blast registry retains at most the latest 128 explosions");
         Reset(); Check(!Resolve(new Vector3(130, 2, 3), 40).Found, "raid reset retires all retained blast identities");
 
-        using var module = AssemblyDefinition.ReadAssembly(core.Location);
-        using var game = AssemblyDefinition.ReadAssembly(typeof(Player).Assembly.Location);
+        using var module = AssemblyDefinition.ReadAssembly(plugin.Location);
+        using var game = Binaries.ReadGame();
         string[] Calls(string type, string method) => module.MainModule.GetType(type).Methods.Single(m => m.Name == method)
             .Body.Instructions.Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToArray();
         string service = "Rupture.Health.BotSeverStateService", hooks = "Rupture.Impacts.ImpactHooks";
         var nativeBlast = game.MainModule.GetType("EFT.ExplosionSharedMethods").Methods.Single(m => m.Name == "Explosion");
-        foreach (var parameter in module.MainModule.GetType(hooks).Methods.Single(m => m.Name == "BlastPrefix").Parameters.Where(p => p.Name != "__state"))
+        TypeDefinition Patch(string name) => module.MainModule.GetType(hooks).NestedTypes.Single(t => t.Name == name);
+        foreach (var parameter in Patch("BlastPatch").Methods.Single(m => m.Name == "Prefix").Parameters.Where(p => p.Name != "__state"))
             Check(nativeBlast.Parameters.Any(p => p.Name == parameter.Name && p.ParameterType.FullName == parameter.ParameterType.FullName),
                 "installed shared explosion hook parameter ABI: " + parameter.Name);
-        Check(Calls(hooks, "BlastPrefix").Contains("get_MaxExplosionDistance") && Calls(hooks, "BlastPrefix").Contains("Register") &&
-            Calls(hooks, "BlastFinally").Contains("Restore"), "shared native hook captures real radius and restores scope on exceptions");
-        Check(Calls(hooks, "DamagePostfix").Contains("ExplosionDamaged") && Calls(service, "ExplosionDamaged").Contains("Eligible") &&
+        Check(Calls(hooks + "/BlastPatch", "Prefix").Contains("get_MaxExplosionDistance") && Calls(hooks + "/BlastPatch", "Prefix").Contains("Register") &&
+            Calls(hooks + "/BlastPatch", "Finalizer").Contains("Restore"), "shared native hook captures real radius and restores scope on exceptions");
+        Check(Calls(hooks + "/DamagePatch", "Postfix").Contains("ExplosionDamaged") && Calls(service, "ExplosionDamaged").Contains("Eligible") &&
             Calls(service, "ExplosionDamaged").Contains("Resolve") && Calls(service, "ExplosionDamaged").Contains("TryGetExplosionDistance") &&
             Calls(service, "ExplosionDamaged").Contains("Remember") && !Calls(service, "ExplosionDamaged").Any(n => n == "WasBlacked" || n == "Begin" || n == "Accumulate"),
             "actual damage dispatch uses bot eligibility and blast geometry without blacked-health or accumulated momentum gates");

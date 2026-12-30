@@ -1,7 +1,8 @@
 using System;
 using System.Reflection;
-using EFT.Interactive;
-using HarmonyLib;
+using EFT;
+using SPTushonka.Reflection.Patching;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
 using UnityEngine;
 
@@ -9,59 +10,137 @@ namespace Rupture.Ragdolls.Patches;
 
 internal static class LethalImpulseHooks
 {
-    private static readonly Harmony Patches = new Harmony("com.rootdarkarchon.rupture.lethal-impulse");
-    [ThreadStatic] private static int _stepDepth;
-    private struct StepState { internal bool Observed, Ran; }
-    internal static bool Available { get; private set; }
-    internal static void Install()
+    private static HookSet _hooks;
+
+    /// <summary>The correction needs the stock impulse as well, which <see cref="RagdollHooks"/> hooks with the corpse lifecycle.</summary>
+    internal static bool Available => _hooks != null && RagdollHooks.CorpseLifecycleHooked;
+
+    internal static void Install() => _hooks = HookSet.TryStart("Lethal impulse correction", "existing impulses are unchanged.",
+        () => new ModulePatch[] { new QueuePatch(), new SmoothStepPatch(), new PhysicsStepPatch() });
+
+    internal static void Shutdown()
     {
-        try
+        _hooks?.Stop();
+        _hooks = null;
+    }
+
+    /// <summary>EFT's death impulse descriptor; the engine call that stores it on the ragdoll is inlined here.</summary>
+    private sealed class QueuePatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("LethalImpulseQueuePatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(Player), nameof(Player.ApplyCorpseImpulse));
+
+        [PatchPrefix]
+        private static void Prefix(Player __instance, out LethalImpulseExperiment.QueueState __state)
         {
-            Patches.Patch(AccessTools.Method(typeof(CorpseRagdoll), nameof(CorpseRagdoll.ApplyImpulse),
-                new[] { typeof(Collider), typeof(Vector3), typeof(Vector3), typeof(float) }),
-                prefix: Method(nameof(QueuePrefix)), postfix: Method(nameof(Queued)));
-            Patches.Patch(AccessTools.Method(typeof(CorpseRagdoll), nameof(CorpseRagdoll.ApplyImpulse),
-                new[] { typeof(Rigidbody), typeof(Vector3), typeof(Vector3), typeof(float) }),
-                prefix: Method(nameof(StockPrefix)), postfix: Method(nameof(StockPostfix)));
-            // Observe real default-scene simulate wrappers, not frame count or EFT's
-            // update gate (which can be enabled without executing a simulation).
-            Patches.Patch(AccessTools.Method(typeof(Physics), nameof(Physics.Simulate), new[] { typeof(float) }),
-                prefix: Method(nameof(NativePrefix)), postfix: Method(nameof(NativePostfix)), finalizer: Method(nameof(NativeFinally)));
-            Patches.Patch(AccessTools.Method(typeof(PhysicsScene), nameof(PhysicsScene.Simulate), new[] { typeof(float) }),
-                prefix: Method(nameof(ScenePrefix)), postfix: Method(nameof(NativePostfix)), finalizer: Method(nameof(NativeFinally)));
-            Available = true;
+            Probe.Hit();
+            __state = default;
+            try
+            {
+                var ragdoll = __instance.Corpse?.Ragdoll;
+                if (ragdoll != null) __state = LethalImpulseExperiment.BeforeStockQueue(ragdoll);
+            }
+            catch (Exception exception) { Probe.Fail(exception); }
         }
-        catch (Exception exception)
+
+        [PatchPostfix]
+        private static void Postfix(Player __instance, LethalImpulseExperiment.QueueState __state, bool __runOriginal)
         {
-            Patches.UnpatchSelf(); Available = false;
-            RupturePlugin.Log.InitializationWarning("RPT lethal impulse correction unavailable; existing impulses unchanged. " + exception);
+            if (!__state.Observed) return;
+            try
+            {
+                var damage = __instance.LastDamageInfo;
+                LethalImpulseExperiment.StockQueued(__instance.Corpse.Ragdoll, damage.HitCollider, damage.Direction, damage.HitPoint,
+                    __instance._corpseAppliedForce, __state, __runOriginal);
+            }
+            catch (Exception exception) { Probe.Fail(exception); }
         }
     }
-    internal static void Shutdown() { Patches.UnpatchSelf(); Available = false; }
-    private static HarmonyMethod Method(string name) => new HarmonyMethod(typeof(LethalImpulseHooks), name);
-    private static void QueuePrefix(CorpseRagdoll __instance, out LethalImpulseExperiment.QueueState __state) =>
-        __state = LethalImpulseExperiment.BeforeStockQueue(__instance);
-    private static void Queued(CorpseRagdoll __instance, Collider collider, Vector3 direction, Vector3 point, float thrust,
-        LethalImpulseExperiment.QueueState __state, bool __runOriginal) =>
-        LethalImpulseExperiment.StockQueued(__instance, collider, direction, point, thrust, __state, __runOriginal);
-    private static bool StockPrefix(CorpseRagdoll __instance, Rigidbody rigidbody, Vector3 direction, Vector3 point, float thrust,
-        out LethalImpulseExperiment.Record __state) =>
-        LethalImpulseExperiment.BeforeStock(__instance, rigidbody, direction, point, thrust, out __state);
-    private static void StockPostfix(LethalImpulseExperiment.Record __state, bool __runOriginal) =>
-        LethalImpulseExperiment.AfterStock(__state, __runOriginal);
-    private static void NativePrefix(float step, out StepState __state) =>
-        Begin(LethalImpulseExperiment.Enabled && step > 0f && Physics.simulationMode == SimulationMode.Script, out __state);
-    private static void ScenePrefix(PhysicsScene __instance, float step, out StepState __state) =>
-        Begin(LethalImpulseExperiment.Enabled && step > 0f && __instance == Physics.defaultPhysicsScene && Physics.simulationMode == SimulationMode.Script, out __state);
-    private static void Begin(bool eligible, out StepState state)
+
+    /// <summary>
+    /// Brackets one real step of the default scene for <see cref="LethalImpulseExperiment"/>. EFT's update gate and the
+    /// frame count say nothing about it: the gate can be on without a simulation.
+    /// </summary>
+    private struct NativeStep
     {
-        state = new StepState { Observed = eligible };
-        if (eligible && _stepDepth++ == 0) LethalImpulseExperiment.BeforeNativeStep();
+        [ThreadStatic] private static int _depth;
+        private bool _observed, _ran;
+
+        internal static NativeStep Begin(bool simulates)
+        {
+            NativeStep step = default;
+            if (!simulates || !LethalImpulseExperiment.Enabled) return step;
+            step._observed = true;
+            if (_depth++ == 0) LethalImpulseExperiment.BeforeNativeStep();
+            return step;
+        }
+
+        internal void Ran(bool ranOriginal) => _ran = ranOriginal;
+
+        internal void End(Exception exception)
+        {
+            if (_observed && --_depth == 0) LethalImpulseExperiment.AfterNativeStep(exception == null && _ran);
+        }
     }
-    private static void NativePostfix(ref StepState __state, bool __runOriginal) { __state.Ran = __runOriginal; }
-    private static Exception NativeFinally(Exception __exception, StepState __state)
+
+    /// <summary>Raids step the scene in EFT's smooth mode, where the native code holds its own copy of <c>Physics.Simulate</c>.</summary>
+    private sealed class SmoothStepPatch : RupturePatch
     {
-        if (__state.Observed && --_stepDepth == 0) LethalImpulseExperiment.AfterNativeStep(__exception == null && __state.Ran);
-        return __exception;
+        private static readonly HookProbe Probe = new HookProbe("LethalImpulseSmoothStepPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(PhysicsExtensions.Simulation), nameof(PhysicsExtensions.Simulation.Update));
+
+        [PatchPrefix]
+        private static void Prefix(out NativeStep __state)
+        {
+            Probe.Hit();
+            __state = default;
+            try
+            {
+                __state = NativeStep.Begin(PhysicsExtensions.Simulation.UpdateMode == PhysicsExtensions.Simulation.UpdateModeType.SmoothSimulate &&
+                    PhysicsExtensions.Simulation.CanRunSimulate && Time.deltaTime > 0f);
+            }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchPostfix]
+        private static void Postfix(ref NativeStep __state, bool __runOriginal) => __state.Ran(__runOriginal);
+
+        [PatchFinalizer]
+        private static Exception Finalizer(Exception __exception, NativeStep __state)
+        {
+            try { __state.End(__exception); }
+            catch (Exception exception) { Probe.Fail(exception); }
+            return __exception;
+        }
+    }
+
+    /// <summary>EFT's other step modes, and mods that simulate the scene themselves.</summary>
+    private sealed class PhysicsStepPatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("LethalImpulsePhysicsStepPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(Physics), nameof(Physics.Simulate), typeof(float));
+
+        [PatchPrefix]
+        private static void Prefix(float step, out NativeStep __state)
+        {
+            Probe.Hit();
+            __state = default;
+            try { __state = NativeStep.Begin(step > 0f && Physics.simulationMode == SimulationMode.Script); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchPostfix]
+        private static void Postfix(ref NativeStep __state, bool __runOriginal) => __state.Ran(__runOriginal);
+
+        [PatchFinalizer]
+        private static Exception Finalizer(Exception __exception, NativeStep __state)
+        {
+            try { __state.End(__exception); }
+            catch (Exception exception) { Probe.Fail(exception); }
+            return __exception;
+        }
     }
 }

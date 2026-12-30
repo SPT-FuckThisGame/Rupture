@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Rupture.Ragdolls.External;
@@ -48,7 +49,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	private readonly Dictionary<uint, HashSet<EnvironmentActor>> _proximityActorsByConsumer = new Dictionary<uint, HashSet<EnvironmentActor>>();
 	private readonly LinkedList<EnvironmentActor> _retainedStaticEnvironment = new LinkedList<EnvironmentActor>();
 	private readonly Queue<Scene> _lateScenes = new Queue<Scene>();
-	private readonly HashSet<int> _lateSceneHandles = new HashSet<int>();
+	private readonly HashSet<ulong> _lateSceneHandles = new HashSet<ulong>();
 	private readonly List<Bounds> _recentlyMovedBounds = new List<Bounds>();
 	private readonly List<DeferredUnityShape> _deferredUnityShapes = new List<DeferredUnityShape>();
 	private readonly HashSet<int> _deferredUnityShapeIds = new HashSet<int>();
@@ -80,7 +81,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
         _completedCasingFrame = null;
         return frame;
     }
-	private Collider[] _overlapBuffer = new Collider[InitialOverlapCapacity];
+	// An IL2CPP array, because the engine fills it: a managed array passed to the query would only be a copy.
+	private Il2CppReferenceArray<Collider> _overlapBuffer = new Il2CppReferenceArray<Collider>(InitialOverlapCapacity);
 	private volatile bool _disposed;
 	private volatile bool _ownerThreadUnresponsive;
 	private bool _raidStarted;
@@ -220,8 +222,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	public void NotifySceneLoaded(Scene scene)
 	{
 		if (!_raidStarted || !scene.IsValid() || !scene.isLoaded) return;
-		int handle = scene.handle;
-		if (_lateSceneHandles.Add(handle))
+		if (_lateSceneHandles.Add(scene.handle.GetRawData()))
 		{
 			_lateScenes.Enqueue(scene);
 			_terrainRescan = true;
@@ -265,7 +266,8 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		if (!_ready && _failure == null && !IsFullPrebake)
 		{
 			NativeApi.UnitySceneSettings sourceSceneSettings = _meshGeometrySource.SourceSceneSettings;
-			InvokeOwner(() => _scene = new NativeScene(_api, _options, sourceSceneSettings));
+			NativeApi.SceneDesc sceneDesc = NativeApi.SceneDesc.Create(_options, sourceSceneSettings);
+			InvokeOwner(() => _scene = new NativeScene(_api, _options, sceneDesc));
 			_ready = true;
 			QueueBodyPathWarmup();
 			Log(ExternalLogLevel.Lifecycle, $"External PhysX ProximityCache raid scene is ready with {_options.Solver} solver and otherwise source parity ({sourceSceneSettings}) after {_meshGeometrySource.Name} initialization ({_meshGeometrySource.Status}).");
@@ -297,7 +299,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		while (_lateScenes.Count != 0 && !TerrainCaptureBlocksScenes())
 		{
 			Scene scene = _lateScenes.Dequeue();
-			_lateSceneHandles.Remove(scene.handle);
+			_lateSceneHandles.Remove(scene.handle.GetRawData());
 			if (scene.IsValid() && scene.isLoaded) StartSceneCapture(scene);
 		}
 		mark = _environmentTimings.Lap(EnvironmentStep.Scenes, mark);
@@ -1022,11 +1024,11 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			_rawGeometryBytes = uniqueMeshes.Sum(mesh => (long)mesh.Vertices.Length * 12L + (long)mesh.Indices.Length * 4L) + uniqueHeightFields.Sum(heightField => (long)heightField.Samples.Length);
 			Log(ExternalLogLevel.Info, $"External PhysX full bake capture complete: colliders={snapshots.Sum(actor => actor.Shapes.Count)}, actors={snapshots.Count}, uniqueMeshes={uniqueMeshes.Count}, uniqueHeightFields={uniqueHeightFields.Count}, estimatedRawGeometryBytes={_rawGeometryBytes}, elapsedMs={_bakeStopwatch.Elapsed.TotalMilliseconds:F1}.");
 			if (_disposed || _ownerThreadUnresponsive) throw new InvalidOperationException("External PhysX owner is unavailable.");
-			NativeApi.UnitySceneSettings sourceSceneSettings = _meshGeometrySource.SourceSceneSettings;
+			NativeApi.SceneDesc sceneDesc = NativeApi.SceneDesc.Create(_options, _meshGeometrySource.SourceSceneSettings);
 			DelegateWork work = new DelegateWork(() =>
 			{
 				// Owner-only: the staged scene replaces _scene only after every actor exists.
-				NativeScene staging = new NativeScene(_api, _options, sourceSceneSettings);
+				NativeScene staging = new NativeScene(_api, _options, sceneDesc);
 				try { _bakeCreated = staging.CreateBatch(snapshots); }
 				catch
 				{
@@ -1425,7 +1427,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 				: Physics.OverlapCapsuleNonAlloc(center, sweepEnd, radius, _overlapBuffer, _options.EnvironmentMask, QueryTriggerInteraction.Ignore);
 			if (count < _overlapBuffer.Length) return count;
 			if (_overlapBuffer.Length >= MaximumOverlapCapacity) throw new InvalidOperationException($"Environment overlap exceeded {MaximumOverlapCapacity} colliders.");
-			_overlapBuffer = new Collider[Mathf.Min(MaximumOverlapCapacity, _overlapBuffer.Length * 2)];
+			_overlapBuffer = new Il2CppReferenceArray<Collider>(Mathf.Min(MaximumOverlapCapacity, _overlapBuffer.Length * 2));
 		}
 	}
 
@@ -1505,7 +1507,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		if (collider == null || collider.isTrigger || (!includeDisabled && (!collider.enabled || !collider.gameObject.activeInHierarchy))) return false;
 		if (((1 << collider.gameObject.layer) & _options.EnvironmentMask) == 0) return false;
 		if ((collider is not BoxCollider && collider is not SphereCollider && collider is not CapsuleCollider && collider is not MeshCollider && collider is not TerrainCollider) ||
-			(collider is MeshCollider mesh && mesh.sharedMesh == null) || (collider is TerrainCollider terrain && terrain.terrainData == null))
+			(collider is MeshCollider mesh && mesh.sharedMesh == null) || (collider is TerrainCollider terrain && TerrainLookup.DataOf(terrain) == null))
 		{
 			if (_stageCasingEnvironment && collider.enabled && collider.gameObject.activeInHierarchy)
 				throw new NotSupportedException("Required casing environment geometry is unsupported: " + collider.GetType().Name + " / " + collider.name);
@@ -1515,9 +1517,9 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 	}
 
 	/// <summary>Main-thread scratch for <see cref="MovementRoot"/>; <c>GetComponents&lt;Component&gt;()</c> would allocate an array per ancestor.</summary>
-	private static readonly List<Component> ComponentScratch = new List<Component>(16);
+	private readonly Il2CppSystem.Collections.Generic.List<Component> _componentScratch = new Il2CppSystem.Collections.Generic.List<Component>(16);
 
-	private static Transform MovementRoot(Collider collider, out bool movable)
+	private Transform MovementRoot(Collider collider, out bool movable)
 	{
 		Rigidbody attached = collider.attachedRigidbody;
 		if (attached != null)
@@ -1531,10 +1533,10 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 			bool explicitMovementRoot = current.GetComponent<Animator>() != null || current.GetComponent<Animation>() != null;
 			if (!explicitMovementRoot)
 			{
-				current.GetComponents(ComponentScratch);
-				foreach (Component component in ComponentScratch)
+				current.GetComponents(_componentScratch);
+				for (int index = 0; index < _componentScratch.Count; index++)
 				{
-					string name = component?.GetType().Name ?? string.Empty;
+					string name = _componentScratch[index]?.GetType().Name ?? string.Empty;
 					if (name.IndexOf("Door", StringComparison.OrdinalIgnoreCase) >= 0 ||
 						name.IndexOf("Platform", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("Vehicle", StringComparison.OrdinalIgnoreCase) >= 0)
 					{
@@ -1560,7 +1562,7 @@ public sealed partial class ExternalPhysXRuntime : IExternalPhysicsRuntime, IExt
 		for (int index = 0; index < SceneManager.sceneCount; index++)
 		{
 			Scene scene = SceneManager.GetSceneAt(index);
-			if (scene.IsValid() && scene.isLoaded) scenes.Add(scene.handle + ":" + scene.name);
+			if (scene.IsValid() && scene.isLoaded) scenes.Add(scene.handle.GetRawData() + ":" + scene.name);
 		}
 		scenes.Sort(StringComparer.Ordinal);
 		return string.Join("|", scenes);

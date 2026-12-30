@@ -12,7 +12,7 @@ internal static class BackendEnvironmentTimingTests
 	{
 		TestStepAccounting(backend);
 		TestNoSteadyStateAllocation(backend);
-		TestBakedMeshHashIsLazy(backend);
+		TestBakedMeshHashIsLazy(Binaries.Linked); // Vector math needs managed Unity.
 	}
 
 	/// <summary>Each step keeps its own last/max, the breakdown is the longest update's, and the status text reports both.</summary>

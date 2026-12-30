@@ -2,10 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using Comfort.Common;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -147,8 +146,6 @@ internal static class LimbDecalDiagnostics
 	private const int MaximumLoggedSamplesPerGroup = 8;
 	private static readonly int DecalsTextureId = Shader.PropertyToID("_DecalsTex");
 	private static readonly int DecalPowerId = Shader.PropertyToID("_DecalPower");
-	private static readonly FieldInfo PendingQueueField = ResolvePendingQueueField();
-
 	internal static LimbDecalAudit CaptureBeforeCommit(SkinnedMeshRenderer source, Mesh bodyMesh,
 		Renderer gibRenderer,
 		ProceduralLimbWoundGeometry.DecalSample[] bodySamples,
@@ -227,24 +224,25 @@ internal static class LimbDecalDiagnostics
 			}
 			snapshot.LegacyBoneWeightHash = legacyHash;
 
-			var bonesPerVertex = mesh.GetBonesPerVertex();
-			var allBoneWeights = mesh.GetAllBoneWeights();
-			snapshot.BonesPerVertexCount = bonesPerVertex.Length;
-			snapshot.BoneWeightOneCount = allBoneWeights.Length;
+			// Unity's variable-influence views are not available, so these describe the four-influence layout
+			// and cannot show vertices above four.
+			snapshot.BonesPerVertexCount = legacyWeights.Length;
 			ulong variableHash = 14695981039346656037UL;
-			for (int index = 0; index < bonesPerVertex.Length; index++)
+			foreach (BoneWeight weight in legacyWeights)
 			{
-				int count = bonesPerVertex[index];
+				int count = (weight.weight0 > 0f ? 1 : 0) + (weight.weight1 > 0f ? 1 : 0) +
+					(weight.weight2 > 0f ? 1 : 0) + (weight.weight3 > 0f ? 1 : 0);
 				snapshot.TotalBoneInfluences += count;
 				snapshot.MaximumBoneInfluences = Math.Max(snapshot.MaximumBoneInfluences, count);
-				if (count > 4) snapshot.VerticesAboveFourInfluences++;
-				variableHash = HashByte(variableHash, bonesPerVertex[index]);
+				variableHash = HashByte(variableHash, (byte)count);
 			}
-			for (int index = 0; index < allBoneWeights.Length; index++)
+			snapshot.BoneWeightOneCount = snapshot.TotalBoneInfluences;
+			foreach (BoneWeight weight in legacyWeights)
 			{
-				BoneWeight1 weight = allBoneWeights[index];
-				variableHash = HashInt32(variableHash, weight.boneIndex);
-				variableHash = HashSingle(variableHash, weight.weight);
+				variableHash = HashInfluence(variableHash, weight.boneIndex0, weight.weight0);
+				variableHash = HashInfluence(variableHash, weight.boneIndex1, weight.weight1);
+				variableHash = HashInfluence(variableHash, weight.boneIndex2, weight.weight2);
+				variableHash = HashInfluence(variableHash, weight.boneIndex3, weight.weight3);
 			}
 			snapshot.VariableBoneWeightHash = variableHash;
 			snapshot.BindposeCount = mesh.bindposes?.Length ?? 0;
@@ -525,11 +523,6 @@ internal static class LimbDecalDiagnostics
 	internal static LimbDecalQueueSnapshot CaptureQueue(params Renderer[] observedRenderers)
 	{
 		LimbDecalQueueSnapshot snapshot = new LimbDecalQueueSnapshot();
-		if (PendingQueueField == null)
-		{
-			snapshot.Failure = "exact List<TextureDecalsPainter.DecalDescription> queue field was not found";
-			return snapshot;
-		}
 		if (!Singleton<Effects>.Instantiated || Singleton<Effects>.Instance?.TexDecals == null)
 		{
 			snapshot.Failure = "EFT texture decal painter is unavailable";
@@ -537,11 +530,10 @@ internal static class LimbDecalDiagnostics
 		}
 		try
 		{
-			List<TextureDecalsPainter.DecalDescription> queue = PendingQueueField.GetValue(
-				Singleton<Effects>.Instance.TexDecals) as List<TextureDecalsPainter.DecalDescription>;
+			var queue = Singleton<Effects>.Instance.TexDecals._decalDescriptions;
 			if (queue == null)
 			{
-				snapshot.Failure = "queue field returned null or an unexpected value";
+				snapshot.Failure = "EFT texture decal painter returned no decal queue";
 				return snapshot;
 			}
 			Renderer[] observed = (observedRenderers ?? Array.Empty<Renderer>()).Where(item => item != null)
@@ -550,7 +542,9 @@ internal static class LimbDecalDiagnostics
 			int observedTotal = 0;
 			foreach (Renderer renderer in observed)
 			{
-				int count = queue.Count(item => item.Renderer == renderer);
+				int count = 0;
+				for (int index = 0; index < queue.Count; index++)
+					if (queue[index].Renderer == renderer) count++;
 				observedTotal += count;
 				counts.Add($"{RendererLabel(renderer)}:{count}");
 			}
@@ -618,14 +612,6 @@ internal static class LimbDecalDiagnostics
 		if (afterEnergy <= beforeEnergy && afterNonZero <= beforeNonZero)
 			return $"{side}=GPU-texture-changed-without-seam-region-gain";
 		return $"{side}=GPU-texture-and-seam-region-changed; if visually clean inspect binding and sample submesh";
-	}
-
-	private static FieldInfo ResolvePendingQueueField()
-	{
-		Type expected = typeof(List<TextureDecalsPainter.DecalDescription>);
-		foreach (FieldInfo field in typeof(TextureDecalsPainter).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
-			if (field.FieldType == expected) return field;
-		return null;
 	}
 
 	private static Mesh GetMesh(Renderer renderer)
@@ -731,6 +717,9 @@ internal static class LimbDecalDiagnostics
 		$"[{color.r},{color.g},{color.b},{color.a}]";
 
 	private static ulong HashByte(ulong hash, byte value) => (hash ^ value) * 1099511628211UL;
+
+	private static ulong HashInfluence(ulong hash, int boneIndex, float weight) =>
+		weight > 0f ? HashSingle(HashInt32(hash, boneIndex), weight) : hash;
 
 	private static ulong HashInt32(ulong hash, int value)
 	{

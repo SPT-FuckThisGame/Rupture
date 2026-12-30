@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using SPTushonka.Reflection.Il2Cpp;
 
 namespace Rupture.Dismemberment.Classes
 {
@@ -70,7 +71,8 @@ internal static class ManagedGeometryWorker
             ManagedGeometryJob job = null;
             lock (Gate) if (Jobs.Count > 0) job = Jobs.Dequeue();
             if (job == null) { Signal.WaitOne(); continue; }
-            job.Execute();
+            // Jobs do Unity math and Physics.BakeMesh. Attached per job only: an idle thread must not hold up the collector.
+            using (MainThread.AttachToIl2Cpp()) job.Execute();
         }
     }
 }

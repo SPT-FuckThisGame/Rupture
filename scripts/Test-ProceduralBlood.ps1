@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
+    [string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe',
     # After a passing verification, build rupture-blood.bundle from the same project into assets/bundles.
     [switch]$BuildBundle,
     # Also measure the blood draw's GPU cost at 1920x1080 (BloodBenchmark/benchmark.json).
@@ -16,7 +16,7 @@ $started = [DateTime]::UtcNow
 foreach ($directory in @('Assets/Editor','Assets/Rupture/BloodStreams','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0","com.unity.modules.imageconversion":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0"}}'
 $sources = Join-Path $repo 'unity/RuptureWound/Assets'
 # The body wound shaders ship in the same bundle; scripts/Test-BodyWounds.ps1 verifies them.
@@ -29,8 +29,9 @@ foreach ($file in @('BloodSplatRenderer.cs','BloodStainWriter.cs','ProceduralBlo
 }
 
 function Invoke-Unity([string]$Method, [string]$Log) {
-    $arguments = @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod',$Method,'-logFile',('"'+$Log+'"'))
-    $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    $arguments = @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-executeMethod',$Method,'-logFile',('"'+$Log+'"'))
+    $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $process.WaitForExit()
     if ($process.ExitCode) { throw "$Method failed ($($process.ExitCode)); see $Log" }
 }
 

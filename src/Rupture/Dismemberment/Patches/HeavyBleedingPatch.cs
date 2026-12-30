@@ -1,13 +1,15 @@
+using System;
 using System.Reflection;
 using EFT;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using Rupture.Dismemberment.Classes.BloodStreams;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
 
 namespace Rupture.Dismemberment.Patches;
 
-public sealed class HeavyBleedingPatch : ModulePatch
+internal sealed class HeavyBleedingPatch : RupturePatch
 {
 	private struct PatchState
 	{
@@ -18,45 +20,51 @@ public sealed class HeavyBleedingPatch : ModulePatch
 		internal EFT.HealthSystem.IHealthEffect BeforeLight, BeforeHeavy;
 	}
 
-	protected override MethodBase GetTargetMethod()
-	{
-		return typeof(Player).GetMethod(nameof(Player.ApplyDamageInfo), new[]
-		{
-			typeof(EFT.Ballistics.DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType), typeof(float)
-		});
-	}
+	private static readonly HookProbe Probe = new HookProbe(nameof(HeavyBleedingPatch));
+
+	protected override MethodBase GetTargetMethod() => Target(typeof(Player), nameof(Player.ApplyDamageInfo),
+		typeof(EFT.Ballistics.DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType), typeof(float));
 
 	[PatchPrefix]
 	private static void Prefix(Player __instance, EFT.Ballistics.DamageInfo damageInfo, EBodyPart bodyPartType,
 		EBodyPartColliderType colliderType, out PatchState __state)
 	{
+		Probe.Hit();
 		__state = default;
-		if (__instance?.HealthController == null || !__instance.HealthController.IsAlive ||
-			(RagdollCoordinator.IsRemoteClient && !__instance.IsYourPlayer) || !IsFinite(damageInfo.HitPoint) ||
-			damageInfo.Direction.sqrMagnitude < 0.0001f)
+		try
 		{
-			return;
+			if (__instance?.HealthController == null || !__instance.HealthController.IsAlive ||
+				(RagdollCoordinator.IsRemoteClient && !__instance.IsYourPlayer) || !IsFinite(damageInfo.HitPoint) ||
+				damageInfo.Direction.sqrMagnitude < 0.0001f)
+			{
+				return;
+			}
+			__state.DamageInfo = damageInfo;
+			__state.BodyPart = bodyPartType;
+			__state.ColliderType = colliderType;
+			__state.BeforeLight = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.ILightBleeding>(bodyPartType);
+			__state.BeforeHeavy = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.IHeavyBleeding>(bodyPartType);
+			__state.Candidate = true;
 		}
-		__state.Candidate = true;
-		__state.DamageInfo = damageInfo;
-		__state.BodyPart = bodyPartType;
-		__state.ColliderType = colliderType;
-		__state.BeforeLight = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.ILightBleeding>(bodyPartType);
-		__state.BeforeHeavy = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.IHeavyBleeding>(bodyPartType);
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 
 	[PatchPostfix]
 	private static void Postfix(Player __instance, PatchState __state)
 	{
-		if (!__state.Candidate || __instance?.HealthController == null || !__instance.HealthController.IsAlive)
+		try
 		{
-			return;
+			if (!__state.Candidate || __instance?.HealthController == null || !__instance.HealthController.IsAlive)
+			{
+				return;
+			}
+			EFT.HealthSystem.IHealthEffect heavy = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.IHeavyBleeding>(__state.BodyPart);
+			EFT.HealthSystem.IHealthEffect light = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.ILightBleeding>(__state.BodyPart);
+			if ((heavy != null && !BleedEmissionPolicy.Same(heavy, __state.BeforeHeavy)) ||
+				(light != null && !BleedEmissionPolicy.Same(light, __state.BeforeLight)))
+				BleedingWoundTracker.Capture(__instance, __state.DamageInfo, __state.BodyPart, __state.ColliderType);
 		}
-		EFT.HealthSystem.IHealthEffect heavy = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.IHeavyBleeding>(__state.BodyPart);
-		EFT.HealthSystem.IHealthEffect light = __instance.HealthController.FindExistingEffect<EFT.HealthSystem.ILightBleeding>(__state.BodyPart);
-		if ((heavy != null && !ReferenceEquals(heavy, __state.BeforeHeavy)) ||
-			(light != null && !ReferenceEquals(light, __state.BeforeLight)))
-			BleedingWoundTracker.Capture(__instance, __state.DamageInfo, __state.BodyPart, __state.ColliderType);
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 
 	private static bool IsFinite(Vector3 value)

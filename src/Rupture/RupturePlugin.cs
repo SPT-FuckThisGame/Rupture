@@ -1,27 +1,22 @@
 using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Reflection;
 using BepInEx;
-using BepInEx.Configuration;
-using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using Comfort.Common;
+using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.Injection;
 using EFT;
-using EFT.Interactive;
 using EFT.UI;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
-using Rupture.Combined.Patches;
+using Rupture.Hooks;
 using Rupture.Impacts;
 using Rupture.Dismemberment.Classes;
 using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Dismemberment.Classes.HeadWounds;
 using Rupture.Dismemberment.Classes.Limbs;
 using Rupture.Dismemberment.Classes.Fractures;
-using Rupture.Dismemberment.Classes.Packets;
 using Rupture.Dismemberment.Patches;
 using Rupture.Ragdolls.Classes;
-using Rupture.Ragdolls.Classes.Packets;
 using Rupture.Ragdolls.External;
 using Rupture.Ragdolls.Patches;
 using MainThreadStage = Rupture.Ragdolls.Classes.ShadowRagdollWorld.MainThreadStage;
@@ -29,23 +24,22 @@ using MainThreadStage = Rupture.Ragdolls.Classes.ShadowRagdollWorld.MainThreadSt
 namespace Rupture;
 
 [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
+[BepInDependency("com.sptushonka.core")]
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
-[BepInDependency("com.janky.hollywoodfx", BepInDependency.DependencyFlags.SoftDependency)]
-[DefaultExecutionOrder(32000)]
-public class RupturePlugin : BaseUnityPlugin
+public class RupturePlugin : BasePlugin
 {
-	private bool _initialized;
+	private HookSet _configurationHooks;
 	private bool _wasInRaid;
 	private bool _raidSimulationStarted;
 
 	public static RupturePlugin Instance { get; private set; }
-	internal static RuptureLog Log { get; private set; }
+	internal static new RuptureLog Log { get; private set; }
 
-	public void Awake()
+	public override void Load()
 	{
 		Integration.CorpseDragV1.InitializeThread();
 		Instance = this;
-		Log = new RuptureLog(Logger);
+		Log = new RuptureLog(base.Log);
 		RuptureConfiguration.Initialize(Config);
 		try
 		{
@@ -54,158 +48,67 @@ public class RupturePlugin : BaseUnityPlugin
 		catch (Exception exception)
 		{
 			Log.LogError("Rupture initialization stopped: optional Fika integration failed. " + exception);
-			enabled = false;
 			return;
 		}
-		_initialized = true;
-		if (!MultiplayerRuntime.Current.IsHeadless) gameObject.AddComponent<WeaponColliderDebugView>();
-		if (!MultiplayerRuntime.Current.IsHeadless) Casings.CasingHooks.Install();
-		if (!MultiplayerRuntime.Current.IsHeadless) BloodDecalBatch.Install();
+		RegisterComponents();
+		bool graphical = !MultiplayerRuntime.Current.IsHeadless;
+		if (graphical) AddComponent<WeaponColliderDebugView>();
+		if (graphical) Casings.CasingHooks.Install();
+		if (graphical) BloodDecalBatch.Install();
 		Clothing.ClothingBundleLoader.Install();
-		new ConfigurationSavePatch().Enable();
-		StartCoroutine(WoundResources.Load());
+		_configurationHooks = HookSet.TryStart("Configuration save guard", "settings received from a host can be saved as your own.",
+			() => new ModulePatch[] { new ConfigurationSavePatch() });
+		WoundResources.Load();
 		ImpactHooks.Install();
 		Health.BotSeverHooks.Install();
-
-		HollywoodFxCompatibility.Install();
-		new DecalCapacityPatch().Enable();
-		new DecalMeshIndexFormatPatch().Enable();
-		BodyDecalLodPatch.Install();
-		BodyDecalResolutionPatch.Install();
-		if (!MultiplayerRuntime.Current.IsHeadless) BodyWoundPaintPatch.Install();
-		new HeavyBleedingPatch().Enable();
-		new KillPatch().Enable();
-		new BodiesImpulsePatch().Enable();
-		LethalImpulseHooks.Install();
-		RootVelocityHooks.Install();
-		new GrenadeDeadBodiesPatch().Enable();
-		new Rupture.Ragdolls.Patches.GameStartedPatch().Enable();
-		new HelmetThrowPhysicsPatch().Enable();
-		HeadgearPhysicsLifetimePatch.Install();
-		new HeadgearOperationPatch().Enable();
-		EnableNativeRagdollIntegration();
-		EnableShadowRigidbodyBridge();
-
-		ConsoleScreen.Processor.RegisterCommand("RPTPhysicsStatus", RagdollPhysicsDiagnostics.LogStatus);
-		ConsoleScreen.Processor.RegisterCommand("RPTPhysicsBodies", RagdollPhysicsDiagnostics.LogSupportedBodies);
-		ConsoleScreen.Processor.RegisterCommand("RPTPhysicsScene", RagdollPhysicsDiagnostics.LogSceneCensus);
-		ConsoleScreen.Processor.RegisterCommand("RPTPhysicsSample", RagdollPhysicsDiagnostics.ToggleCounterSample);
-		ConsoleScreen.Processor.RegisterCommand("RPTLethalDump", LethalImpulseExperiment.Dump);
-		ConsoleScreen.Processor.RegisterCommand("RPTVelocityDump", RootVelocityExperiment.Dump);
-		ConsoleScreen.Processor.RegisterCommand("RPTAngularDump", AngularDriveExperiment.Dump);
-		ConsoleScreen.Processor.RegisterCommand("RPTShadowStatus", ShadowRagdollWorld.LogStatus);
-		ConsoleScreen.Processor.RegisterCommand("RPTHeadWoundStatus", HeadWoundSystem.LogStatus);
-		ConsoleScreen.Processor.RegisterCommand("RPTCorpseRenderDump", CorpseRenderDiagnostics.Dump);
-		ConsoleScreen.Processor.RegisterCommand("RPTCorpseBoundsTest", CorpseRenderDiagnostics.TestBounds);
-		ConsoleScreen.Processor.RegisterCommand("RPTCorpseOcclusionTest", CorpseRenderDiagnostics.TestOcclusion);
+		DecalHooks.Install();
+		RagdollHooks.Install();
+		// Last: from here on Unity calls the per-frame methods below.
+		AddComponent<RuptureHost>();
 		Log.Initialization($"Rupture {PluginInfo.Version} initialized (build {typeof(RupturePlugin).Assembly.ManifestModule.ModuleVersionId:N}). Performance trace schema=13 (kill-window trace, frame work budget). Runtime diagnostics require Enable Debug Logging.");
 	}
 
-	private static void EnableNativeRagdollIntegration()
+	/// <summary>
+	/// Makes every component known to the game now. Interop otherwise registers a class when it is first added, which
+	/// cost 19 ms in the frame of a raid's first head wound.
+	/// </summary>
+	private static void RegisterComponents()
 	{
-		MethodInfo ragdollStart = typeof(EFT.Interactive.CorpseRagdoll).GetMethod(
-			"Start",
-			BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-			null,
-			Type.EmptyTypes,
-			null);
-		MethodInfo corpseCheck = typeof(Corpse).GetMethod(
-			nameof(Corpse.CheckCorpseIsStill),
-			BindingFlags.Instance | BindingFlags.Public,
-			null,
-			new[] { typeof(bool), typeof(float) },
-			null);
-		MethodInfo observedCorpseCheck = typeof(ObservedCorpse).GetMethod(
-			nameof(ObservedCorpse.CheckCorpseIsStill),
-			BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
-			null,
-			new[] { typeof(bool), typeof(float) },
-			null);
-		if (ragdollStart == null || corpseCheck == null || observedCorpseCheck == null)
-		{
-			RupturePlugin.Log.InitializationWarning("Native ragdoll ABI targets are unavailable. RPT lifecycle patches were not installed; EFT corpse behavior remains unchanged.");
-			ShadowRagdollWorld.Disable("The required native ragdoll lifecycle ABI is unavailable.");
-			return;
-		}
-
-		new RagdollClassPatch().Enable();
-		new CorpseSleepPatch().Enable();
-		new ObservedCorpseSleepPatch().Enable();
-		MethodInfo ragdollWake = typeof(EFT.Interactive.CorpseRagdoll).GetMethod(
-			nameof(EFT.Interactive.CorpseRagdoll.WakeUp),
-			BindingFlags.Instance | BindingFlags.Public,
-			null,
-			Type.EmptyTypes,
-			null);
-		if (ragdollWake != null)
-		{
-			new RagdollWakePatch().Enable();
-		}
-		else
-		{
-			ShadowRagdollWorld.Disable("EFT.Interactive.CorpseRagdoll.WakeUp is unavailable, so native wake requests cannot be forwarded.");
-		}
-
-		MethodInfo attachWeapon = typeof(EFT.Interactive.CorpseRagdoll).GetMethod(
-			"AttachWeapon",
-			BindingFlags.Instance | BindingFlags.Public,
-			null,
-			new[]
-			{
-				typeof(Rigidbody),
-				typeof(GameObject),
-				typeof(PlayerBones),
-				typeof(TransformLinks),
-				typeof(bool),
-				typeof(Vector3)
-			},
-			null);
-		if (attachWeapon != null)
-		{
-			new CorpseWeaponCollisionPatch().Enable();
-			new CorpseWeaponReleasePatch().Enable();
-		}
-		else
-		{
-			RupturePlugin.Log.InitializationWarning("Native ragdoll weapon attachment ABI is unavailable. Corpse-to-own-weapon collision suppression was not installed.");
-		}
+		foreach (Type type in typeof(RupturePlugin).Assembly.GetTypes())
+			if (typeof(MonoBehaviour).IsAssignableFrom(type) && !ClassInjector.IsTypeRegisteredInIl2Cpp(type))
+				ClassInjector.RegisterTypeInIl2Cpp(type);
+		// The class behind every coroutine we start.
+		if (!ClassInjector.IsTypeRegisteredInIl2Cpp<ManagedEnumerator>()) ClassInjector.RegisterTypeInIl2Cpp<ManagedEnumerator>();
 	}
 
-	private static void EnableShadowRigidbodyBridge()
+	/// <summary>EFT's console exists only once its first scene is up.</summary>
+	private static void RegisterConsoleCommands()
 	{
-		(Type[] Parameters, string Name, Func<ModulePatch> Factory)[] targets =
-		{
-			(new[] { typeof(Vector3), typeof(ForceMode) }, nameof(Rigidbody.AddForce), () => new RigidbodyAddForcePatch()),
-			(new[] { typeof(Vector3), typeof(ForceMode) }, nameof(Rigidbody.AddRelativeForce), () => new RigidbodyAddRelativeForcePatch()),
-			(new[] { typeof(Vector3), typeof(Vector3), typeof(ForceMode) }, nameof(Rigidbody.AddForceAtPosition), () => new RigidbodyAddForceAtPositionPatch()),
-			(new[] { typeof(float), typeof(Vector3), typeof(float), typeof(float), typeof(ForceMode) }, nameof(Rigidbody.AddExplosionForce), () => new RigidbodyAddExplosionForcePatch()),
-			(new[] { typeof(Vector3), typeof(ForceMode) }, nameof(Rigidbody.AddTorque), () => new RigidbodyAddTorquePatch()),
-			(new[] { typeof(Vector3), typeof(ForceMode) }, nameof(Rigidbody.AddRelativeTorque), () => new RigidbodyAddRelativeTorquePatch())
-		};
-		foreach ((Type[] parameters, string name, Func<ModulePatch> factory) in targets)
-		{
-			MethodInfo method = typeof(Rigidbody).GetMethod(name, BindingFlags.Instance | BindingFlags.Public, null, parameters, null);
-			if (method == null || method.GetMethodBody() == null)
-			{
-				ShadowRagdollWorld.Disable($"Unity Rigidbody.{name} managed wrapper is unavailable.");
-				return;
-			}
-		}
-		foreach (var target in targets)
-		{
-			target.Factory().Enable();
-		}
+		RegisterCommand("RPTHookStatus", HookProbe.LogStatus);
+		RegisterCommand("RPTPhysicsStatus", RagdollPhysicsDiagnostics.LogStatus);
+		RegisterCommand("RPTPhysicsBodies", RagdollPhysicsDiagnostics.LogSupportedBodies);
+		RegisterCommand("RPTPhysicsScene", RagdollPhysicsDiagnostics.LogSceneCensus);
+		RegisterCommand("RPTPhysicsSample", RagdollPhysicsDiagnostics.ToggleCounterSample);
+		RegisterCommand("RPTLethalDump", LethalImpulseExperiment.Dump);
+		RegisterCommand("RPTVelocityDump", RootVelocityExperiment.Dump);
+		RegisterCommand("RPTAngularDump", AngularDriveExperiment.Dump);
+		RegisterCommand("RPTShadowStatus", ShadowRagdollWorld.LogStatus);
+		RegisterCommand("RPTHeadWoundStatus", HeadWoundSystem.LogStatus);
+		RegisterCommand("RPTCorpseRenderDump", CorpseRenderDiagnostics.Dump);
+		RegisterCommand("RPTCorpseBoundsTest", CorpseRenderDiagnostics.TestBounds);
+		RegisterCommand("RPTCorpseOcclusionTest", CorpseRenderDiagnostics.TestOcclusion);
 	}
 
-	private void Start()
+	private static void RegisterCommand(string name, Action command) => ConsoleScreen.Processor.RegisterCommand(name, command);
+
+	internal void OnStart()
 	{
-		if (!_initialized) return;
+		RegisterConsoleCommands();
 		ShadowVisiblePosePlayerLoop.EnsureInstalled();
 	}
 
-	private void Update()
+	internal void OnUpdate()
 	{
-		if (!_initialized) return;
 		long callbackStarted = ShadowRagdollWorld.PerformanceLoggingEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 		bool raidWorldActive = Singleton<GameWorld>.Instantiated;
 		FrameWorkBudget.BeginFrame(RuptureConfiguration.ProceduralLimbCutMainThreadBudget?.Value ?? 2f);
@@ -270,9 +173,8 @@ public class RupturePlugin : BaseUnityPlugin
 		}
 	}
 
-	private void LateUpdate()
+	internal void OnLateUpdate()
 	{
-		if (!_initialized) return;
 		long callbackStarted = ShadowRagdollWorld.PerformanceLoggingEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 		bool raidSimulationActive = _raidSimulationStarted && Singleton<GameWorld>.Instantiated;
 		try
@@ -325,12 +227,9 @@ public class RupturePlugin : BaseUnityPlugin
 		RagdollPhysicsDiagnostics.Reset();
 	}
 
-	private void OnDestroy()
+	internal void OnShutdown()
 	{
-		if (!_initialized) return;
-		HeadgearPhysicsLifetimePatch.Shutdown();
-		LethalImpulseHooks.Shutdown();
-		RootVelocityHooks.Shutdown();
+		RagdollHooks.Shutdown();
 		ShadowVisiblePosePlayerLoop.Remove();
 		ResetRuntimeServices();
 		ExternalPhysicsBackendLoader.Shutdown();
@@ -339,12 +238,10 @@ public class RupturePlugin : BaseUnityPlugin
 		WoundResources.Shutdown();
 		ImpactHooks.Shutdown();
 		Health.BotSeverHooks.Shutdown();
-		BodyDecalLodPatch.Shutdown();
-		BodyDecalResolutionPatch.Shutdown();
-		BodyWoundPaintPatch.Shutdown();
+		DecalHooks.Shutdown();
+		_configurationHooks?.Stop();
 		if (!MultiplayerRuntime.Current.IsHeadless) Casings.CasingHooks.Shutdown();
 		if (!MultiplayerRuntime.Current.IsHeadless) BloodDecalBatch.Shutdown();
 		MultiplayerRuntime.Shutdown();
 	}
-
 }

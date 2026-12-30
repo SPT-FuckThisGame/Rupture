@@ -24,17 +24,17 @@ namespace EFT
     public class FixtureBone { public Transform Original; }
     public class FixtureBones { public FixtureBone Head = new FixtureBone(); }
     public class FixtureSkin { public Renderer[] Renderers; public IEnumerable<Renderer> GetRenderers() => Renderers; }
-    public class PlayerBody { public void GetBodyRenderersNonAlloc(List<Systems.Effects.BodyRenderer> output) { } public Dictionary<EBodyModelPart, FixtureSkin> BodySkins = new Dictionary<EBodyModelPart, FixtureSkin>(); }
+    public class PlayerBody { public void GetBodyRenderersNonAlloc(List<Il2CppSystems.Effects.BodyRenderer> output) { } public Dictionary<EBodyModelPart, FixtureSkin> BodySkins = new Dictionary<EBodyModelPart, FixtureSkin>(); }
     public class Player : MonoBehaviour
     {
         public string ProfileId;
         public PlayerBody PlayerBody;
         public FixtureBones PlayerBones;
-        public void GetBodyRenderersNonAlloc(List<Systems.Effects.BodyRenderer> output) { }
+        public void GetBodyRenderersNonAlloc(List<Il2CppSystems.Effects.BodyRenderer> output) { }
     }
 }
 namespace Comfort.Common { public static class Singleton<T> where T : class { public static T Instance; public static bool Instantiated => Instance != null; } }
-namespace Systems.Effects
+namespace Il2CppSystems.Effects
 {
     public enum EDecalTextureType { Blood }
     public class BodyRenderer { public EDecalTextureType DecalType; public Renderer[] Renderers; }
@@ -107,7 +107,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
     public static class BodyWoundSystem
     {
         public static void CopyWounds(Renderer source, Renderer destination) { }
-        public static void PaintSplash(Systems.Effects.Effects effects, List<Systems.Effects.BodyRenderer> renderers, Vector3 point, Vector3 direction) { }
+        public static void PaintSplash(Il2CppSystems.Effects.Effects effects, List<Il2CppSystems.Effects.BodyRenderer> renderers, Vector3 point, Vector3 direction) { }
     }
     public static class PulsatingBloodStreamSystem
     {

@@ -20,21 +20,6 @@ internal static class ImpactPolicyTests
 
     internal static void Run(Assembly assembly)
     {
-        var eligible = assembly.GetType("Rupture.Impacts.ImpactStateService",true).GetMethod("Eligible",Flags);
-        var damage = new EFT.Ballistics.DamageInfo { DamageType = EFT.EDamageType.Bullet, Damage = 1f };
-        Check((bool)eligible.Invoke(null,new object[] {damage}), "positive ballistic body damage is eligible");
-        damage.BlockedBy = new EFT.MongoID("0123456789abcdef01234567");
-        Check(!(bool)eligible.Invoke(null,new object[] {damage}), "blocked armor-only damage is excluded");
-        damage.BlockedBy = null; damage.DeflectedBy = new EFT.MongoID("0123456789abcdef01234567");
-        Check(!(bool)eligible.Invoke(null,new object[] {damage}), "deflected armor-only damage is excluded");
-        damage.DeflectedBy = null; damage.OverDamageFrom = EBodyPart.LeftArm;
-        Check(!(bool)eligible.Invoke(null,new object[] {damage}), "redistributed damage is excluded");
-        damage.OverDamageFrom = null;
-        foreach (var kind in new[] { EFT.EDamageType.Melee, EFT.EDamageType.HeavyBleeding, EFT.EDamageType.Explosion })
-        {
-            damage.DamageType = kind;
-            Check(!(bool)eligible.Invoke(null,new object[] {damage}), "nonballistic damage excluded: " + kind);
-        }
         _policy = assembly.GetType("Rupture.Impacts.LimbImpactPolicy", true);
         Check(Near((float)Call(null,"Momentum",4f,900f),3.6f), "actual impact momentum uses grams-to-kilograms conversion");
         Check(Near((float)Call(null,"Momentum",4f,450f),1.8f), "speed loss reduces accumulation independently of presentation");

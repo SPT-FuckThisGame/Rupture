@@ -133,8 +133,8 @@ public static class RuptureConfiguration
 			null,
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 4 }));
 		MaxDecals = config.Bind("Blood | Performance", "Maximum Ground Decals", 2048, new ConfigDescription(
-			"Capacity of EFT's static environment decal pool, which holds impact marks on static geometry and, while Procedural Environment Blood is off or unavailable, all blood decals. Impact marks on movable objects keep EFT's own pool size. Applied when the next world loads. Values below one use one decal.",
-			null,
+			"Capacity of EFT's static environment decal pool, which holds impact marks on static geometry and, while Procedural Environment Blood is off or unavailable, all blood decals. Impact marks on movable objects keep EFT's own pool size. At most 2730, the most EFT's decal meshes can hold. Applied when the next world loads. Values below one use one decal.",
+			new AcceptableValueRange<int>(1, Dismemberment.Patches.DecalCapacityPatch.MaximumDecals),
 			new ConfigurationManagerAttributes { IsAdvanced = true, Order = 3 }));
 		MaxBodyDecalResolution = config.Bind("Blood | Performance", "Maximum Body Decal Resolution", 512, new ConfigDescription(
 			"Largest size of the textures that hold blood and bullet holes on bodies, clothing and gear. EFT gives every painted mesh its own texture and creates 128 of them when a raid loads: about 32 MiB at 256, 128 MiB at 512 and 512 MiB at 1024, growing with every body hit. EFT itself uses 256; HollywoodFX's Wound Decals on Bodies raises it to 1024, and this setting overrides that. Lower values save video memory but make wound edges softer. It never raises the size. Applies from the next raid. Local setting: not synchronized.",

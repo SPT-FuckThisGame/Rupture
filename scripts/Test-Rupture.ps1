@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL,
-    [string]$FikaPluginPath,
+    [string]$SptInstallPath = $env:TARKOV_SPT5_INSTALL,
     [string]$ClothingReport,
     [string]$FixtureDirectory,
     [string]$Python = 'py',
@@ -10,13 +9,15 @@ param(
     [switch]$UnityRuntime
 )
 $ErrorActionPreference = 'Stop'
-if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT5_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $referenceArgs = @("-p:SptInstallPath=$SptInstallPath")
-if ($FikaPluginPath) { $referenceArgs += "-p:FikaPluginPath=$FikaPluginPath" }
 & dotnet build (Join-Path $repo 'Rupture.slnx') -c Release @referenceArgs --disable-build-servers -m:1 -v minimal
 if ($LASTEXITCODE) { throw 'Managed build failed.' }
-& dotnet (Join-Path $repo 'tests/Rupture.RegressionTests/bin/Release/net8.0/Rupture.RegressionTests.dll') (Join-Path $repo 'src/Rupture/bin/Release/netstandard2.1/Rupture.dll') (Join-Path $repo 'src/Rupture.Fika/bin/Release/netstandard2.1/Rupture.Fika.dll')
+# The runner loads the editor's Unity assemblies, so it stays outside the solution.
+& dotnet build (Join-Path $repo 'tests/Rupture.RegressionTests/Rupture.RegressionTests.csproj') -c Release @referenceArgs --disable-build-servers -m:1 -v minimal
+if ($LASTEXITCODE) { throw 'Regression runner build failed.' }
+& dotnet (Join-Path $repo 'tests/Rupture.RegressionTests/bin/Release/net10.0/Rupture.RegressionTests.dll') (Join-Path $repo 'src/Rupture/bin/Release/net10.0/Rupture.dll') (Join-Path $repo 'src/Rupture.PhysXBackend/bin/Release/net10.0/Rupture.PhysXBackend.dll') $SptInstallPath
 if ($LASTEXITCODE) { throw 'Managed regressions failed.' }
 foreach ($test in @('BundleDirectoryCase','ExternalPhysXArchitecture','GrenadeDismemberment','ImpactWiring','ProceduralHeadWound','PulsatingBloodStream','Reliability','WoundBundle')) {
     & (Join-Path $repo "tests/$test.Tests.ps1")
@@ -34,7 +35,6 @@ if ($ClothingReport) {
 }
 if ($Native) { & (Join-Path $repo 'scripts/Build-PhysXBackend.ps1') }
 if ($UnityRuntime) {
-    & (Join-Path $repo 'scripts/Test-PhysXBootstrapRuntime.ps1')
     & (Join-Path $repo 'scripts/Test-LiveSeverRuntime.ps1')
     & (Join-Path $repo 'scripts/Test-HeadWoundWorker.ps1')
     & (Join-Path $repo 'scripts/Test-ReliabilityRuntime.ps1')
@@ -46,4 +46,4 @@ if ($UnityRuntime) {
     & (Join-Path $repo 'scripts/Test-WeaponColliderDebug.ps1')
     & (Join-Path $repo 'scripts/Test-WeaponColliderGeometry.ps1')
 }
-Write-Output "PASS: managed behavioral regressions and structural checks. Native requested=$Native; Unity runtime requested=$UnityRuntime. Live EFT/Fika acceptance remains separate."
+Write-Output "PASS: managed behavioral regressions and structural checks. Native requested=$Native; Unity runtime requested=$UnityRuntime. Live EFT acceptance remains separate."

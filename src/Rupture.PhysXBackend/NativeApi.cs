@@ -250,7 +250,15 @@ internal sealed class NativeApi : IDisposable
 	{
 		internal float X, Y, Z;
 		internal Vec3(Vector3 value) { X = value.x; Y = value.y; Z = value.z; }
-		internal Vector3 ToUnity() => new Vector3(X, Y, Z);
+		// Field writes only: the owner thread is not attached to IL2CPP, and Unity's constructors are engine calls.
+		internal Vector3 ToUnity()
+		{
+			Vector3 value = default;
+			value.x = X;
+			value.y = Y;
+			value.z = Z;
+			return value;
+		}
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -258,7 +266,17 @@ internal sealed class NativeApi : IDisposable
 	{
 		internal float X, Y, Z, W;
 		internal Quat(Quaternion value) { X = value.x; Y = value.y; Z = value.z; W = value.w; }
-		internal Quaternion ToUnity() => new Quaternion(X, Y, Z, W);
+		internal static Quat Identity => new Quat { W = 1f };
+		/// <summary>Field writes only, like <see cref="Vec3.ToUnity"/>.</summary>
+		internal Quaternion ToUnity()
+		{
+			Quaternion value = default;
+			value.x = X;
+			value.y = Y;
+			value.z = Z;
+			value.w = W;
+			return value;
+		}
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -268,6 +286,7 @@ internal sealed class NativeApi : IDisposable
 		internal Quat Rotation;
 		internal Pose(Vector3 position, Quaternion rotation) { Position = new Vec3(position); Rotation = new Quat(rotation); }
 		internal Pose(Transform transform) : this(transform.position, transform.rotation) { }
+		internal static Pose Identity => new Pose { Rotation = Quat.Identity };
 	}
 
 	[StructLayout(LayoutKind.Sequential)]
@@ -277,11 +296,13 @@ internal sealed class NativeApi : IDisposable
 		internal Vec3 Gravity;
 		internal float BounceThresholdVelocity;
 		internal uint SolverType, FrictionType, SceneFlags, GraphicalCasings;
-		internal static SceneDesc Create(int threads, UnitySceneSettings source) => new SceneDesc
+		/// <summary>Main thread only: reads Unity's gravity and bounce threshold.</summary>
+		internal static SceneDesc Create(ExternalBackendOptions options, UnitySceneSettings source) => new SceneDesc
 		{
-			StructSize = (uint)Marshal.SizeOf<SceneDesc>(), DispatcherThreads = (uint)threads,
+			StructSize = (uint)Marshal.SizeOf<SceneDesc>(), DispatcherThreads = (uint)options.DispatcherThreads,
 			Gravity = new Vec3(Physics.gravity), BounceThresholdVelocity = Physics.bounceThreshold,
-			SolverType = source.SolverType, FrictionType = source.FrictionType,
+			// EFT's scene is PGS (the source reading hard-codes it); the solver is the one scene setting Rupture chooses itself.
+			SolverType = (uint)options.Solver, FrictionType = source.FrictionType, GraphicalCasings = options.GraphicalCasings ? 1u : 0u,
 			// PxSceneFlag::eENABLE_CCD is required by our swept corpse actors even
 			// when the source Unity scene has no continuous bodies of its own.
 			SceneFlags = source.SceneFlags | (1u << 1)

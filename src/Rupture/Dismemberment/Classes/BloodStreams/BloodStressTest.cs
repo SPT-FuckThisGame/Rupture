@@ -5,10 +5,10 @@ using Comfort.Common;
 using DeferredDecals;
 using EFT;
 using EFT.CameraControl;
-using HarmonyLib;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using MeshData = DeferredDecals.DeferredDecalRenderer.ManagedMesh;
+using MeshesByMaterial = Il2CppSystem.Collections.Generic.Dictionary<UnityEngine.Material, DeferredDecals.DeferredDecalRenderer.ManagedMesh>;
 
 namespace Rupture.Dismemberment.Classes.BloodStreams;
 
@@ -36,8 +36,6 @@ internal static class BloodStressTest
     /// 0.6 both cover about the same blood area; at 1 the splats would be several times larger.
     /// </summary>
     private const float SplatRadiusPerDecalSize = 0.6f;
-    private static readonly AccessTools.FieldRef<DeferredDecalRenderer, Dictionary<Material, MeshData>> Meshes =
-        AccessTools.FieldRefAccess<DeferredDecalRenderer, Dictionary<Material, MeshData>>("_meshesDict");
     private static readonly List<Vector3> Points = new List<Vector3>();
     private static readonly List<Vector3> Normals = new List<Vector3>();
 
@@ -100,7 +98,7 @@ internal static class BloodStressTest
         DeferredDecalRenderer decals = Decals();
         if (decals != null)
         {
-            Dictionary<Material, MeshData> byMaterial = Meshes(decals);
+            MeshesByMaterial byMaterial = decals._meshesDict;
             if (ClearMesh(byMaterial, decals._environmentBlood)) meshes++;
             if (ClearMesh(byMaterial, decals._bleedingDecal)) meshes++;
         }
@@ -154,13 +152,13 @@ internal static class BloodStressTest
         return new Vector3(ring * Mathf.Cos(angle), z, ring * Mathf.Sin(angle));
     }
 
-    private static bool ClearMesh(Dictionary<Material, MeshData> byMaterial, DeferredDecalRenderer.SingleDecal decal)
+    private static bool ClearMesh(MeshesByMaterial byMaterial, DeferredDecalRenderer.SingleDecal decal)
     {
         if (decal?.DecalMaterial == null || !byMaterial.TryGetValue(decal.DecalMaterial, out MeshData data)) return false;
         // All-zero projectors are degenerate and draw nothing; the mesh and buffers stay valid.
-        Array.Clear(data.Vertices, 0, data.Vertices.Length);
-        Array.Clear(data.Normals, 0, data.Normals.Length);
-        Array.Clear(data.Tangents, 0, data.Tangents.Length);
+        data.Vertices.AsSpan().Clear();
+        data.Normals.AsSpan().Clear();
+        data.Tangents.AsSpan().Clear();
         for (int index = 0; index < data.Uvs0.Count; index++) data.Uvs0[index] = data.Uvs1[index] = data.Uvs2[index] = Vector4.zero;
         data.UpdateInnerMesh();
         return true;

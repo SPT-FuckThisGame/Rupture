@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Comfort.Common;
 using EFT;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Rupture.Dismemberment.Classes.Packets;
 using UnityEngine;
 
@@ -131,11 +132,15 @@ internal static class BloodTracks
     private static readonly Wounded[] WoundedPlayers = new Wounded[MaximumWounded];
     private static readonly Drop[] Drops = new Drop[MaximumDrops];
     private static readonly LightBleeder[] LightBleeders = new LightBleeder[MaximumLightBleeders];
-    private static readonly Collider[] BlastColliders = new Collider[256];
+    // An engine array: a managed one is copied for the query and the results never come back.
+    private static readonly Il2CppReferenceArray<Collider> BlastColliders = new Il2CppReferenceArray<Collider>(256);
     private static readonly Transform[] BlastRoots = new Transform[MaximumBlastBodies];
     private static readonly Vector3[] BlastSums = new Vector3[MaximumBlastBodies];
     private static readonly int[] BlastCounts = new int[MaximumBlastBodies];
     private static readonly Vector4[] Blasts = new Vector4[RecentBlasts];
+    private static System.IntPtr _stampList;
+    private static int _stampVersion;
+    private static float _nextStamp;
     private static int _blastWrite;
     private static readonly int[] BlastBodyIds = new int[RecentBlastBodies];
     private static readonly float[] BlastBodyTimes = new float[RecentBlastBodies];
@@ -197,7 +202,7 @@ internal static class BloodTracks
     private static void ScanPoolSteps(BloodStainWriter writer, float now)
     {
         if (!Singleton<GameWorld>.Instantiated) return;
-        List<Player> players = Singleton<GameWorld>.Instance.AllAlivePlayersList;
+        var players = Singleton<GameWorld>.Instance.AllAlivePlayersList;
         float wet = WetSeconds;
         for (int i = 0; i < players.Count; i++)
         {
@@ -266,7 +271,7 @@ internal static class BloodTracks
 
     private static int FindWalker(Player player)
     {
-        for (int i = 0; i < Walkers.Length; i++) if (ReferenceEquals(Walkers[i].Player, player)) return i;
+        for (int i = 0; i < Walkers.Length; i++) if (Walkers[i].Player == player) return i;
         return -1;
     }
 
@@ -299,7 +304,7 @@ internal static class BloodTracks
         int slot = 0;
         for (int i = 0; i < Corpses.Length; i++)
         {
-            if (ReferenceEquals(Corpses[i].Pelvis, pelvis)) return;
+            if (Corpses[i].Pelvis == pelvis) return;
             if (Corpses[i].Pelvis == null) { slot = i; break; }
             if (Corpses[i].DiedAt < Corpses[slot].DiedAt) slot = i;
         }
@@ -318,7 +323,7 @@ internal static class BloodTracks
         float damage = 0f;
         for (int i = 0; i < WoundedPlayers.Length; i++)
         {
-            if (!ReferenceEquals(WoundedPlayers[i].Player, player)) continue;
+            if (WoundedPlayers[i].Player != player) continue;
             if (now - WoundedPlayers[i].At <= WoundMemorySeconds)
             {
                 damage = WoundedPlayers[i].Damage;
@@ -517,7 +522,7 @@ internal static class BloodTracks
             if (collider == null) continue;
             Transform root = collider.transform.root;
             int body = 0;
-            while (body < bodies && !ReferenceEquals(BlastRoots[body], root)) body++;
+            while (body < bodies && BlastRoots[body] != root) body++;
             if (body == bodies)
             {
                 if (bodies == MaximumBlastBodies) continue;
@@ -601,7 +606,7 @@ internal static class BloodTracks
     /// straight down from the wound over the next second or two, drifting with a moving victim, and a living
     /// victim's hit counts toward the pool its corpse will seep. Called from the ShotDelegate prefix.
     /// </summary>
-    /// <remarks>This is the Harmony boundary: failures disable the feature for the session.</remarks>
+    /// <remarks>This is the patch boundary: failures disable the feature for the session.</remarks>
     internal static void BodyHit(EFT.Ballistics.Shot shot)
     {
         if (_hitsFaulted || shot == null || !EnvironmentBlood.TryGetWriter(out _)) return;
@@ -655,13 +660,13 @@ internal static class BloodTracks
         int slot = -1, oldest = 0;
         for (int i = 0; i < WoundedPlayers.Length; i++)
         {
-            if (ReferenceEquals(WoundedPlayers[i].Player, player)) { slot = i; break; }
+            if (WoundedPlayers[i].Player == player) { slot = i; break; }
             if (slot < 0 && WoundedPlayers[i].Player == null) slot = i;
             if (WoundedPlayers[i].At < WoundedPlayers[oldest].At) oldest = i;
         }
         if (slot < 0) slot = oldest;
         ref Wounded wounded = ref WoundedPlayers[slot];
-        if (!ReferenceEquals(wounded.Player, player) || now - wounded.At > WoundMemorySeconds)
+        if (wounded.Player != player || now - wounded.At > WoundMemorySeconds)
             wounded = new Wounded { Player = player };
         wounded.Damage += damage;
         wounded.At = now;
@@ -707,7 +712,7 @@ internal static class BloodTracks
     {
         if (!Singleton<GameWorld>.Instantiated) return;
         int scan = ++_lightScan;
-        List<Player> players = Singleton<GameWorld>.Instance.AllAlivePlayersList;
+        var players = Singleton<GameWorld>.Instance.AllAlivePlayersList;
         for (int i = 0; i < players.Count; i++)
         {
             Player player = players[i];
@@ -747,7 +752,7 @@ internal static class BloodTracks
 
     private static int FindLightBleeder(Player player)
     {
-        for (int i = 0; i < LightBleeders.Length; i++) if (ReferenceEquals(LightBleeders[i].Player, player)) return i;
+        for (int i = 0; i < LightBleeders.Length; i++) if (LightBleeders[i].Player == player) return i;
         return -1;
     }
 
@@ -768,18 +773,24 @@ internal static class BloodTracks
     /// so only the others (beyond the rendered-stream limit, human head bleeds) get a drop cluster.
     /// </summary>
     /// <returns>Whether EFT's own method should still run.</returns>
-    internal static bool ReplaceStockBleeding(List<KeyValuePair<IPlayer, float>> bleeders)
+    internal static bool ReplaceStockBleeding(Il2CppSystem.Collections.Generic.List<Il2CppSystem.Collections.Generic.KeyValuePair<IPlayer, float>> bleeders)
     {
         if (!EnvironmentBlood.ReplacesStockBleeding) return true;
         if (bleeders == null || !EnvironmentBlood.TryGetWriter(out BloodStainWriter writer)) return false;
         float time = Time.time;
+        // Reading an entry allocates a wrapper and this runs every frame: look only once a timer is due or the list changed.
+        if (bleeders.Pointer == _stampList && bleeders._version == _stampVersion && time <= _nextStamp) return false;
         float now = Time.realtimeSinceStartup;
         float maxDistance = EFTHardSettings.Instance.DRAW_BLEEDING_MAX_DISTANCE;
+        float next = float.MaxValue;
         for (int i = 0; i < bleeders.Count; i++)
         {
-            KeyValuePair<IPlayer, float> bleeder = bleeders[i];
-            if (time <= bleeder.Value) continue;
-            bleeders[i] = new KeyValuePair<IPlayer, float>(bleeder.Key, time + Random.Range(1f, 3f));
+            var bleeder = bleeders[i];
+            float due = bleeder.Value;
+            if (time <= due) { next = Mathf.Min(next, due); continue; }
+            due = time + Random.Range(1f, 3f);
+            next = Mathf.Min(next, due);
+            bleeders[i] = new Il2CppSystem.Collections.Generic.KeyValuePair<IPlayer, float>(bleeder.Key, due);
             if (!(bleeder.Key is Player player) || PulsatingBloodStreamSystem.HasRenderedStream(player)) continue;
             if (!Physics.Raycast(player.Position, Vector3.down, out RaycastHit hit, maxDistance, EFTHardSettings.Instance.ENVIRONMENT_HIT_MASK,
                 QueryTriggerInteraction.Ignore)) continue;
@@ -796,6 +807,9 @@ internal static class BloodTracks
                     Random.Range(0.01f, 0.02f), 0.4f, Next(), now, 0f);
             }
         }
+        _stampList = bleeders.Pointer;
+        _stampVersion = bleeders._version;
+        _nextStamp = next;
         return false;
     }
 

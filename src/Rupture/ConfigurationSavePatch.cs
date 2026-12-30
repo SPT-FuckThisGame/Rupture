@@ -1,13 +1,14 @@
 using System;
 using System.Reflection;
 using BepInEx.Configuration;
-using SPT.Reflection.Patching;
+using Rupture.Hooks;
+using SPTushonka.Reflection.Patching;
 
 namespace Rupture;
 
-internal sealed class ConfigurationSavePatch : ModulePatch
+internal sealed class ConfigurationSavePatch : RupturePatch
 {
-    protected override MethodBase GetTargetMethod() => typeof(ConfigFile).GetMethod(nameof(ConfigFile.Save));
+    protected override MethodBase GetTargetMethod() => Target(typeof(ConfigFile), nameof(ConfigFile.Save));
     [PatchPrefix]
     private static void Prefix(ConfigFile __instance, out bool __state) => __state = RuptureConfiguration.BeforeSave(__instance);
     [PatchFinalizer]

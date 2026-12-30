@@ -50,15 +50,15 @@ public sealed partial class ExternalPhysXRuntime
 						{
 							StructSize = (uint)Marshal.SizeOf<NativeApi.DistanceJointDesc>(),
 							Actor0 = actor.Handle, Actor1 = connected.Handle,
-							LocalPose0 = new NativeApi.Pose(Vector3.zero, Quaternion.identity),
-							LocalPose1 = new NativeApi.Pose(anchor, Quaternion.identity),
+							LocalPose0 = NativeApi.Pose.Identity,
+							LocalPose1 = new NativeApi.Pose { Position = new NativeApi.Vec3(anchor), Rotation = NativeApi.Quat.Identity },
 							MinimumDistance = 0f, MaximumDistance = slack, Tolerance = Math.Min(0.001f, slack * 0.1f),
 							BreakForce = float.MaxValue, BreakTorque = float.MaxValue,
 							MassScale = 1f, ConnectedMassScale = 1f, EnablePreprocessing = 0
 						}
 					};
 					jointHandle = _scene.CreateJoint(joint);
-					created = new ExternalBody(this, actor.Handle, Vector3.zero, snapshot.Body);
+					created = new ExternalBody(this, actor.Handle, default, snapshot.Body);
 				}
 				catch
 				{

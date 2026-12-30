@@ -5,7 +5,8 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using Newtonsoft.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using UnityEngine;
 
 namespace Rupture.Dismemberment.Classes.Limbs;
@@ -20,6 +21,12 @@ internal sealed class LimbCutCaptureSession
 	private int _successes, _failures;
 	private long _bytes;
 	private const long MaximumBytes = 128L * 1024 * 1024;
+	// The case records carry public fields, and a degenerate classification may hold non-finite numbers.
+	private static readonly JsonSerializerOptions Json = new JsonSerializerOptions
+	{
+		IncludeFields = true,
+		NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
+	};
 
 	internal LimbCutCaptureSession(string path) => DirectoryPath = path;
 
@@ -55,9 +62,7 @@ internal sealed class LimbCutCaptureSession
 		string path = Path.Combine(DirectoryPath, name + ".json.gz");
 		using (FileStream file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
 		using (GZipStream gzip = new GZipStream(file, System.IO.Compression.CompressionLevel.Fastest))
-		using (StreamWriter writer = new StreamWriter(gzip, new UTF8Encoding(false)))
-		using (JsonTextWriter json = new JsonTextWriter(writer))
-			JsonSerializer.CreateDefault().Serialize(json, value);
+			JsonSerializer.Serialize(gzip, value, Json);
 		_bytes += new FileInfo(path).Length;
 	}
 

@@ -455,7 +455,7 @@ internal static partial class ProceduralLimbWoundGeometry
 				Vector3 position = face.Point(radial, depth, fraction, extra);
 				BoneWeight weight = ring < 2 ? request.Boundary[nearest].Weight :
 					LerpWeights(request.Boundary[a].Weight, request.Boundary[b].Weight, t);
-				Vector4 tone = FaceRingTones[ring];
+				Vector4 tone = FaceRingTone(ring);
 				// Faces are added with the cut normal (reach is limited along the cut axis) and
 				// receive smooth surface normals once the grid is complete.
 				current[index] = AddSurfaceVertex(builder, position, normal, center, axisU, axisV, radius,
@@ -946,10 +946,14 @@ internal static partial class ProceduralLimbWoundGeometry
 	private static readonly float[] FaceRingDensities = { 1f, 1f, 0.75f, 0.55f, 0.38f };
 	private static readonly int[] FaceRingMinimumCounts = { 0, 0, 12, 10, 8 };
 	/// <summary>FleshMask blood, clot and wetness per face ring.</summary>
-	private static readonly Vector4[] FaceRingTones =
+	// Not a static array: its initializer would call Unity on whichever thread first used this class.
+	private static Vector4 FaceRingTone(int ring) => ring switch
 	{
-		new Vector4(0.90f, 0.24f, 0.86f), new Vector4(0.80f, 0.38f, 0.76f), new Vector4(0.74f, 0.48f, 0.70f),
-		new Vector4(0.64f, 0.64f, 0.60f), new Vector4(0.56f, 0.75f, 0.52f)
+		0 => new Vector4(0.90f, 0.24f, 0.86f),
+		1 => new Vector4(0.80f, 0.38f, 0.76f),
+		2 => new Vector4(0.74f, 0.48f, 0.70f),
+		3 => new Vector4(0.64f, 0.64f, 0.60f),
+		_ => new Vector4(0.56f, 0.75f, 0.52f)
 	};
 
 	/// <summary>

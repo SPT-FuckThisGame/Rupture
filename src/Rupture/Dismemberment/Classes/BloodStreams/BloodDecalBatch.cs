@@ -1,24 +1,29 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Runtime.InteropServices;
-using HarmonyLib;
+using DeferredDecals;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Work = Rupture.Ragdolls.Classes.ShadowRagdollWorld.MainThreadWork;
 using MeshData = DeferredDecals.DeferredDecalRenderer.ManagedMesh;
+using AttributeList = Il2CppSystem.Collections.Generic.List<UnityEngine.Rendering.VertexAttributeDescriptor>;
 
 namespace Rupture.Dismemberment.Classes.BloodStreams;
 
 // Keep native projector generation and ring insertion intact; replace only the
-// whole-mesh upload. Inside our synchronous emission scope uploads coalesce until
+// whole-mesh upload at the end of AddCubeToMesh. Inside our synchronous emission scope uploads coalesce until
 // scope exit; outside it (vanilla impact marks) the single projector uploads at
 // once. Either way only dirty ranges reach the mesh. Constructors still upload.
 internal static class BloodDecalBatch
 {
-    private static Harmony _harmony;
+    private static HookSet _hooks;
+    /// <summary>First vertex of the projector being written, or -1 outside AddCubeToMesh.</summary>
+    private static int _projectorStart = -1;
     private static int _depth;
     private const int ProjectorVertices = 24, MaximumRanges = 32, MaximumPartialVertices = 768, VertexStride = 88;
     [StructLayout(LayoutKind.Sequential)]
@@ -51,44 +56,59 @@ internal static class BloodDecalBatch
     private static readonly List<Pending> PendingMeshes = new List<Pending>(4);
     private static readonly Pending Immediate = new Pending();
     private static readonly Vertex[] Scratch = new Vertex[MaximumPartialVertices];
-    private static readonly List<VertexAttributeDescriptor> Attributes = new List<VertexAttributeDescriptor>(6);
+    private static AttributeList _attributes;
     private static int _pendingCount;
     private static bool _partialFailed;
-    internal static void Install()
+    internal static void Install() => _hooks = HookSet.TryStart("Blood decal batching", "native uploads are retained.",
+        () => new ModulePatch[] { new ProjectorPatch(), new UploadPatch() });
+
+    /// <summary>Notes which vertices the projector goes to: the upload itself is not told.</summary>
+    internal sealed class ProjectorPatch : RupturePatch
     {
-        _harmony = new Harmony("com.rupture.blood-decal-batch");
-        try
+        private static readonly HookProbe Probe = new HookProbe("BloodDecalProjectorPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(DeferredDecalRenderer), nameof(DeferredDecalRenderer.AddCubeToMesh),
+            typeof(Vector3), typeof(Vector3), typeof(MeshData), typeof(DeferredDecalRenderer.SingleDecal), typeof(float));
+
+        [PatchPrefix]
+        private static void Prefix(DeferredDecalRenderer __instance)
         {
-            var target = AccessTools.DeclaredMethod(typeof(MeshData), nameof(MeshData.PasteProjectorIntoMiddle));
-            if (target == null) throw new MissingMethodException("DeferredDecalMeshDataClass.PasteProjectorIntoMiddle");
-            _harmony.Patch(target, transpiler: new HarmonyMethod(typeof(BloodDecalBatch), nameof(Transpile)));
+            Probe.Hit();
+            try { _projectorStart = __instance._currentDecalIndex * ProjectorVertices; }
+            catch (Exception exception) { Probe.Fail(exception); }
         }
-        catch (Exception exception)
-        {
-            _harmony.UnpatchSelf(); _harmony = null;
-            RupturePlugin.Log.LogWarning("Blood decal batching unavailable; native uploads retained: " + exception.Message);
-        }
+
+        [PatchFinalizer]
+        private static void Finalizer() => _projectorStart = -1;
     }
-    private static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> instructions)
+
+    internal sealed class UploadPatch : RupturePatch
     {
-        var code = new List<CodeInstruction>(instructions);
-        MethodInfo original = AccessTools.DeclaredMethod(typeof(MeshData), nameof(MeshData.UpdateInnerMesh));
-        MethodInfo replacement = AccessTools.DeclaredMethod(typeof(BloodDecalBatch), nameof(Upload));
-        int matches = 0;
-        for (int i = 0; i < code.Count; i++)
-            if (code[i].Calls(original))
+        private static readonly HookProbe Probe = new HookProbe("BloodDecalUploadPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(MeshData), nameof(MeshData.UpdateInnerMesh));
+
+        [PatchPrefix]
+        private static bool Prefix(MeshData __instance)
+        {
+            Probe.Hit();
+            int start = _projectorStart;
+            if (start < 0) return true;
+            // Cleared first: a full upload below calls the patched method again.
+            _projectorStart = -1;
+            try
             {
-                // The native receiver is already on the stack. Append startvIndex.
-                // Copy metadata through Harmony rather than exposing its Framework Label
-                // type to the netstandard build's Reflection.Emit facade.
-                var argument = new CodeInstruction(code[i]) { opcode = OpCodes.Ldarg_1, operand = null };
-                code[i] = new CodeInstruction(OpCodes.Call, replacement);
-                code.Insert(i++, argument);
-                matches++;
+                Upload(__instance, start);
+                return false;
             }
-        if (matches != 1) throw new InvalidOperationException("Expected exactly one native projector mesh upload, found " + matches);
-        return code;
+            catch (Exception exception)
+            {
+                Probe.Fail(exception);
+                return true;
+            }
+        }
     }
+
     private static void Upload(MeshData data, int startvIndex)
     {
         if (_depth == 0)
@@ -102,7 +122,7 @@ internal static class BloodDecalBatch
         }
         ShadowRagdollWorld.RecordMainThreadWork(Work.BloodDecalDeferredUploads, 1);
         for (int i = 0; i < _pendingCount; i++)
-            if (ReferenceEquals(PendingMeshes[i].Data, data)) { PendingMeshes[i].Add(startvIndex); return; }
+            if (PendingMeshes[i].Data.Pointer == data.Pointer) { PendingMeshes[i].Add(startvIndex); return; }
         if (_pendingCount == PendingMeshes.Count) PendingMeshes.Add(new Pending());
         Pending pending = PendingMeshes[_pendingCount++];
         pending.Data = data; pending.Count = 0; pending.Full = false; pending.Add(startvIndex);
@@ -115,14 +135,15 @@ internal static class BloodDecalBatch
             data.Normals.Length != count || data.Tangents.Length != count ||
             data.Uvs0.Count != count || data.Uvs1.Count != count || data.Uvs2.Count != count ||
             mesh.GetVertexBufferStride(0) != VertexStride) return false;
-        Attributes.Clear(); mesh.GetVertexAttributes(Attributes);
-        if (Attributes.Count != 6) return false;
+        AttributeList attributes = _attributes ??= new AttributeList(6);
+        attributes.Clear(); mesh.GetVertexAttributes(attributes);
+        if (attributes.Count != 6) return false;
         int offset = 0;
-        for (int i = 0; i < Attributes.Count; i++)
+        for (int i = 0; i < attributes.Count; i++)
         {
             VertexAttribute expected = i == 0 ? VertexAttribute.Position : i == 1 ? VertexAttribute.Normal :
                 i == 2 ? VertexAttribute.Tangent : (VertexAttribute)((int)VertexAttribute.TexCoord0 + i - 3);
-            var attribute = Attributes[i]; int dimension = i < 2 ? 3 : 4;
+            var attribute = attributes[i]; int dimension = i < 2 ? 3 : 4;
             if (attribute.attribute != expected || attribute.format != VertexAttributeFormat.Float32 ||
                 attribute.dimension != dimension || attribute.stream != 0 || mesh.GetVertexAttributeOffset(expected) != offset) return false;
             offset += dimension * sizeof(float);
@@ -144,17 +165,20 @@ internal static class BloodDecalBatch
                 else
                 {
                     Bounds bounds = data.Mesh.bounds;
+                    // Views of the engine arrays; reading the lists element by element would box every value.
+                    Span<Vector3> positions = data.Vertices.AsSpan(), normals = data.Normals.AsSpan();
+                    Span<Vector4> tangents = data.Tangents.AsSpan(), uv0 = Items(data.Uvs0), uv1 = Items(data.Uvs1), uv2 = Items(data.Uvs2);
                     for (int range = 0; range < pending.Count; range++)
                     {
                         Range dirty = pending.Ranges[range]; int count = dirty.End - dirty.Start;
                         for (int j = 0; j < count; j++)
                         {
                             int index = dirty.Start + j;
-                            Scratch[j] = new Vertex { Position = data.Vertices[index], Normal = data.Normals[index],
-                                Tangent = data.Tangents[index], Uv0 = data.Uvs0[index], Uv1 = data.Uvs1[index], Uv2 = data.Uvs2[index] };
-                            bounds.Encapsulate(data.Vertices[index]);
+                            Scratch[j] = new Vertex { Position = positions[index], Normal = normals[index],
+                                Tangent = tangents[index], Uv0 = uv0[index], Uv1 = uv1[index], Uv2 = uv2[index] };
+                            bounds.Encapsulate(positions[index]);
                         }
-                        data.Mesh.SetVertexBufferData(Scratch, 0, dirty.Start, count, 0, MeshUpdateFlags.DontRecalculateBounds);
+                        Write(data.Mesh, dirty.Start, count);
                         if (trace) { ShadowRagdollWorld.RecordMainThreadWork(Work.BloodDecalUploadRanges, 1); RecordVolume(count); }
                     }
                     data.Mesh.bounds = bounds;
@@ -176,6 +200,15 @@ internal static class BloodDecalBatch
         else if (trace) ShadowRagdollWorld.RecordMainThreadWork(Work.BloodDecalPartialUploads, 1);
         if (trace) ShadowRagdollWorld.RecordMainThreadWork(Work.BloodDecalUploads, 1);
     }
+    private static Span<Vector4> Items(Il2CppSystem.Collections.Generic.List<Vector4> list) =>
+        list._items.Cast<Il2CppStructArray<Vector4>>().AsSpan().Slice(0, list.Count);
+
+    private static unsafe void Write(Mesh mesh, int start, int count)
+    {
+        fixed (Vertex* source = Scratch)
+            mesh.InternalSetVertexBufferData(0, (IntPtr)source, 0, start, count, sizeof(Vertex), MeshUpdateFlags.DontRecalculateBounds);
+    }
+
     private static void RecordVolume(int vertices)
     {
         ShadowRagdollWorld.RecordMainThreadWork(Work.BloodDecalUploadVertices, vertices);
@@ -200,5 +233,5 @@ internal static class BloodDecalBatch
         for (int i = 0; i < _pendingCount; i++) PendingMeshes[i].Data = null;
         _pendingCount = 0;
     }
-    internal static void Shutdown() { _harmony?.UnpatchSelf(); _harmony = null; ClearPending(); Immediate.Data = null; _depth = 0; _partialFailed = false; }
+    internal static void Shutdown() { _hooks?.Stop(); _hooks = null; ClearPending(); Immediate.Data = null; _depth = 0; _partialFailed = false; _projectorStart = -1; }
 }

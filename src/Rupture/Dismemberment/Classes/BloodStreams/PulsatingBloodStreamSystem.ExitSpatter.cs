@@ -80,7 +80,7 @@ internal static partial class PulsatingBloodStreamSystem
 	/// Emits exit spatter for a body hit whose projectile continues past the body. Called from the
 	/// ShotDelegate prefix, where EFT has already created the continuing child shots.
 	/// </summary>
-	/// <remarks>This is the Harmony boundary: failures disable the feature once and restore vanilla.</remarks>
+	/// <remarks>This is the patch boundary: failures disable the feature once and restore vanilla.</remarks>
 	internal static void EmitExitSpatter(EFT.Ballistics.Shot shot)
 	{
 		if (shot == null || !ExitSpatterActive()) return;
@@ -141,7 +141,7 @@ internal static partial class PulsatingBloodStreamSystem
 
 		float now = Time.realtimeSinceStartup;
 		Vector3 origin = ResolveExitOrigin(shot.HitCollider, hitPoint, mean);
-		uint seed = Hash(shot.PlayerProfileID, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
+		uint seed = Hash(shot.Player?.iPlayer?.ProfileId, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
 			ExitSeedSalt ^ (uint)shot.RandomSeed ^ HashPoint(hitPoint));
 		int queued = CountQueuedExitImpacts();
 		bool procedural = EnvironmentBlood.TryGetWriter(out _);

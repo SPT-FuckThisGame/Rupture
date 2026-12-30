@@ -2,15 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Rupture;
 
 /// <summary>
 /// Pre-JIT of the kill path: every method of the listed types is compiled a few at a time per warmup step on the main
-/// thread, so the first kill, limb cut and head wound run already-compiled code. <c>RuntimeHelpers.PrepareMethod</c>
-/// is an empty method in the game's Unity Mono <c>mscorlib</c> (IL body is a single <c>ret</c>, and the runtime
-/// registers no such icall), so it compiles nothing. <c>RuntimeMethodHandle.GetFunctionPointer</c> is an InternalCall
-/// that the Mono runtime implements by compiling the method, so it is used instead. Compiling can run the static
+/// thread, so the first kill, limb cut and head wound run already-compiled code. Compiling can run the static
 /// constructors of the types a method touches, which is only safe on the main thread.
 /// </summary>
 internal static partial class RaidWarmup
@@ -188,7 +186,7 @@ internal static partial class RaidWarmup
                 methods++;
                 try
                 {
-                    method.MethodHandle.GetFunctionPointer();
+                    RuntimeHelpers.PrepareMethod(method.MethodHandle);
                     _jitCompiled++;
                 }
                 catch (Exception exception)

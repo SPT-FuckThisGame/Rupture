@@ -477,7 +477,7 @@ internal static partial class LimbDismembermentSystem
 
 	internal static void CancelLivingCuts(Player player)
 	{
-		bool Matches(PendingSever request) => request != null && request.Living && ReferenceEquals(request.Target.Player, player);
+		bool Matches(PendingSever request) => request != null && request.Living && request.Target.Player == player;
 		if (Matches(_active)) { CancelPending(_active); _active = null; }
 		int count = Pending.Count;
 		for (int i = 0; i < count; i++)
@@ -920,8 +920,7 @@ internal static partial class LimbDismembermentSystem
 			foreach (SeverRecord cut in relevantCuts) specs.Add(cut.ToSpec(sourceState));
 			foreach (var spec in specs) SupplyMissingBindFrames(state, sourceState, spec);
 			long captureStarted = Stopwatch.GetTimestamp();
-			if (!ProceduralLimbCutGeometry.TryCaptureClassificationWork(sourceState.ImmutableMesh,
-				source.transform, bones, specs,
+			if (!ProceduralLimbCutGeometry.TryCaptureClassificationWork(sourceState.ImmutableMesh, bones, specs,
 				out ProceduralLimbCutGeometry.ClassificationWork capturedWork, out string captureFailure))
 			{
 				failure = $"renderer {source.name} classification capture failed: {captureFailure}";
@@ -1378,8 +1377,8 @@ internal static partial class LimbDismembermentSystem
 				rigidbody.isKinematic = true;
 				rigidbody.useGravity = true;
 				rigidbody.mass = masses[index];
-				rigidbody.drag = 0.05f;
-				rigidbody.angularDrag = 0.8f;
+				rigidbody.linearDamping = 0.05f;
+				rigidbody.angularDamping = 0.8f;
 				segments[index] = new DetachedGibSegment { Body = rigidbody, Shapes = generatedExternalShapes[index] };
 			}
 			CharacterJoint joint = articulated
@@ -2149,7 +2148,9 @@ internal static partial class LimbDismembermentSystem
 			foreach (var skin in target.PlayerBody.BodySkins.Values)
 			{
 				if (skin == null) continue;
-				foreach (Renderer renderer in skin.GetRenderers() ?? Array.Empty<Renderer>())
+				var skinRenderers = skin.GetRenderers();
+				if (skinRenderers == null) continue;
+				foreach (Renderer renderer in skinRenderers)
 				{
 					if (renderer != null && !state.NativeRenderers.Contains(renderer)) state.NativeRenderers.Add(renderer);
 				}
@@ -2345,16 +2346,11 @@ internal static partial class LimbDismembermentSystem
 		return result;
 	}
 
-	/// <summary>
-	/// Scans the mesh's native skin-weight views, which avoid the full managed BoneWeight[] copy that
-	/// <c>Mesh.boneWeights</c> makes. Only the four strongest influences per vertex count, matching the
-	/// legacy BoneWeight layout this test originally used.
-	/// </summary>
+	/// <summary>Scans the four strongest influences of every vertex.</summary>
 	private static bool ComputeWeightedBone(Mesh mesh, Transform[] bones, Transform root)
 	{
-		var bonesPerVertex = mesh.GetBonesPerVertex();
-		if (bonesPerVertex.Length == 0) return false;
-		var weights = mesh.GetAllBoneWeights();
+		var weights = mesh.boneWeights;
+		if (weights.Length == 0) return false;
 		bool[] limbBones = new bool[bones.Length];
 		bool anyLimbBone = false;
 		for (int index = 0; index < bones.Length; index++)
@@ -2366,21 +2362,21 @@ internal static partial class LimbDismembermentSystem
 			}
 		}
 		if (!anyLimbBone) return false;
-		int offset = 0;
-		for (int vertex = 0; vertex < bonesPerVertex.Length; vertex++)
+		foreach (ref readonly BoneWeight weight in weights.AsSpan())
 		{
-			int count = bonesPerVertex[vertex];
-			int limit = count < 4 ? count : 4;
 			float sum = 0f;
-			for (int influence = 0; influence < limit; influence++)
-			{
-				BoneWeight1 weight = weights[offset + influence];
-				if ((uint)weight.boneIndex < (uint)limbBones.Length && limbBones[weight.boneIndex]) sum += weight.weight;
-			}
+			AddWeight(limbBones, weight.boneIndex0, weight.weight0, ref sum);
+			AddWeight(limbBones, weight.boneIndex1, weight.weight1, ref sum);
+			AddWeight(limbBones, weight.boneIndex2, weight.weight2, ref sum);
+			AddWeight(limbBones, weight.boneIndex3, weight.weight3, ref sum);
 			if (sum > 0.01f) return true;
-			offset += count;
 		}
 		return false;
+	}
+
+	private static void AddWeight(bool[] limbBones, int boneIndex, float weight, ref float sum)
+	{
+		if ((uint)boneIndex < (uint)limbBones.Length && limbBones[boneIndex]) sum += weight;
 	}
 
 	private static Material[] AppendMaterial(Material[] source, Material appended)

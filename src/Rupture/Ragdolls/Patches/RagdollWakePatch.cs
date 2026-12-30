@@ -1,25 +1,24 @@
 using System;
 using System.Reflection;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
 
 namespace Rupture.Ragdolls.Patches;
 
-public sealed class RagdollWakePatch : ModulePatch
+internal sealed class RagdollWakePatch : RupturePatch
 {
-	protected override MethodBase GetTargetMethod()
-	{
-		return typeof(EFT.Interactive.CorpseRagdoll).GetMethod(
-			nameof(EFT.Interactive.CorpseRagdoll.WakeUp),
-			BindingFlags.Instance | BindingFlags.Public,
-			null,
-			Type.EmptyTypes,
-			null);
-	}
+	private static readonly HookProbe Probe = new HookProbe(nameof(RagdollWakePatch));
+
+	// The game has no caller of its own; this serves mods that wake a corpse.
+	protected override MethodBase GetTargetMethod() =>
+		Target(typeof(EFT.Interactive.CorpseRagdoll), nameof(EFT.Interactive.CorpseRagdoll.WakeUp));
 
 	[PatchPostfix]
 	private static void Postfix(EFT.Interactive.CorpseRagdoll __instance)
 	{
-		ShadowRagdollWorld.WakeFromNative(__instance);
+		Probe.Hit();
+		try { ShadowRagdollWorld.WakeFromNative(__instance); }
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 }

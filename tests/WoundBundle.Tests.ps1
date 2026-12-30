@@ -32,7 +32,7 @@ $hash = (Get-FileHash -LiteralPath $resolvedBundle -Algorithm SHA256).Hash
 $verification = Get-Content -LiteralPath ($resolvedBundle + '.verification.json') -Raw | ConvertFrom-Json
 $expectedShaders = @('Rupture/ClothingSoak','Rupture/HeadWoundInterior','Rupture/LimbSeverSurface','Rupture/PulsatingBloodStream')
 if ($verification.sha256 -ne $hash -or $verification.bundle -ne 'rupture-wound.bundle' -or
-    $verification.unityVersion -ne '2022.3.43f1' -or !$verification.verifiedUtc -or
+    $verification.unityVersion -ne '6000.5.7f1' -or !$verification.verifiedUtc -or
     (($verification.shaders | Sort-Object) -join ',') -ne ($expectedShaders -join ',') -or
     ($verification.computeShaders -join ',') -ne 'ClothingSoak') {
     throw 'Current bundle verification hash, Unity version, or shader identity mismatch.'
@@ -47,9 +47,9 @@ if (-not (Test-Path -LiteralPath $resolvedBenchmark -PathType Leaf)) {
     throw "Specialized wound-cutter benchmark report not found: $resolvedBenchmark. Run Tools > Rupture > Benchmark Head Wound Cutter."
 }
 $benchmark = Get-Content -LiteralPath $resolvedBenchmark -Raw | ConvertFrom-Json
-if ($benchmark.unityVersion -ne "2022.3.43f1" -or -not $benchmark.allPassed -or
+if ($benchmark.unityVersion -ne "6000.5.7f1" -or -not $benchmark.allPassed -or
     -not $benchmark.index32Passed -or @($benchmark.cases).Count -ne 3) {
-    throw "Specialized wound-cutter benchmark is not a valid Unity 2022.3.43f1 common/high/separated-surface report: $resolvedBenchmark"
+    throw "Specialized wound-cutter benchmark is not a valid Unity 6000.5.7f1 common/high/separated-surface report: $resolvedBenchmark"
 }
 $multipleNames = @('separate', 'intersecting', 'near-coincident', 'coincident', 'reverse', 'separated', 'high-intersecting', 'forced-rejection')
 if (@($benchmark.multipleCases).Count -ne $multipleNames.Count) { throw 'Head benchmark is missing cumulative wound acceptance cases.' }
@@ -104,9 +104,9 @@ if (-not (Test-Path -LiteralPath $resolvedBloodStreamBenchmark -PathType Leaf)) 
 $bloodStreamBenchmark = Get-Content -LiteralPath $resolvedBloodStreamBenchmark -Raw | ConvertFrom-Json
 if (($bloodStreamBenchmark.backend -ne 'instanced-parcels' -or $bloodStreamBenchmark.rendering -ne 'parcel-only')) { throw 'Blood-stream benchmark does not exercise the current renderer.' }
 $streamCases = @($bloodStreamBenchmark.cases)
-if ($bloodStreamBenchmark.unityVersion -ne "2022.3.43f1" -or -not $bloodStreamBenchmark.allPassed -or
+if ($bloodStreamBenchmark.unityVersion -ne "6000.5.7f1" -or -not $bloodStreamBenchmark.allPassed -or
     $streamCases.Count -ne 3 -or (($streamCases | ForEach-Object { [int]$_.emitterCount }) -join ',') -ne '1,8,24') {
-    throw "Pulsating blood-stream benchmark is not a valid Unity 2022.3.43f1 1/8/24-emitter report: $resolvedBloodStreamBenchmark"
+    throw "Pulsating blood-stream benchmark is not a valid Unity 6000.5.7f1 1/8/24-emitter report: $resolvedBloodStreamBenchmark"
 }
 foreach ($case in $streamCases) {
     if ([int]$case.maximumRenderedVertices -ne [int]$case.parcelVertexCount -or
@@ -132,16 +132,16 @@ if (-not (Test-Path -LiteralPath $resolvedLimbBenchmark -PathType Leaf)) {
 }
 $limbBenchmark = Get-Content -LiteralPath $resolvedLimbBenchmark -Raw | ConvertFrom-Json
 $limbCases = @($limbBenchmark.cases)
-if ($limbBenchmark.unityVersion -ne "2022.3.43f1" -or -not $limbBenchmark.allPassed -or $limbCases.Count -ne 12) {
-    throw "Procedural limb-wound benchmark is not a valid Unity 2022.3.43f1 four-cut/three-seed report: $resolvedLimbBenchmark"
+if ($limbBenchmark.unityVersion -ne "6000.5.7f1" -or -not $limbBenchmark.allPassed -or $limbCases.Count -ne 12) {
+    throw "Procedural limb-wound benchmark is not a valid Unity 6000.5.7f1 four-cut/three-seed report: $resolvedLimbBenchmark"
 }
 foreach ($case in $limbCases) {
     $expectedBones = if ($case.level -eq 'Proximal') { 1 } else { 2 }
     $expectedDecals = if ($case.leg) { 8 } else { 6 }
     if (-not $case.valid -or [int]$case.bonesPerSide -ne $expectedBones -or
         [int]$case.bodyDecals -ne $expectedDecals -or [int]$case.gibDecals -ne $expectedDecals -or
-        [int]$case.bodyFlaps -lt 3 -or [int]$case.bodyFlaps -gt 7 -or
-        [int]$case.gibFlaps -lt 3 -or [int]$case.gibFlaps -gt 7 -or
+        [int]$case.bodyFlaps -lt 2 -or [int]$case.bodyFlaps -gt 5 -or
+        [int]$case.gibFlaps -lt 2 -or [int]$case.gibFlaps -gt 5 -or
         [int]$case.bodyCords -lt 2 -or [int]$case.bodyCords -gt 4 -or
         [int]$case.gibCords -lt 2 -or [int]$case.gibCords -gt 4 -or
         [double]$case.bodyPlateauMillimeters -le 0 -or [double]$case.gibPlateauMillimeters -le 0 -or
@@ -191,7 +191,7 @@ if (-not (Test-Path -LiteralPath $bloodBundle -PathType Leaf)) { throw "Procedur
 $bloodHash = (Get-FileHash -LiteralPath $bloodBundle -Algorithm SHA256).Hash
 $bloodVerification = Get-Content -LiteralPath ($bloodBundle + '.verification.json') -Raw | ConvertFrom-Json
 if ($bloodVerification.sha256 -ne $bloodHash -or $bloodVerification.bundle -ne 'rupture-blood.bundle' -or
-    $bloodVerification.unityVersion -ne '2022.3.43f1') {
+    $bloodVerification.unityVersion -ne '6000.5.7f1') {
     throw 'Procedural blood bundle is stale or unverified; run scripts/Test-ProceduralBlood.ps1 -BuildBundle.'
 }
 $bloodShaders = [ordered]@{

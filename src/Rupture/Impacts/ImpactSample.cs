@@ -39,7 +39,7 @@ internal struct ImpactData
                 fragments += ":" + root.RandomSeed;
             root = root.Parent;
         }
-        string identity = shot.PlayerProfileID + ":" + shot.Ammo.Id + ":" + root.FireIndex + ":" + root.FragmentIndex + fragments;
+        string identity = shot.Player?.iPlayer?.ProfileId + ":" + shot.Ammo.Id + ":" + root.FireIndex + ":" + root.FragmentIndex + fragments;
         ulong hash = 14695981039346656037UL;
         foreach (char ch in identity) { hash ^= ch; hash *= 1099511628211UL; }
         return hash == 0 ? 1UL : hash;

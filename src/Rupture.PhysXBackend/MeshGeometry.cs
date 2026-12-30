@@ -212,7 +212,8 @@ internal static class MeshGeometryReader
 		float radius = Mathf.Min(half.x, Mathf.Min(half.y, half.z));
 		Vector3 inner = half - Vector3.one * radius;
 		List<Vector3> vertices = new List<Vector3>();
-		HashSet<Vector3> unique = new HashSet<Vector3>();
+		// Keyed by components: Vector3 hashing and equality are engine calls that box.
+		HashSet<(float, float, float)> unique = new HashSet<(float, float, float)>();
 		for (int xSign = -1; xSign <= 1; xSign += 2)
 		{
 			for (int ySign = -1; ySign <= 1; ySign += 2)
@@ -232,7 +233,7 @@ internal static class MeshGeometryReader
 								Mathf.Sin(latitude) * ySign,
 								latitudeRadius * Mathf.Sin(longitude) * zSign);
 							Vector3 vertex = corner + direction * radius;
-							if (unique.Add(vertex)) vertices.Add(vertex);
+							if (unique.Add((vertex.x, vertex.y, vertex.z))) vertices.Add(vertex);
 						}
 					}
 				}

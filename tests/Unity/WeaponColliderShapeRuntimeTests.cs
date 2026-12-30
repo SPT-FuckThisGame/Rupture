@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace Rupture.PhysXBackend
 {
-    internal struct MaterialKey { internal MaterialKey(PhysicMaterial ignored) { } }
+    internal struct MaterialKey { internal MaterialKey(PhysicsMaterial ignored) { } }
     internal sealed class ShapeSnapshot
     {
         internal Collider Collider;
@@ -158,7 +158,7 @@ public static class WeaponColliderShapeRuntimeTests
     }
     private static void TestCooked(NativeApi api)
     {
-        var desc = NativeApi.SceneDesc.Create(0, NativeApi.UnitySceneSettings.Create());
+        var desc = NativeApi.SceneDesc.Create(new ExternalBackendOptions { DispatcherThreads = 0, EftBuild = "fixture" }, NativeApi.UnitySceneSettings.Create());
         api.Check(api.CreateScene(ref desc, out IntPtr scene), "create scene");
         var root = new GameObject("scaled snapshot weapon"); var body = root.AddComponent<Rigidbody>();
         root.transform.localScale = new Vector3(2, .5f, -3);

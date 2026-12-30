@@ -66,7 +66,7 @@ internal static class CorpseHandoffAbiTests
 		}
 		Check(info.IsPublic && info.IsClass && info.IsSealed && Fields(info,
 			("State", state), ("Simulating", typeof(bool)), ("ProfileId", typeof(string)), ("DeathSequence", typeof(uint)),
-			("OwnershipEpoch", typeof(uint)), ("SeveredRoots", typeof(Transform[])), ("WeaponIndependent", typeof(bool))), "CorpseHandoffInfo fields");
+			("OwnershipEpoch", typeof(uint)), ("SeveredRoots", Entry("Inspect").GetParameters()[1].ParameterType.GetElementType().GetField("SeveredRoots").FieldType), ("WeaponIndependent", typeof(bool))), "CorpseHandoffInfo fields");
 		Check(release.IsPublic && release.IsClass && release.IsSealed && Fields(release, ("LeaseTimeout", typeof(float))), "HandoffRelease carries only the lease timeout");
 
 		// Shared pure policy.

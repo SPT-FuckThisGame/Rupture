@@ -1,12 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using Comfort.Common;
 using EFT;
 using EFT.AssetsManager;
-using HarmonyLib;
 using UnityEngine;
 using Rupture.Ragdolls.Classes;
 using Rupture.Ragdolls.External;
@@ -19,11 +16,12 @@ internal sealed class CasingWorld
 {
     private sealed class Source
     {
-        internal bool Used, Spawned, Activated;
+        internal AmmoPoolObject Visual;
+        internal bool Used, Spawned;
         internal GameWorld World;
         internal Vector3 Position, Velocity, Spin;
+        internal Quaternion Rotation;
     }
-    private sealed class ShotIdentity { internal ulong Id; }
     private sealed class Entry
     {
         internal ulong Id;
@@ -51,9 +49,9 @@ internal sealed class CasingWorld
         /// <summary>Value of <see cref="_publishedFrames"/> when this casing was last published.</summary>
         internal int PublishedFrame;
         internal LinkedListNode<Entry> Node;
-        internal Collider[] Colliders;
+        internal Collider[] Colliders = Array.Empty<Collider>();
         internal bool[] ColliderEnabled;
-        internal Rigidbody[] Bodies;
+        internal Rigidbody[] Bodies = Array.Empty<Rigidbody>();
         internal bool[] BodyKinematic, BodyCollisions;
         internal Vector3[] BodyVelocity, BodySpin;
         internal readonly HashSet<Vector3Int> Coverage = new HashSet<Vector3Int>();
@@ -127,13 +125,13 @@ internal sealed class CasingWorld
     {
         public int Compare(CasingContact a, CasingContact b) => b.Speed.CompareTo(a.Speed);
     }
-    private static readonly FieldInfo NativeWorldCasings = AccessTools.Field(typeof(GameWorld), "_ammoShells");
-    private static readonly FieldInfo NativeCaliber = AccessTools.Field(typeof(Shell), "_caliber");
-    private ConditionalWeakTable<AmmoPoolObject, Source> _sources = new ConditionalWeakTable<AmmoPoolObject, Source>();
-    private ConditionalWeakTable<EFT.Ballistics.Shot, ShotIdentity> _shots = new ConditionalWeakTable<EFT.Ballistics.Shot, ShotIdentity>();
+    private readonly WrapperMap<AmmoPoolObject, Source> _sources = new WrapperMap<AmmoPoolObject, Source>();
+    private readonly WrapperMap<EFT.Ballistics.Shot, ulong> _shots = new WrapperMap<EFT.Ballistics.Shot, ulong>();
+    /// <summary>Casings the game ejected since the last world step, oldest first.</summary>
+    private readonly List<Source> _noted = new List<Source>();
     private readonly Dictionary<ulong, Entry> _entries = new Dictionary<ulong, Entry>();
     private readonly Dictionary<ulong, Entry> _retiring = new Dictionary<ulong, Entry>();
-    private readonly Dictionary<AmmoPoolObject, Entry> _byVisual = new Dictionary<AmmoPoolObject, Entry>();
+    private readonly WrapperMap<AmmoPoolObject, Entry> _byVisual = new WrapperMap<AmmoPoolObject, Entry>();
     private readonly LinkedList<Entry> _order = new LinkedList<Entry>();
     private readonly Dictionary<(string, Vector3), CasingDescriptor> _geometry = new Dictionary<(string, Vector3), CasingDescriptor>();
     private readonly Dictionary<Vector3Int, Cell> _cells = new Dictionary<Vector3Int, Cell>();
@@ -154,10 +152,11 @@ internal sealed class CasingWorld
     private ExternalCasingFrame _frame;
     private IExternalPhysicsRuntime _runtime;
     private Transform _root;
-    private AmmoPoolObject _releasing;
+    /// <summary>The casing being handed back to its pool right now, the one retained casing allowed to return.</summary>
+    private IntPtr _releasing;
     private ulong _nextId, _nextEvent;
     private uint _consumerSequence;
-    private bool _failed, _warned;
+    private bool _failed, _audioFailed, _warned;
     private int _awake;
     private bool _audioWarm;
     private float _lastStatus;
@@ -172,11 +171,6 @@ internal sealed class CasingWorld
     private uint _areaConsumer;
     private Vector3 _areaCenter;
 
-    internal CasingWorld()
-    {
-        if (NativeWorldCasings?.FieldType != typeof(List<AmmoPoolObject>) || NativeCaliber?.FieldType != typeof(ECaliber))
-            throw new MissingFieldException("The installed casing ownership ABI does not match.");
-    }
     private bool Enabled => !_failed && RuptureConfiguration.PersistentCasings.Value && RuptureConfiguration.MaximumCasings.Value > 0;
     internal bool HasWork()
     {
@@ -191,15 +185,26 @@ internal sealed class CasingWorld
         // An idle world takes no step, so neither ReceiveCompleted nor BeforeStep would release exposure cells past their retention.
         if (_runtime != null && !_frameInFlight && _exposureCells.Count != 0)
             using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingExposureRelease)) ReleaseIdleExposure(_runtime);
-        return _awake != 0 || _pending.Count != 0 || _moving.Count != 0 || _impacts.Count != 0 ||
+        // Without a ready world there is no step to take them over in; the game keeps them.
+        if (_noted.Count != 0 && ShadowRagdollWorld.LocalSimulationRuntime?.IsRaidReady != true)
+        {
+            _fallbacks += _noted.Count;
+            _noted.Clear();
+        }
+        return _noted.Count != 0 || _awake != 0 || _pending.Count != 0 || _moving.Count != 0 || _impacts.Count != 0 ||
             _removes.Count != 0 || _retiring.Count != 0 || _order.Count > (Enabled ? RuptureConfiguration.MaximumCasings.Value : 0);
     }
-    internal void SetUsed(AmmoPoolObject visual, bool used) => _sources.GetOrCreateValue(visual).Used = used;
+    internal void SetUsed(AmmoPoolObject visual, bool used) => SourceOf(visual).Used = used;
     internal void Spawn(GameWorld world, AmmoPoolObject visual)
     {
         if (visual == null) return;
-        Source source = _sources.GetOrCreateValue(visual);
-        source.World = world; source.Spawned = true; source.Activated = false;
+        Source source = SourceOf(visual);
+        source.World = world; source.Spawned = true;
+    }
+    private Source SourceOf(AmmoPoolObject visual)
+    {
+        if (!_sources.TryGetValue(visual, out Source source)) _sources.Set(visual, source = new Source { Visual = visual });
+        return source;
     }
     internal void Activated(Shell shell, Vector3 position, Vector3 velocity, Vector3 rotation, Vector3 forward)
     {
@@ -209,15 +214,20 @@ internal sealed class CasingWorld
         if (settings.velocityRotation > 0f) velocity = Quaternion.AngleAxis(settings.velocityRotation, forward) * velocity;
         source.Position = position;
         source.Velocity = velocity * (settings.velocityMult * settings.playMult);
-        source.Spin = shell.transform.rotation * (rotation * (100f * Mathf.Deg2Rad));
-        source.Activated = true;
+        source.Rotation = shell.transform.rotation;
+        source.Spin = source.Rotation * (rotation * (100f * Mathf.Deg2Rad));
+        if (Enabled) _noted.Add(source);
     }
-    internal void Admit(AmmoPoolObject visual, float countdown)
+    /// <summary>
+    /// Takes a noted casing over, after the game has finished setting it up: its auto-destroy countdown runs and a jammed or
+    /// misfired one is marked as spent only after its physics started.
+    /// </summary>
+    private void Admit(Source source)
     {
-        if (!Enabled || visual == null || _byVisual.ContainsKey(visual) ||
-            !_sources.TryGetValue(visual, out Source source) || !source.Used || !source.Spawned || !source.Activated) return;
-        IExternalPhysicsRuntime runtime = ShadowRagdollWorld.LocalSimulationRuntime;
-        if (runtime?.IsRaidReady != true || source.World == null ||
+        AmmoPoolObject visual = source.Visual;
+        // The countdown can have run out before this step came.
+        if (!Enabled || visual == null || visual.ShouldBeDestroyed || !source.Used || _byVisual.TryGetValue(visual, out _)) return;
+        if (source.World == null ||
             !CasingGeometry.Finite(source.Position) || !CasingGeometry.Finite(source.Velocity) || !CasingGeometry.Finite(source.Spin))
         { _fallbacks++; return; }
         var key = (visual.Name, visual.transform.lossyScale);
@@ -229,20 +239,23 @@ internal sealed class CasingWorld
         int layer = LayerMask.NameToLayer("Deadbody");
         if (layer < 0) return;
         descriptor.Id = ++_nextId;
-        descriptor.Pose = new CasingPose(source.Position, visual.transform.rotation);
+        descriptor.Pose = new CasingPose(source.Position, source.Rotation);
         descriptor.Velocity = source.Velocity; descriptor.AngularVelocity = source.Spin;
         descriptor.LayerBits = 1u << layer;
         descriptor.CollisionMask = (uint)ShadowRagdollWorld.LocalEnvironmentMask | descriptor.LayerBits;
         while (_order.Count >= RuptureConfiguration.MaximumCasings.Value) Release(_order.First.Value, false);
         var entry = new Entry { Id = descriptor.Id, Visual = visual, Source = source, Descriptor = descriptor,
-            Position = source.Position, Rotation = visual.transform.rotation, Velocity = source.Velocity, Countdown = countdown,
-            Deadline = Time.realtimeSinceStartup + 2f, Caliber = (ECaliber)NativeCaliber.GetValue(visual.Shell),
+            Position = source.Position, Rotation = source.Rotation, Velocity = source.Velocity,
+            // The game's build names the remaining auto-destroy time "c".
+            Countdown = visual.c,
+            Deadline = Time.realtimeSinceStartup + 2f, Caliber = visual.Shell._caliber,
             // Read before Publish clears the listener when the casing is committed.
             LocalShooter = CasingAudio.IsLocalShooter(visual.Shell.CollisionListener) };
-        entry.Node = _order.AddLast(entry); _entries.Add(entry.Id, entry); _byVisual.Add(visual, entry);
+        entry.Node = _order.AddLast(entry); _entries.Add(entry.Id, entry); _byVisual.Set(visual, entry);
         _awake++;
-        entry.Colliders = visual.GetComponentsInChildren<Collider>(true);
-        entry.ColliderEnabled = new bool[entry.Colliders.Length];
+        Collider[] colliders = visual.GetComponentsInChildren<Collider>(true);
+        entry.ColliderEnabled = new bool[colliders.Length];
+        entry.Colliders = colliders;
         for (int i = 0; i < entry.Colliders.Length; i++) { entry.ColliderEnabled[i] = entry.Colliders[i].enabled; entry.Colliders[i].enabled = false; }
         entry.Bodies = visual.GetComponentsInChildren<Rigidbody>(true);
         entry.BodyKinematic = new bool[entry.Bodies.Length]; entry.BodyCollisions = new bool[entry.Bodies.Length];
@@ -251,31 +264,36 @@ internal sealed class CasingWorld
         {
             Rigidbody body = entry.Bodies[i];
             entry.BodyKinematic[i] = body.isKinematic; entry.BodyCollisions[i] = body.detectCollisions;
-            entry.BodyVelocity[i] = body.velocity; entry.BodySpin[i] = body.angularVelocity;
+            entry.BodyVelocity[i] = body.linearVelocity; entry.BodySpin[i] = body.angularVelocity;
             body.detectCollisions = false; body.isKinematic = true;
         }
         _pending.Add(entry);
         ObjectLifetime.Bind(visual.gameObject, "casing", () => Release(entry, false));
+        // Disabling the pool object stops its countdown, so the game never marks a retained casing for destruction.
         visual.Shell.DisablePhysics(); visual.enabled = false; visual.ShouldBeDestroyed = false;
+        // The game's own shell physics may have moved it since it was ejected.
+        visual.transform.SetPositionAndRotation(source.Position, source.Rotation);
         _admitted++;
     }
-    internal bool IsOwned(AmmoPoolObject visual) => visual != null && _byVisual.ContainsKey(visual);
     internal bool AllowReturn(AmmoPoolObject visual)
     {
         if (ReferenceEquals(visual, null)) return true;
-        if (!ReferenceEquals(visual, _releasing) && _byVisual.ContainsKey(visual)) return false;
-        _sources.Remove(visual);
+        if (visual.Pointer != _releasing && _byVisual.TryGetValue(visual, out _)) return false;
+        if (_sources.TryGetValue(visual, out Source source))
+        {
+            _noted.Remove(source);
+            _sources.Remove(visual);
+        }
         return true;
     }
     internal void NewShot(EFT.Ballistics.Shot shot)
     {
-        if (shot != null) _shots.GetOrCreateValue(shot).Id = ++_nextEvent;
+        if (shot != null) _shots.Set(shot, ++_nextEvent);
     }
     internal void Trace(EFT.Ballistics.Shot shot, Vector3 start, Vector3 end, bool hit)
     {
         if (!Enabled || _order.Count == 0 || shot == null || _impacts.Count >= 4096) return;
-        ShotIdentity identity = _shots.GetOrCreateValue(shot);
-        if (identity.Id == 0) identity.Id = ++_nextEvent;
+        if (!_shots.TryGetValue(shot, out ulong id)) _shots.Set(shot, id = ++_nextEvent);
         Vector3 delta = end - start;
         if (hit)
         {
@@ -284,12 +302,12 @@ internal sealed class CasingWorld
             end = start + delta * t;
         }
         if (!CasingGeometry.Finite(start) || !CasingGeometry.Finite(end)) return;
-        QueueImpact(new CasingImpact { EventId = identity.Id, Start = start, End = end,
+        QueueImpact(new CasingImpact { EventId = id, Start = start, End = end,
             Direction = delta.normalized, Strength = Mathf.Max(0, shot.BulletMassGram * .001f * shot.VelocityMagnitude) });
         Collider collider = hit ? shot.HitCollider : null;
         if (RuptureConfiguration.CasingImpactScatter.Value && collider != null &&
             (ShadowRagdollWorld.LocalEnvironmentMask & (1 << collider.gameObject.layer)) != 0)
-            QueueImpact(new CasingImpact { EventId = identity.Id, Kind = 2, Start = end + shot.HitNormal * .015f,
+            QueueImpact(new CasingImpact { EventId = id, Kind = 2, Start = end + shot.HitNormal * .015f,
                 Direction = shot.HitNormal, Radius = .35f, Strength = 2f });
     }
     internal void Explosion(IExplosiveItem explosive, Vector3 position)
@@ -349,6 +367,20 @@ internal sealed class CasingWorld
         {
             using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingAdmission))
             {
+                // One at a time: admitting can evict a casing, whose pool return edits this list.
+                while (_noted.Count != 0)
+                {
+                    Source source = _noted[0];
+                    _noted.RemoveAt(0);
+                    try { Admit(source); }
+                    catch (Exception exception)
+                    {
+                        // One bad casing goes back to EFT; the others stay.
+                        Warn("casing admission failed: " + exception.Message);
+                        if (_byVisual.TryGetValue(source.Visual, out Entry entry)) Release(entry, true);
+                        else _fallbacks++;
+                    }
+                }
                 ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingPendingEntries, _pending.Count);
                 int creates = 0;
                 for (int pendingIndex = _pending.Count - 1; pendingIndex >= 0; pendingIndex--)
@@ -473,7 +505,7 @@ internal sealed class CasingWorld
                 if (!entry.Committed)
                 {
                     if (entry.Source.World == null) { Release(entry, true); continue; }
-                    ((List<AmmoPoolObject>)NativeWorldCasings.GetValue(entry.Source.World)).Remove(entry.Visual);
+                    entry.Source.World._ammoShells.Remove(entry.Visual);
                     if (_root == null) _root = new GameObject("Rupture casings").transform;
                     entry.Visual.transform.SetParent(_root, true);
                     entry.Visual.Shell.CollisionListener = null;
@@ -500,7 +532,16 @@ internal sealed class CasingWorld
         _poseMs = (Stopwatch.GetTimestamp() - started) * 1000d / Stopwatch.Frequency;
         started = Stopwatch.GetTimestamp();
         ShadowRagdollWorld.RecordMainThreadWork(TraceWork.CasingContacts, frame.ContactCount);
-        using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingAudio)) PlayAudio(frame);
+        using (ShadowRagdollWorld.TraceMainThread(TraceStage.CasingAudio))
+        {
+            // Runs inside the ragdoll step; a sound must not cost the corpses their frame.
+            try { if (!_audioFailed) PlayAudio(frame); }
+            catch (Exception exception)
+            {
+                _audioFailed = true;
+                Warn("casing sounds are off for this raid: " + exception);
+            }
+        }
         _audioMs = (Stopwatch.GetTimestamp() - started) * 1000d / Stopwatch.Frequency;
     }
     /// <summary>
@@ -767,22 +808,20 @@ internal sealed class CasingWorld
             Rigidbody body = entry.Bodies[i];
             if (body == null) continue;
             body.isKinematic = entry.BodyKinematic[i]; body.detectCollisions = entry.BodyCollisions[i];
-            if (!body.isKinematic) { body.velocity = entry.BodyVelocity[i]; body.angularVelocity = entry.BodySpin[i]; }
+            if (!body.isKinematic) { body.linearVelocity = entry.BodyVelocity[i]; body.angularVelocity = entry.BodySpin[i]; }
         }
         if (fallback && !entry.Committed && entry.Source.World != null)
         {
             _fallbacks++;
-            entry.Source.Spawned = false;
             visual.gameObject.SetActive(true);
             visual.Shell.enabled = true;
             visual.StartAutoDestroyCountDown(Mathf.Max(.1f, entry.Countdown));
-            // Countdown's postfix must not re-admit this failed generation.
             return;
         }
-        if (entry.Source.World != null) ((List<AmmoPoolObject>)NativeWorldCasings.GetValue(entry.Source.World)).Remove(visual);
-        _releasing = visual;
+        if (entry.Source.World != null) entry.Source.World._ammoShells.Remove(visual);
+        _releasing = visual.Pointer;
         try { AssetPoolObject.ReturnToPool(visual.gameObject, true); }
-        finally { _releasing = null; }
+        finally { _releasing = IntPtr.Zero; }
         _evicted++;
     }
     internal void Fail()
@@ -812,9 +851,9 @@ internal sealed class CasingWorld
         CancelAreaPrefetch(); _areaNextCheck = 0f; _prefetchFaulted = false;
         _audioWarm = false;
         _affected.Clear(); _audible.Clear(); _cellScratch.Clear();
-        _sources = new ConditionalWeakTable<AmmoPoolObject, Source>(); _shots = new ConditionalWeakTable<EFT.Ballistics.Shot, ShotIdentity>();
+        _noted.Clear(); _sources.Clear(); _shots.Clear(); _byVisual.Clear();
         if (_root != null) UnityEngine.Object.Destroy(_root.gameObject);
-        _root = null; _failed = false; _warned = false; _awake = 0;
+        _root = null; _failed = _audioFailed = false; _warned = false; _awake = 0;
     }
     private void Warn(string message)
     {

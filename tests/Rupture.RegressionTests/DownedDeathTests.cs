@@ -10,7 +10,7 @@ internal static class DownedDeathTests
     private static void Check(bool value, string name)
     { if (!value) throw new Exception("FAIL: " + name); Console.WriteLine("PASS: " + name); }
 
-    internal static void Run(Assembly core, Assembly bridge)
+    internal static void Run(Assembly core)
     {
         Type service = core.GetType("Rupture.Impacts.ImpactStateService", true);
         Type victim = service.GetNestedType("VictimState", Flags);
@@ -61,14 +61,9 @@ internal static class DownedDeathTests
             death.Any(i => i.Operand is MethodReference m && m.Name == "TryBeginDeath"), "production death entry uses downed policy");
         var standalone = binary.MainModule.GetType("Rupture.StandaloneRuntime").Methods.Single(m => m.Name == "IsDowned");
         Check(standalone.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I4_0), "standalone has no downed state");
-        using var adapter = AssemblyDefinition.ReadAssembly(bridge.Location);
-        Check(adapter.MainModule.GetType("Rupture.Fika.FikaRuntime").Methods.Single(m => m.Name == "IsDowned").Body.Instructions
-            .Any(i => i.Operand is MethodReference m && m.Name == "get_Downed" && m.DeclaringType.FullName == "Fika.Core.Main.Players.FikaPlayer"),
-            "adapter reads baseline Fika downed state");
         var dependencies = binary.MainModule.GetType("Rupture.RupturePlugin").CustomAttributes
             .Where(a => a.AttributeType.FullName == "BepInEx.BepInDependency").ToArray();
         Check(dependencies.All(a => a.Constructor.Parameters.Count == 2 && a.Constructor.Parameters[1].ParameterType.FullName != "System.String"),
             "plugin dependencies contain no SPT or Fika version requirement");
-        Check(typeof(Fika.Core.Main.Players.FikaPlayer).GetProperty("Downed")?.PropertyType == typeof(bool), "Fika downed ABI exists");
     }
 }

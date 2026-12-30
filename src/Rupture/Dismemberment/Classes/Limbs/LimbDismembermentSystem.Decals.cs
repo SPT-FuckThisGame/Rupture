@@ -4,9 +4,10 @@ using System.Collections.Generic;
 using System.Linq;
 using Comfort.Common;
 using EFT;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using Rupture.Dismemberment.Classes.BloodStreams;
+using GameList = Il2CppSystem.Collections.Generic;
 
 namespace Rupture.Dismemberment.Classes.Limbs;
 
@@ -99,14 +100,14 @@ internal static partial class LimbDismembermentSystem
 				.OrderBy(item => item.Source.LodLevel).FirstOrDefault();
 			Renderer[] bodyRenderers = prepared.Where(item => item?.BodyRenderer != null)
 				.Select(item => (Renderer)item.BodyRenderer).Distinct().ToArray();
-			List<BodyRenderer> bodyTargets = NativeBloodTargets(playerBody, bodyRenderers,
+			GameList.List<BodyRenderer> bodyTargets = NativeBloodTargets(playerBody, bodyRenderers,
 				out bool usedNativeBodyGroups);
 
 			PreparedRenderer gibSampleSource = prepared.FirstOrDefault(item =>
 				item?.GibRenderer != null && item.GibLocalDecalSamples.Count > 0);
 			Renderer[] gibRenderers = prepared.Where(item => item?.GibRenderer != null)
 				.Select(item => (Renderer)item.GibRenderer).Distinct().ToArray();
-			List<BodyRenderer> gibTargets = GibBloodTargets(prepared, bodyTargets);
+			GameList.List<BodyRenderer> gibTargets = GibBloodTargets(prepared, bodyTargets);
 			Renderer[] observedRenderers = bodyRenderers.Concat(gibRenderers).Distinct().ToArray();
 			if (auditEnabled)
 				queueBeforeSubmit = LimbDecalDiagnostics.CaptureQueue(observedRenderers);
@@ -276,19 +277,21 @@ internal static partial class LimbDismembermentSystem
 	private static int QueueDelta(LimbDecalQueueSnapshot before, LimbDecalQueueSnapshot after) =>
 		before?.Available == true && after?.Available == true ? after.Observed - before.Observed : -1;
 
-	private static List<BodyRenderer> NativeBloodTargets(PlayerBody playerBody, Renderer[] renderers,
+	private static GameList.List<BodyRenderer> NativeBloodTargets(PlayerBody playerBody, Renderer[] renderers,
 		out bool usedNativeGroups)
 	{
 		usedNativeGroups = false;
 		HashSet<Renderer> allowed = new HashSet<Renderer>(renderers ?? Array.Empty<Renderer>());
-		List<BodyRenderer> filtered = new List<BodyRenderer>();
+		var filtered = new GameList.List<BodyRenderer>();
 		if (playerBody != null && allowed.Count > 0)
 		{
-			List<BodyRenderer> native = new List<BodyRenderer>();
+			var native = new GameList.List<BodyRenderer>();
 			playerBody.GetBodyRenderersNonAlloc(native);
-			foreach (BodyRenderer group in native)
+			for (int groupIndex = 0; groupIndex < native.Count; groupIndex++)
 			{
-				Renderer[] matches = (group.Renderers ?? Array.Empty<Renderer>())
+				BodyRenderer group = native[groupIndex];
+				if (group.Renderers == null) continue;
+				Renderer[] matches = group.Renderers
 					.Where(renderer => renderer != null && allowed.Contains(renderer)).Distinct().ToArray();
 				if (matches.Length == 0) continue;
 				filtered.Add(new BodyRenderer { DecalType = group.DecalType, Renderers = matches });
@@ -299,21 +302,22 @@ internal static partial class LimbDismembermentSystem
 			usedNativeGroups = true;
 			return filtered;
 		}
-		return renderers == null || renderers.Length == 0
-			? filtered
-			: new List<BodyRenderer>
-			{
-				new BodyRenderer { DecalType = EDecalTextureType.Blood, Renderers = renderers }
-			};
+		if (renderers != null && renderers.Length > 0)
+			filtered.Add(new BodyRenderer { DecalType = EDecalTextureType.Blood, Renderers = renderers });
+		return filtered;
 	}
 
-	private static List<BodyRenderer> GibBloodTargets(List<PreparedRenderer> prepared,
-		List<BodyRenderer> bodyTargets)
+	private static GameList.List<BodyRenderer> GibBloodTargets(List<PreparedRenderer> prepared,
+		GameList.List<BodyRenderer> bodyTargets)
 	{
 		Dictionary<Renderer, EDecalTextureType> sourceTypes = new Dictionary<Renderer, EDecalTextureType>();
-		foreach (BodyRenderer group in bodyTargets)
-			foreach (Renderer renderer in group.Renderers ?? Array.Empty<Renderer>())
+		for (int groupIndex = 0; groupIndex < bodyTargets.Count; groupIndex++)
+		{
+			BodyRenderer group = bodyTargets[groupIndex];
+			if (group.Renderers == null) continue;
+			foreach (Renderer renderer in group.Renderers)
 				if (renderer != null && !sourceTypes.ContainsKey(renderer)) sourceTypes.Add(renderer, group.DecalType);
+		}
 		Dictionary<EDecalTextureType, List<Renderer>> grouped = new Dictionary<EDecalTextureType, List<Renderer>>();
 		foreach (PreparedRenderer item in prepared)
 		{
@@ -324,16 +328,23 @@ internal static partial class LimbDismembermentSystem
 				grouped[type] = renderers = new List<Renderer>();
 			if (!renderers.Contains(item.GibRenderer)) renderers.Add(item.GibRenderer);
 		}
-		return grouped.Select(group => new BodyRenderer
-		{
-			DecalType = group.Key,
-			Renderers = group.Value.ToArray()
-		}).ToList();
+		var targets = new GameList.List<BodyRenderer>();
+		foreach (KeyValuePair<EDecalTextureType, List<Renderer>> group in grouped)
+			targets.Add(new BodyRenderer { DecalType = group.Key, Renderers = group.Value.ToArray() });
+		return targets;
 	}
 
-	private static int CountEligibleNativeDecalRenderers(List<BodyRenderer> targets) =>
-		targets.SelectMany(group => group.Renderers ?? Array.Empty<Renderer>()).Distinct()
-			.Count(LimbDecalTextureTransfer.CanAcceptNativeDecal);
+	private static int CountEligibleNativeDecalRenderers(GameList.List<BodyRenderer> targets)
+	{
+		HashSet<Renderer> renderers = new HashSet<Renderer>();
+		for (int groupIndex = 0; groupIndex < targets.Count; groupIndex++)
+		{
+			BodyRenderer group = targets[groupIndex];
+			if (group.Renderers == null) continue;
+			foreach (Renderer renderer in group.Renderers) renderers.Add(renderer);
+		}
+		return renderers.Count(LimbDecalTextureTransfer.CanAcceptNativeDecal);
+	}
 
 	private static void RetryMissingGibDecalTransfers(List<PreparedRenderer> prepared)
 	{

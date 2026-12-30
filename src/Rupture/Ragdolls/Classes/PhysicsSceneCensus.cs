@@ -27,7 +27,6 @@ internal static class PhysicsSceneCensus
 			int bodyAwake = 0;
 			int bodySleeping = 0;
 			int bodyKinematic = 0;
-			int bodyCollisionDisabled = 0;
 			Dictionary<string, int> bodyLayers = new Dictionary<string, int>(StringComparer.Ordinal);
 			Dictionary<string, int> bodyOwners = new Dictionary<string, int>(StringComparer.Ordinal);
 			Dictionary<string, int> bodyCollisionModes = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -69,10 +68,6 @@ internal static class PhysicsSceneCensus
 						}
 					}
 				}
-				if (!rigidbody.detectCollisions)
-				{
-					bodyCollisionDisabled++;
-				}
 
 				Increment(bodyLayers, GetLayerName(rigidbody.gameObject.layer));
 				Increment(bodyOwners, GetPrimaryOwnerType(rigidbody));
@@ -85,8 +80,6 @@ internal static class PhysicsSceneCensus
 			int colliderStatic = 0;
 			int colliderDynamic = 0;
 			int colliderKinematic = 0;
-			int meshConvex = 0;
-			int meshNonConvex = 0;
 			Dictionary<string, int> colliderLayers = new Dictionary<string, int>(StringComparer.Ordinal);
 			Dictionary<string, int> colliderTypes = new Dictionary<string, int>(StringComparer.Ordinal);
 
@@ -121,18 +114,6 @@ internal static class PhysicsSceneCensus
 					colliderDynamic++;
 				}
 
-				if (collider is MeshCollider meshCollider)
-				{
-					if (meshCollider.convex)
-					{
-						meshConvex++;
-					}
-					else
-					{
-						meshNonConvex++;
-					}
-				}
-
 				Increment(colliderLayers, GetLayerName(collider.gameObject.layer));
 				Increment(colliderTypes, collider.GetType().Name);
 			}
@@ -142,12 +123,13 @@ internal static class PhysicsSceneCensus
 			int jointConnected = joints.Count(joint => joint != null && joint.connectedBody != null && IsInDefaultPhysicsScene(joint.gameObject));
 
 			stopwatch.Stop();
-			RupturePlugin.Log.LogInfo($"RPT default physics scene census: elapsedMs={stopwatch.Elapsed.TotalMilliseconds:F2}, loadedScenes={SceneManager.loadedSceneCount}, " +
+			RupturePlugin.Log.LogInfo($"RPT default physics scene census: elapsedMs={stopwatch.Elapsed.TotalMilliseconds:F2}, scenes={SceneManager.sceneCount}, " +
 				$"rigidbodies={bodyTotal}, active={bodyActive}, dynamic={bodyDynamic}, awake={bodyAwake}, sleeping={bodySleeping}, " +
-				$"kinematic={bodyKinematic}, collisionsDisabled={bodyCollisionDisabled}, " +
+				$"kinematic={bodyKinematic}, " +
 				$"colliders={colliderTotal}, colliderActive={colliderActive}, static={colliderStatic}, dynamicAttached={colliderDynamic}, " +
-				$"kinematicAttached={colliderKinematic}, triggers={colliderTriggers}, meshConvex={meshConvex}, meshNonConvex={meshNonConvex}, " +
-				$"joints={jointTotal}, jointActive={jointActive}, jointConnected={jointConnected}.");
+				$"kinematicAttached={colliderKinematic}, triggers={colliderTriggers}, " +
+				$"joints={jointTotal}, jointActive={jointActive}, jointConnected={jointConnected}. " +
+				"This game build cannot report disabled body collisions, body constraints or mesh collider convexity.");
 
 			LogGroups("rigidbody layers", bodyLayers);
 			LogGroups("rigidbody owners", bodyOwners);
@@ -266,16 +248,13 @@ internal static class PhysicsSceneCensus
 
 	private static void LogAwakeBodies(List<Rigidbody> rigidbodies)
 	{
-		List<Collider> colliderScratch = new List<Collider>(32);
 		int index = 0;
 		foreach (Rigidbody rigidbody in rigidbodies
 			.Where(rigidbody => rigidbody != null)
 			.OrderBy(rigidbody => GetHierarchyPath(rigidbody.transform), StringComparer.Ordinal)
 			.Take(MaximumAwakeBodiesToLog))
 		{
-			colliderScratch.Clear();
-			rigidbody.GetComponentsInChildren(includeInactive: true, result: colliderScratch);
-			int enabledColliders = colliderScratch.Count(collider =>
+			int enabledColliders = rigidbody.GetComponentsInChildren<Collider>(true).Count(collider =>
 				collider != null &&
 				collider.attachedRigidbody == rigidbody &&
 				collider.enabled &&
@@ -284,9 +263,9 @@ internal static class PhysicsSceneCensus
 			RupturePlugin.Log.LogInfo($"RPT awake dynamic body [{index++}]: id={rigidbody.GetInstanceID()}, name={rigidbody.name}, " +
 				$"path={GetHierarchyPath(rigidbody.transform)}, owner={GetPrimaryOwnerType(rigidbody)}, " +
 				$"layer={GetLayerName(rigidbody.gameObject.layer)}, mass={rigidbody.mass:F3}, " +
-				$"speed={rigidbody.velocity.magnitude:F3}, angularSpeed={rigidbody.angularVelocity.magnitude:F3}, " +
-				$"detectCollisions={rigidbody.detectCollisions}, colliders={enabledColliders}, " +
-				$"collisionMode={rigidbody.collisionDetectionMode}, interpolation={rigidbody.interpolation}, constraints={rigidbody.constraints}.");
+				$"speed={rigidbody.linearVelocity.magnitude:F3}, angularSpeed={rigidbody.angularVelocity.magnitude:F3}, " +
+				$"colliders={enabledColliders}, " +
+				$"collisionMode={rigidbody.collisionDetectionMode}, interpolation={rigidbody.interpolation}.");
 		}
 
 		if (rigidbodies.Count > MaximumAwakeBodiesToLog)

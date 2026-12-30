@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using EFT;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 
 namespace Rupture.Ragdolls.Classes;
@@ -21,9 +22,9 @@ internal sealed class CorpseLimbContext
         Transform root = body?.SkeletonRootJoint?.transform;
         if (root == null) return null;
         PlayerBones bones = body.PlayerBones ?? player?.PlayerBones;
-        Transform[] all = root.GetComponentsInChildren<Transform>(true);
+        var all = root.GetComponentsInChildren<Transform>(true);
         Transform Find(string name) => all.FirstOrDefault(t => string.Equals(t.name, name, StringComparison.OrdinalIgnoreCase));
-        Transform Arm(Transform[] values, int side, string fallback) =>
+        Transform Arm(Il2CppReferenceArray<Transform> values, int side, string fallback) =>
             values != null && values.Length > side && values[side] != null ? values[side] : Find(fallback);
         return new CorpseLimbContext(new[]
             {

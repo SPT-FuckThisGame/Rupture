@@ -247,7 +247,7 @@ namespace Rupture.StumpCapture
                 space = NewObject("Prefab transform", space).transform;
                 space.localPosition = FixtureMesh.V(local.Position);
                 space.localRotation = new Quaternion(local.Rotation[0], local.Rotation[1], local.Rotation[2], local.Rotation[3]);
-                space.localScale = FixtureMesh.V(local.Scale);
+                // Not the scale: the game sizes a skinned mesh by its skeleton, and some garments carry 0.1 here.
             }
             work.Space = space;
             if (!fixture.Readable) return;
@@ -278,7 +278,7 @@ namespace Rupture.StumpCapture
             if (!weighted) return;
             var spec = new Cutter.CutSpec { ProximalStart = start, Joint = joint, DistalEnd = end,
                 LimbRoot = level == LimbSeverLevel.Proximal ? start : joint, Level = level, IsLeg = leg, Seed = seed };
-            if (!Cutter.TryCaptureClassificationWork(work.Source, space, work.Bones, new[] { spec }, out work.Classification, out string failure))
+            if (!Cutter.TryCaptureClassificationWork(work.Source, work.Bones, new[] { spec }, out work.Classification, out string failure))
                 throw new InvalidDataException(failure);
             work.Eligible = true;
         }

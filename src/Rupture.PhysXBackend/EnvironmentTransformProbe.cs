@@ -27,8 +27,8 @@ internal struct EnvironmentTransformProbe
     internal bool Changed(Transform root)
     {
         Matrix4x4 current = root.localToWorldMatrix;
-        // Matrix4x4.Equals constructs columns on this Unity runtime. Compare the
-        // scalar entries directly; exact equality avoids suppressing slow drift.
+        // Matrix4x4 equality is an engine call. Compare the scalar entries
+        // directly; exact equality avoids suppressing slow drift.
         if (_valid && current.m00 == _observed.m00 && current.m01 == _observed.m01 && current.m02 == _observed.m02 && current.m03 == _observed.m03 &&
             current.m10 == _observed.m10 && current.m11 == _observed.m11 && current.m12 == _observed.m12 && current.m13 == _observed.m13 &&
             current.m20 == _observed.m20 && current.m21 == _observed.m21 && current.m22 == _observed.m22 && current.m23 == _observed.m23 &&

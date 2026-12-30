@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using Comfort.Common;
 using EFT;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using Rupture.Dismemberment.Classes.HeadWounds;
 using Rupture.Dismemberment.Classes.Packets;
@@ -256,7 +256,7 @@ internal static partial class PulsatingBloodStreamSystem
 		for (int index = 0; index < Emitters.Length; index++)
 		{
 			StreamEmitter emitter = Emitters[index];
-			if (emitter.Active && emitter.Visible && ReferenceEquals(emitter.Player, player)) return true;
+			if (emitter.Active && emitter.Visible && emitter.Player == player) return true;
 		}
 		return false;
 	}
@@ -305,7 +305,7 @@ internal static partial class PulsatingBloodStreamSystem
 	}
 	internal static void StopLivingSever(Player player, EBodyPart part)
 	{
-		LivingStumps.Remove((player, part));
+		if (player is not null) LivingStumps.Remove((player.Pointer, part));
 		for (int i = 0; i < Emitters.Length; i++)
 			if (Emitters[i].Active && Emitters[i].Player == player && Emitters[i].Descriptor.BodyPart == part &&
 				Emitters[i].Descriptor.TriggerKind == BloodStreamTriggerKind.LivingSeverStump)
@@ -1390,10 +1390,10 @@ internal static partial class PulsatingBloodStreamSystem
 			Transform bone = FindDescendant(player?.PlayerBody?.transform ?? player?.Transform?.Original, anchorBone);
 			if (bone != null) return bone;
 		}
-		Dictionary<EBodyPartColliderType, BodyPartCollider> dictionary = player?.PlayerBones?.BodyPartCollidersDictionary;
+		var dictionary = player?.PlayerBones?.BodyPartCollidersDictionary;
 		if (dictionary != null && dictionary.TryGetValue(colliderType, out BodyPartCollider exact) && exact != null)
 			return exact.Collider != null ? exact.Collider.transform : exact.transform;
-		BodyPartCollider[] colliders = player?.PlayerBones?.BodyPartColliders;
+		var colliders = player?.PlayerBones?.BodyPartColliders;
 		if (colliders != null)
 		{
 			for (int index = 0; index < colliders.Length; index++)
@@ -1422,7 +1422,7 @@ internal static partial class PulsatingBloodStreamSystem
 	{
 		if (!Singleton<GameWorld>.Instantiated || string.IsNullOrEmpty(profileId)) return null;
 		GameWorld world = Singleton<GameWorld>.Instance;
-		return world.GetAlivePlayerByProfileID(profileId) ?? world.GetEverExistedPlayerByID(profileId);
+		return world.GetAlivePlayerByProfileID(profileId) ?? world.GetEverExistedPlayerByProfileId(profileId);
 	}
 
 	internal static Vector3 ResolveEntryDirection(EFT.Ballistics.DamageInfo damageInfo)

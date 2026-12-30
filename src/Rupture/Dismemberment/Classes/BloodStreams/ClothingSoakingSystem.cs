@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 using System.Threading.Tasks;
+using SPTushonka.Reflection.Il2Cpp;
 using Comfort.Common;
 using EFT;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Rupture.Dismemberment.Classes.Limbs;
@@ -67,25 +67,26 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
                 MatrixEpoch = epoch;
             }
         }
-        private static readonly Dictionary<SkinnedMeshRenderer, SkinGeometry> Geometry = new Dictionary<SkinnedMeshRenderer, SkinGeometry>();
+        // Keyed by native pointer; each entry keeps its renderer's wrapper, so the pointer cannot be reused while it is here.
+        private static readonly Dictionary<IntPtr, SkinGeometry> Geometry = new Dictionary<IntPtr, SkinGeometry>();
         private static uint _poseEpoch;
         private static SkinGeometry AcquireGeometry(SkinnedMeshRenderer renderer, Mesh original)
         {
             // A renderer can be rebound without replacing its mesh. This allocation
             // happens only on wound initialization, never in the steady-state tick.
             Transform[] bones = renderer.bones;
-            bool matches = Geometry.TryGetValue(renderer, out var geometry) && geometry.Original == original && geometry.Bones.Length == bones.Length;
-            if (matches) for (int i = 0; i < bones.Length; i++) if (!ReferenceEquals(bones[i], geometry.Bones[i])) { matches = false; break; }
+            bool matches = Geometry.TryGetValue(renderer.Pointer, out var geometry) && geometry.Original == original && geometry.Bones.Length == bones.Length;
+            if (matches) for (int i = 0; i < bones.Length; i++) if (bones[i] != geometry.Bones[i]) { matches = false; break; }
             if (!matches)
-            { geometry = new SkinGeometry(renderer, original, bones); Geometry[renderer] = geometry; }
+            { geometry = new SkinGeometry(renderer, original, bones); Geometry[renderer.Pointer] = geometry; }
             else ShadowRagdollWorld.RecordMainThreadWork(TraceWork.SoakGeometryCacheHits, 1);
             geometry.References++; return geometry;
         }
         private static void ReleaseGeometry(SkinGeometry geometry)
         {
             if (geometry == null || --geometry.References != 0) return;
-            if (Geometry.TryGetValue(geometry.Renderer, out var current) && ReferenceEquals(current, geometry))
-                Geometry.Remove(geometry.Renderer);
+            if (Geometry.TryGetValue(geometry.Renderer.Pointer, out var current) && ReferenceEquals(current, geometry))
+                Geometry.Remove(geometry.Renderer.Pointer);
             geometry.Gpu?.Dispose(); geometry.Gpu = null;
             if (geometry.PaintMesh != null) UnityEngine.Object.Destroy(geometry.PaintMesh);
         }
@@ -200,14 +201,13 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
         private static CommandBuffer _commands;
         private static Material _initializeTexture;
         private static Texture2D _clearStamp;
-        private static readonly FieldInfo NativeMergeShader = typeof(TextureDecalsPainter).GetField("_blitShader", BindingFlags.Instance | BindingFlags.Public);
         private static int _warnings, _cursor;
         private static readonly Dictionary<uint, Wound> WoundsById = new Dictionary<uint, Wound>();
         private static readonly List<Wound> PendingSteps = new List<Wound>(FieldsPerBatch);
         private static float _nextBatch;
         private static readonly List<RenderTexture> ScratchTargets = new List<RenderTexture>(4);
         private static bool _paintBatchFailed;
-        private static readonly UnityEngine.Profiling.CustomSampler GpuSample = UnityEngine.Profiling.CustomSampler.Create("RPT.GPU.ClothingSoak", true);
+        private const string GpuSample = "RPT.GPU.ClothingSoak";
         private static readonly int BloodTexture = Shader.PropertyToID("_BloodTex");
 
         internal static void BeginFrame()
@@ -334,16 +334,19 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
             if (!SystemInfo.supportsComputeShaders) { Warn("GPU clothing soaking is unsupported; existing stains are retained"); return false; }
             if (WoundResources.IsLoading || !Singleton<Effects>.Instantiated || Singleton<Effects>.Instance?.TexDecals == null) return false;
             Shader shader = WoundResources.GetShader("Rupture/ClothingSoak");
-            if (shader == null || !shader.isSupported || shader.passCount < 2) { Warn("two-pass clothing accumulation shader is unavailable"); return false; }
+            if (shader == null || !shader.isSupported) { Warn("two-pass clothing accumulation shader is unavailable"); return false; }
             _compute = WoundResources.GetComputeShader("ClothingSoak");
             if (_compute == null) { Warn("GPU clothing transport shader is unavailable"); return false; }
-            var native = NativeMergeShader?.GetValue(Singleton<Effects>.Instance.TexDecals) as Shader;
+            Shader native = Singleton<Effects>.Instance.TexDecals._blitShader;
             if (native == null || !native.isSupported) { Warn("native clothing texture initialization shader is unavailable"); return false; }
+            // Shader.passCount is stripped from the game's engine, so the pass count is read from the material.
+            var paint = new Material(shader);
+            if (paint.passCount < 2) { UnityEngine.Object.Destroy(paint); Warn("two-pass clothing accumulation shader is unavailable"); return false; }
             _clearStamp = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
             _clearStamp.SetPixel(0, 0, Color.clear); _clearStamp.Apply(false, true);
             _initializeTexture = new Material(native);
             _initializeTexture.SetTexture("_ObjectDecalTexture", _clearStamp);
-            _paint = new Material(shader); _paint.EnableKeyword("RPT_SOAK_GPU"); _commands = new CommandBuffer { name = "RPT clothing blood accumulation" };
+            _paint = paint; _paint.EnableKeyword("RPT_SOAK_GPU"); _commands = new CommandBuffer { name = "RPT clothing blood accumulation" };
             // Native composition consumes a straight-alpha stamp, just as the ordinary
             // painter does. Do not multiply blood RGB by opacity twice.
             _paint.SetInt("_SrcBlend", (int)BlendMode.One); _paint.SetInt("_DstBlend", (int)BlendMode.Zero);
@@ -367,7 +370,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
             var bones = new Dictionary<string, Transform>(); foreach (Transform bone in wound.Source.Bones) if (bone != null) bones[bone.name] = bone;
             if (wound.Player.IsYourPlayer && (part == EBodyPart.LeftArm || part == EBodyPart.RightArm) &&
                 wound.Player.PlayerBody.BodySkins.TryGetValue(EBodyModelPart.Hands, out var hands) && hands != null)
-                foreach (Renderer candidate in hands.GetRenderers()) if (candidate is SkinnedMeshRenderer skin && Compatible(skin) && !renderers.Contains(skin)) renderers.Add(skin);
+                foreach (Renderer candidate in hands.GetRenderers()) if (candidate is SkinnedMeshRenderer skin && Compatible(skin) && !Contains(renderers, skin)) renderers.Add(skin);
             foreach (var renderer in renderers)
             {
                 if (renderer == source) continue;
@@ -384,8 +387,16 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
             // owns plain arrays only; stop/despawn defers their disposal until it exits.
             wound.Preparation = Task.Run(() => Prepare(wound, point));
         }
+        /// <summary><see cref="List{T}.Contains"/> compares wrappers, not renderers.</summary>
+        private static bool Contains(List<SkinnedMeshRenderer> renderers, SkinnedMeshRenderer renderer)
+        {
+            foreach (var other in renderers) if (other == renderer) return true;
+            return false;
+        }
         private static void Prepare(Wound wound, Vector3 point)
         {
+            // Unity's math is engine code here, so the pool thread joins IL2CPP for this job.
+            using var thread = MainThread.AttachToIl2Cpp();
             wound.Source.Pose();
             wound.Source.Topology = wound.Source.SharedTopology;
             float nearest = 0.18f * 0.18f; int seed = -1;
@@ -447,7 +458,7 @@ namespace Rupture.Dismemberment.Classes.BloodStreams
                     finally { RenderTexture.active = previous; }
                 }
             }
-            if (!ReferenceEquals(target.LastDestination, null) && !ReferenceEquals(target.LastDestination, destination)) target.Gpu.ResetHistory();
+            if (!ReferenceEquals(target.LastDestination, null) && target.LastDestination != destination) target.Gpu.ResetHistory();
             target.LastDestination = destination;
             RenderTexture stamp;
             using (ShadowRagdollWorld.TraceMainThread(TraceStage.SoakRenderTargets)) stamp = Scratch(destination);

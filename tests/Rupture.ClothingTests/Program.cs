@@ -30,7 +30,7 @@ internal static class Program
                 foreach (var entry in catalog.RootElement.EnumerateObject())
                 {
                     var props = entry.Value.GetProperty("_props");
-                    if (!props.TryGetProperty("BodyPart", out var part) || (part.GetString() != "Body" && part.GetString() != "Feet")) continue;
+                    if (!props.TryGetProperty("BodyPart", out var part) || (part.GetString() != "Body" && part.GetString() != "Feet" && part.GetString() != "Head")) continue;
                     if (props.TryGetProperty("Prefab", out var prefab) && prefab.TryGetProperty("path", out var path)) roots.Add(path.GetString());
                 }
             string wtt = Path.Combine(server, "user/mods/WTT-ContentBackport");
@@ -55,6 +55,8 @@ internal static class Program
             string decoderRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../artifacts/rupture-physx-native-build/release"));
             Check(ClothingBundleDecompression.Initialize(decoderRoot, Console.WriteLine), "built native LZMA decoder loads from the explicit artifact directory");
             RequestBehaviorTests.Run().GetAwaiter().GetResult();
+            GearMeshTests.Run(sources);
+            if (args.Contains("--gear-only")) return 0;
             var timer = Stopwatch.StartNew();
             var plan = ClothingBundlePlan.Discover(roots, sources);
             Console.WriteLine($"Discovery: garments={plan.Garments}, readable={plan.ReadableMeshes}, targets={plan.Targets.Count}, ms={timer.Elapsed.TotalMilliseconds:F1}");

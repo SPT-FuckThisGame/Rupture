@@ -1,7 +1,9 @@
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using EFT;
 using EFT.Interactive;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using Rupture.Combined.Patches;
 using Rupture.Dismemberment.Classes.Limbs;
@@ -13,8 +15,10 @@ internal static class GrenadePhysics
 	private const int InitialBufferSize = 128;
 	private const int MaximumBufferSize = 4096;
 	private static readonly HashSet<object> AffectedStates = new HashSet<object>();
-	private static readonly HashSet<Corpse> AffectedCorpses = new HashSet<Corpse>();
-	private static Collider[] _overlapBuffer = new Collider[InitialBufferSize];
+	/// <summary>Keyed by pointer: several colliders of one corpse hand out separate wrappers.</summary>
+	private static readonly Dictionary<IntPtr, Corpse> AffectedCorpses = new Dictionary<IntPtr, Corpse>();
+	/// <summary>Held on the engine's side: results written into a managed array never come back.</summary>
+	private static Il2CppReferenceArray<Collider> _overlapBuffer;
 	private static bool _reportedTruncation;
 
 	internal static void ApplyAuthorityRadialImpulse(IExplosiveItem grenadeItem, Vector3 grenadePosition)
@@ -30,6 +34,7 @@ internal static class GrenadePhysics
 			return;
 		}
 		int layerMask = LayerMask.GetMask("Deadbody", "HitCollider");
+		_overlapBuffer ??= new Il2CppReferenceArray<Collider>(InitialBufferSize);
 		int count;
 		do
 		{
@@ -38,7 +43,7 @@ internal static class GrenadePhysics
 			{
 				break;
 			}
-			_overlapBuffer = new Collider[Mathf.Min(MaximumBufferSize, _overlapBuffer.Length * 2)];
+			_overlapBuffer = new Il2CppReferenceArray<Collider>(Mathf.Min(MaximumBufferSize, _overlapBuffer.Length * 2));
 		}
 		while (true);
 
@@ -57,12 +62,12 @@ internal static class GrenadePhysics
 			Corpse corpse = collider?.GetComponentInParent<Corpse>();
 			if (corpse != null)
 			{
-				AffectedCorpses.Add(corpse);
+				AffectedCorpses[corpse.Pointer] = corpse;
 			}
 		}
 
 		int cutRequests = 0;
-		foreach (Corpse corpse in AffectedCorpses)
+		foreach (Corpse corpse in AffectedCorpses.Values)
 		{
 			if (RagdollCoordinator.IsRemoteClient)
 			{
@@ -96,7 +101,7 @@ internal static class GrenadePhysics
 		// dynamic coordinator state, so address it through the retained shadow rig.
 		// A handed-off corpse keeps its independent weapon under Rupture; the radial
 		// path applies only to that weapon while the core is held.
-		foreach (Corpse corpse in AffectedCorpses)
+		foreach (Corpse corpse in AffectedCorpses.Values)
 		{
 			if (!RagdollCoordinator.IsRemoteClient && (ShadowRagdollWorld.IsSettled(corpse) || ShadowRagdollWorld.IsHandoffHeld(corpse)) &&
 				ShadowRagdollWorld.TryApplyRadialImpulse(corpse, grenadePosition, radius, force, out int independentBodies))

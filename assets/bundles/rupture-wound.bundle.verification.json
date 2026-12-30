@@ -1,8 +1,8 @@
 {
     "bundle": "rupture-wound.bundle",
-    "sha256": "BFCAC1183B5EFEB4DB71075AE07934F7B1C106D1656C84A85D65DE60BA92F463",
-    "unityVersion": "2022.3.43f1",
-    "verifiedUtc": "2026-12-17T00:39:57.3939189Z",
+    "sha256": "098FBFCF1A11F4635712ABDA2E8161898BF1481F6F53EABA04750CD8E60E4224",
+    "unityVersion": "6000.5.7f1",
+    "verifiedUtc": "2026-12-30T14:39:25.1954937Z",
     "shaders": [
         "Rupture/HeadWoundInterior",
         "Rupture/PulsatingBloodStream",

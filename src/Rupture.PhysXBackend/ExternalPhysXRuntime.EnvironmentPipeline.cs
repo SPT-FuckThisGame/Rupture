@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Rupture.Ragdolls.External;
@@ -70,7 +71,7 @@ public sealed partial class ExternalPhysXRuntime
 	private bool _snapshotRebuilt;
 	private readonly List<CaptureJob> _pendingJobsScratch = new List<CaptureJob>();
 	private readonly List<Collider> _mappingScratch = new List<Collider>(64);
-	private readonly List<Collider> _rootColliderScratch = new List<Collider>(64);
+	private readonly Il2CppSystem.Collections.Generic.List<Collider> _rootColliderScratch = new Il2CppSystem.Collections.Generic.List<Collider>(64);
 	private readonly HashSet<EnvironmentActor> _desiredActorsScratch = new HashSet<EnvironmentActor>();
 	/// <summary>Finished prefetch jobs, kept so a bot whose corridor refreshes while it fights does not allocate a job and its lists each time.</summary>
 	private readonly Stack<CaptureJob> _jobPool = new Stack<CaptureJob>();
@@ -551,7 +552,7 @@ public sealed partial class ExternalPhysXRuntime
 		long started = Stopwatch.GetTimestamp();
 		List<Transform> nodes = job.EnumerateNodes;
 		List<int> depths = job.EnumerateDepths;
-		GameObject[] roots = job.Roots;
+		Il2CppReferenceArray<GameObject> roots = job.Roots;
 		while (true)
 		{
 			if (nodes.Count == 0)
@@ -578,7 +579,7 @@ public sealed partial class ExternalPhysXRuntime
 					depths.Add(depth + 1);
 				}
 			}
-			job.Candidates.AddRange(_rootColliderScratch);
+			for (int index = 0; index < _rootColliderScratch.Count; index++) job.Candidates.Add(_rootColliderScratch[index]);
 			if (Stopwatch.GetTimestamp() < deadline) continue;
 			RecordSlice(SliceStage.Enumerate, started);
 			return false;
@@ -1589,7 +1590,7 @@ public sealed partial class ExternalPhysXRuntime
 		/// <summary>The consumer that receives references when the job settles; zero when nobody does.</summary>
 		internal uint ConsumerId;
 		internal PrefetchConsumer Consumer;
-		internal GameObject[] Roots;
+		internal Il2CppReferenceArray<GameObject> Roots;
 		internal int RootCursor;
 		/// <summary>Transforms of the current root still to be visited, with their depth below the root (<see cref="StepEnumerate"/>).</summary>
 		internal readonly List<Transform> EnumerateNodes = new List<Transform>();

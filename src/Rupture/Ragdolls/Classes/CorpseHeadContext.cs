@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using EFT;
 using EFT.InventoryLogic;
 using UnityEngine;
@@ -15,7 +14,7 @@ internal sealed class CorpseHeadContext
 	internal Func<EquipmentSlot, Item> Equipped;
 	internal Func<Item, bool> HasCurrentAddress;
 	internal Action<Item, Callback> Throw;
-	internal List<BodyRenderer> DecalRenderers;
+	internal Il2CppSystem.Collections.Generic.List<BodyRenderer> DecalRenderers;
 
 	internal static CorpseHeadContext Find(PlayerBody body) =>
 		body?.SkeletonRootJoint != null ? body.SkeletonRootJoint.GetComponentInChildren<CorpseHeadRetention>(true)?.Context : null;
@@ -56,7 +55,7 @@ internal sealed class CorpseHeadContext
 	private void BindInventory(Player player)
 	{
 		if (player == null || player.InventoryController == null) return;
-		if (ReferenceEquals(Owner, player) && Equipped != null && Throw != null) return;
+		if (Owner == player && Equipped != null && Throw != null) return;
 		Owner = player;
 		var retainedController = player.InventoryController;
 		// Resolve live inventory on every access: Fika replaces equipment at corpse creation.
@@ -69,7 +68,7 @@ internal sealed class CorpseHeadContext
 			foreach (var equipmentSlot in HeadgearDiagnostics.Slots)
 			{
 				var slot = equipment.GetSlot(equipmentSlot);
-				if (ReferenceEquals(slot?.ContainedItem, item) && ReferenceEquals(item.CurrentAddress?.Container, slot)) return true;
+				if (slot?.ContainedItem?.Pointer == item.Pointer && item.CurrentAddress?.Container?.Pointer == slot.Pointer) return true;
 			}
 			return false;
 		};
@@ -85,6 +84,9 @@ internal sealed class CorpseHeadRetention : MonoBehaviour
 	internal string ProfileId;
 	internal int PlayerId;
 	internal uint DeathSequence;
+
+	public CorpseHeadRetention(IntPtr pointer) : base(pointer) { }
+
 	private void OnDestroy()
 	{
 		Dismemberment.Classes.HeadWounds.HeadWoundSystem.Remove(ProfileId, PlayerId, DeathSequence);

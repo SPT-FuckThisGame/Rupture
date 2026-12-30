@@ -58,7 +58,7 @@ internal static class ShotImpactProcessor
 	}
 
 	private static uint NextInstance() { if (++_nextInstance == 0) ++_nextInstance; return _nextInstance; }
-	private static bool SameLifetime(PendingShot pending) => ReferenceEquals(pending.BirthAmmo, pending.Shot.Ammo) &&
+	private static bool SameLifetime(PendingShot pending) => pending.BirthAmmo?.Pointer == pending.Shot.Ammo?.Pointer &&
 		pending.BirthFireIndex == pending.Shot.FireIndex && pending.BirthFragmentIndex == pending.Shot.FragmentIndex && pending.BirthSeed == pending.Shot.RandomSeed;
 
 	// The physical projectile identity deliberately groups penetration segments.
@@ -73,7 +73,7 @@ internal static class ShotImpactProcessor
 			int match = -1;
 			for (int i = 0; i < PendingShots.Count; i++)
 			{
-				if (!ReferenceEquals(PendingShots[i].Shot, contact)) continue;
+				if (PendingShots[i].Shot.Pointer != contact.Pointer) continue;
 				if (match >= 0) return false; // ambiguous duplicate/pool lifetime
 				match = i;
 			}

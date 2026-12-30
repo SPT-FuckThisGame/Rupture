@@ -53,13 +53,13 @@ internal sealed class RagdollRig : IDisposable
     internal static readonly float[] Side;
     internal static readonly int BodyCount = RagdollRigData.Bodies.Length;
     internal static readonly int JointCount = RagdollRigData.Joints.Length;
-    private static readonly PhysicMaterial Flesh = new PhysicMaterial("flesh")
+    private static readonly PhysicsMaterial Flesh = new PhysicsMaterial("flesh")
     {
         dynamicFriction = RagdollRigData.FleshDynamicFriction,
         staticFriction = RagdollRigData.FleshStaticFriction,
         bounciness = RagdollRigData.FleshBounciness,
-        frictionCombine = PhysicMaterialCombine.Average,
-        bounceCombine = PhysicMaterialCombine.Average
+        frictionCombine = PhysicsMaterialCombine.Average,
+        bounceCombine = PhysicsMaterialCombine.Average
     };
 
     static RagdollRig()
@@ -333,7 +333,8 @@ internal sealed class RagdollRigSimulation : IDisposable
         settings.SolverType = 0;
         settings.FrictionType = 0;
         settings.SceneFlags = 0x42;
-        _scene = new NativeScene(api, new ExternalBackendOptions { DispatcherThreads = 0, EftBuild = "fixture", Solver = solver }, settings);
+        var options = new ExternalBackendOptions { DispatcherThreads = 0, EftBuild = "fixture", Solver = solver };
+        _scene = new NativeScene(api, options, NativeApi.SceneDesc.Create(options, settings));
         try
         {
             if (environment != null && environment.Count > 0)

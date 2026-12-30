@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using EFT;
+
 using UnityEngine;
 
 internal static class ObservedDeathPolicyTests

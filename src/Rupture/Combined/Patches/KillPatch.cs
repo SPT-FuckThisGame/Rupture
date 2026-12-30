@@ -4,8 +4,9 @@ using Comfort.Common;
 using Rupture.Impacts;
 using EFT;
 using EFT.InventoryLogic;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
 using UnityEngine;
+using Rupture.Hooks;
 using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Dismemberment.Classes.HeadWounds;
 using Rupture.Dismemberment.Classes.Limbs;
@@ -14,17 +15,23 @@ using Rupture.Ragdolls.Classes;
 
 namespace Rupture.Combined.Patches;
 
-public class KillPatch : ModulePatch
+internal sealed class KillPatch : RupturePatch
 {
+	private static readonly HookProbe Probe = new HookProbe(nameof(KillPatch));
 
-	protected override MethodBase GetTargetMethod() => typeof(Player).GetMethod(nameof(Player.ApplyDamageInfo),
-		new[] { typeof(EFT.Ballistics.DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType), typeof(float) });
+	protected override MethodBase GetTargetMethod() => Target(typeof(Player), nameof(Player.ApplyDamageInfo),
+		typeof(EFT.Ballistics.DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType), typeof(float));
 
 	[PatchPostfix]
-	internal static void Postfix(Player __instance, EFT.Ballistics.DamageInfo damageInfo, EBodyPart bodyPartType)
+	private static void Postfix(Player __instance, EFT.Ballistics.DamageInfo damageInfo, EBodyPart bodyPartType)
 	{
-		if (__instance == null || __instance.HealthController == null || __instance.HealthController.IsAlive || damageInfo.OverDamageFrom.HasValue) return;
-		ImpactStateService.Death(__instance, damageInfo, bodyPartType);
+		Probe.Hit();
+		try
+		{
+			if (__instance == null || __instance.HealthController == null || __instance.HealthController.IsAlive || damageInfo.OverDamageFrom.HasValue) return;
+			ImpactStateService.Death(__instance, damageInfo, bodyPartType);
+		}
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 
 	internal static void ProcessDeath(Player __instance, EFT.Ballistics.DamageInfo damageInfo, EBodyPart bodyPartType)
@@ -162,10 +169,11 @@ public class KillPatch : ModulePatch
 		if (player == null || hitCollider == null) return null;
 		BodyPartCollider direct = hitCollider.GetComponent<BodyPartCollider>() ?? hitCollider.GetComponentInParent<BodyPartCollider>();
 		if (direct != null) return direct;
-		BodyPartCollider[] bodyPartColliders = player.PlayerBones?.BodyPartColliders;
+		var bodyPartColliders = player.PlayerBones?.BodyPartColliders;
 		if (bodyPartColliders == null) return null;
-		foreach (BodyPartCollider candidate in bodyPartColliders)
+		for (int i = 0; i < bodyPartColliders.Length; i++)
 		{
+			BodyPartCollider candidate = bodyPartColliders[i];
 			Collider canonical = candidate?.Collider;
 			if (canonical != null && (canonical == hitCollider || hitCollider.transform.IsChildOf(canonical.transform) ||
 				canonical.transform.IsChildOf(hitCollider.transform))) return candidate;

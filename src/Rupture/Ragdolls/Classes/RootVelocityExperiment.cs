@@ -65,7 +65,7 @@ internal static class RootVelocityExperiment
         LethalImpulseExperiment.Record lethal = LethalImpulseExperiment.FindVelocityDeath(ragdoll);
         if (!production && lethal == null) { Event(null, "excluded", "no reliable Rupture-only 1x terminal bullet identity"); return null; }
         foreach (Record previous in Records)
-            if (ReferenceEquals(previous.Ragdoll, ragdoll))
+            if (previous.Ragdoll?.Pointer == ragdoll?.Pointer)
             { previous.Evaluated = true; Event(previous, "excluded", "repeated-native-start"); return null; }
         if (!production && Records.Count >= MaximumRecords) { _dropped++; return null; }
         Record record = new Record { Ragdoll = ragdoll, Lethal = lethal, Raw = raw, Seed = StockSeed(raw),
@@ -88,7 +88,7 @@ internal static class RootVelocityExperiment
         return record;
     }
     /// <summary>Reused by <see cref="IsNearGround"/> to walk the lowest body's bones without allocating per death.</summary>
-    private static readonly List<Transform> GroundProbeBones = new List<Transform>(32);
+    private static readonly Il2CppSystem.Collections.Generic.List<Transform> GroundProbeBones = new Il2CppSystem.Collections.Generic.List<Transform>(32);
 
     /// <summary>
     /// Whether corpse-collidable environment lies within <see cref="GroundReach"/> below the lowest point of the skeleton.
@@ -110,9 +110,12 @@ internal static class RootVelocityExperiment
         }
         if (lowestBody == null) return false;
         Vector3 lowest = lowestBody.position;
-        lowestBody.GetComponentsInChildren(includeInactive: true, GroundProbeBones);
-        foreach (Transform bone in GroundProbeBones)
-            if (bone.position.y < lowest.y) lowest = bone.position;
+        lowestBody.GetComponentsInChildren(true, GroundProbeBones);
+        for (int i = 0; i < GroundProbeBones.Count; i++)
+        {
+            Vector3 bone = GroundProbeBones[i].position;
+            if (bone.y < lowest.y) lowest = bone;
+        }
         GroundProbeBones.Clear();
         return Physics.Raycast(lowest + Vector3.up * GroundProbeLift, Vector3.down,
             GroundProbeLift + GroundReach, mask, QueryTriggerInteraction.Ignore);
@@ -137,7 +140,7 @@ internal static class RootVelocityExperiment
             var lethal = record.Lethal;
             if (!Allowed(record) || (!record.Production && (!lethal.Policy.Finished || lethal.Policy.Fallback || lethal.ComparisonInvalidated ||
                 lethal.Policy.Source != LethalImpulseSource.RuptureOnly || !lethal.Policy.Physical ||
-                !ReferenceEquals(lethal.Ragdoll, record.Ragdoll) || Time.realtimeSinceStartup - record.CreatedAt > 0.5f)))
+                lethal.Ragdoll?.Pointer != record.Ragdoll?.Pointer || Time.realtimeSinceStartup - record.CreatedAt > 0.5f)))
             { Event(record, "excluded", "first-step-source-not-selected-1x-or-stale-or-ownership-lost"); continue; }
             if (!ShadowRagdollWorld.TryAdjustRootVelocity(record.Ragdoll, record.Delta, record.Inherited,
                 out int bodies, out Vector3 before, out Vector3 after, out string reason))
@@ -174,7 +177,7 @@ internal static class RootVelocityExperiment
     {
         if (Records.Count == 0) return;
         for (int i = Records.Count - 1; i >= 0; i--)
-            if (ReferenceEquals(Records[i].Ragdoll, ragdoll)) { Event(Records[i], "ended", reason); Records.RemoveAt(i); }
+            if (Records[i].Ragdoll?.Pointer == ragdoll?.Pointer) { Event(Records[i], "ended", reason); Records.RemoveAt(i); }
     }
     internal static void Reset()
     {

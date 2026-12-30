@@ -48,6 +48,25 @@ namespace Rupture.Clothing
             foreach (string dependency in source.Dependencies) AddDependencies(dependency, closure);
         }
 
+        /// <summary>Shared by more garments than this, a dependency is a shader or texture library, not one that holds their meshes.</summary>
+        private const int MaximumDependents = 8;
+
+        /// <summary>True for garments and heads, and for the bundles that may hold their meshes separately.</summary>
+        internal bool Concerns(string key) => _closures.ContainsKey(key) || HasFewDependents(key, out _);
+
+        /// <summary>
+        /// Requests the garment, or every garment that uses this bundle: a separate mesh bundle can load before the
+        /// garment that needs it.
+        /// </summary>
+        internal void RequestFor(string key)
+        {
+            if (_closures.ContainsKey(key)) Request(new[] { key });
+            else if (HasFewDependents(key, out var garments)) Request(garments);
+        }
+
+        private bool HasFewDependents(string key, out HashSet<string> garments) =>
+            _dependents.TryGetValue(key, out garments) && garments.Count <= MaximumDependents;
+
         internal void Request(IEnumerable<string> keys)
         {
             foreach (string key in keys)

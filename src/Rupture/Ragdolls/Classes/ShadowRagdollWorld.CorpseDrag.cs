@@ -46,14 +46,14 @@ internal static partial class ShadowRagdollWorld
 		// only the unassigned identity of the exact rig; never rebind an old death
 		// or a lease acquired before a lifetime change.
 		if (corpse != null && RigsByCorpse.TryGetValue(corpse, out ShadowRig rig) &&
-			ReferenceEquals(rig.NativeRagdoll, ragdoll) && CanBindDragSequence(rig.ControlDeathSequence, sequence) &&
+			rig.NativeRagdoll == ragdoll && CanBindDragSequence(rig.ControlDeathSequence, sequence) &&
 			!DragByCorpse.ContainsKey(corpse)) rig.ControlDeathSequence = sequence;
 	}
 
 	internal static DragResult InspectDrag(Corpse corpse, out CorpseControlInfo info)
 	{
 		info = null;
-		if (corpse == null || corpse.Ragdoll == null || !ReferenceEquals(corpse.Ragdoll._owner, corpse)) return DragResult.InvalidArgument;
+		if (corpse == null || corpse.Ragdoll == null || corpse.Ragdoll._owner != corpse) return DragResult.InvalidArgument;
 		bool coordinatorOwned = RagdollCoordinator.TryGetDragIdentity(corpse, out uint sequence);
 		bool hasRig = RigsByCorpse.TryGetValue(corpse, out ShadowRig rig);
 		bool pending = HasPendingDragRig(corpse.Ragdoll);
@@ -158,14 +158,14 @@ internal static partial class ShadowRagdollWorld
 		stage == DragStage.Closed ? DragResult.Closed : stage == DragStage.Failed ? DragResult.Failed : DragResult.Pending;
 	private static bool HasPendingDragRig(EFT.Interactive.CorpseRagdoll ragdoll)
 	{
-		foreach (PendingBuild pending in PendingBuilds) if (ReferenceEquals(pending.Ragdoll, ragdoll)) return true;
+		foreach (PendingBuild pending in PendingBuilds) if (pending.Ragdoll == ragdoll) return true;
 		return false;
 	}
 	private static bool IsPreferredDragBody(EFT.Interactive.CorpseRagdoll ragdoll, Rigidbody preferred)
 	{
 		if (ragdoll._rigidbodySpawners == null) return false;
 		foreach (var spawner in ragdoll._rigidbodySpawners)
-			if (spawner != null && ReferenceEquals(spawner.Rigidbody, preferred)) return true;
+			if (spawner != null && spawner.Rigidbody == preferred) return true;
 		return false;
 	}
 	private static bool DragBodyEligible(ShadowRig rig, int index) => index >= 0 && index < rig.CoreBodies.Count &&
@@ -178,7 +178,7 @@ internal static partial class ShadowRagdollWorld
 			if (!DragBodyEligible(rig, i)) continue;
 			if (!ReferenceEquals(preferred, null))
 			{
-				if (ReferenceEquals(rig.CoreBodies[i].Native, preferred)) return i;
+				if (rig.CoreBodies[i].Native == preferred) return i;
 			}
 			else if (rig.CoreBodies[i].IsDragChest) return i;
 		}
@@ -188,7 +188,7 @@ internal static partial class ShadowRagdollWorld
 	private static void CheckDragLife(DragLease control, float now)
 	{
 		if (control.Stage == DragStage.Closed || control.Stage == DragStage.Failed) return;
-		bool invalid = control.Corpse == null || !ReferenceEquals(control.Corpse.Ragdoll, control.Ragdoll) ||
+		bool invalid = control.Corpse == null || control.Corpse.Ragdoll != control.Ragdoll ||
 			!RagdollCoordinator.TryGetDragIdentity(control.Corpse, out uint sequence) || sequence != control.DeathSequence ||
 			!Enabled || !_dragSimulationActive || !RagdollCoordinator.IsNetworkAuthority ||
 			RagdollCoordinator.FreezeCorpseRagdollsForWoundDebug || _externalRuntime is not IExternalCorpseControlRuntime ||
@@ -397,7 +397,7 @@ internal static partial class ShadowRagdollWorld
 		{
 			DisposeDragGrip(control);
 			ShadowRig rig = control.Rig;
-			if (rig?.Corpse != null && rig.Root != null && ReferenceEquals(control.Corpse.Ragdoll, control.Ragdoll))
+			if (rig?.Corpse != null && rig.Root != null && control.Corpse.Ragdoll == control.Ragdoll)
 			{
 				foreach (ShadowBody body in rig.CoreBodies)
 					if (body?.Proxy != null && !rig.PermanentlyDisabledBodies.Contains(body))

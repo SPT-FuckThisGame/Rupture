@@ -52,10 +52,6 @@ internal static class LethalImpulseTests
             Check((bool)policy.GetProperty("Ready", flags).GetValue(p) == (mode == "RuptureOnly"),
                 "verified absent stock permits only Rupture-only selection: " + mode);
         }
-        var stockArgs = new[] { typeof(UnityEngine.Rigidbody), typeof(UnityEngine.Vector3), typeof(UnityEngine.Vector3), typeof(float) };
-        Check(typeof(EFT.Interactive.CorpseRagdoll).GetMethod("ApplyImpulse", stockArgs) != null &&
-            typeof(EFT.Player).GetField("LastDamageInfo", flags)?.FieldType == typeof(EFT.Ballistics.DamageInfo),
-            "installed EFT stock impulse and death-field injection ABI verified");
         using var module = ModuleDefinition.ReadModule(assembly.Location);
         bool Calls(string type, string method, string target) => module.GetType(type).Methods.Where(m => m.Name == method && m.HasBody)
             .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference called && called.Name == target);
@@ -73,8 +69,8 @@ internal static class LethalImpulseTests
             "production completion and admission paths notify the transaction");
         Check(Calls(experiment, "Resolve", "TryApplyPointImpulse") && Calls(experiment, "Resolve", "HasActiveLethalExperimentBody"),
             "production selection requires the exact retained actor and uses the existing authority impulse transport");
-        Check(Calls("Rupture.Impacts.ImpactHooks", "ShotPrefix", "EnterShot") &&
-            Calls("Rupture.Impacts.ImpactHooks", "ShotFinally", "RestoreShot") &&
+        Check(Calls("Rupture.Impacts.ImpactHooks/ShotPatch", "Prefix", "EnterShot") && Calls("Rupture.Impacts.ImpactHooks", "EnterShot", "EnterShot") &&
+            Calls("Rupture.Impacts.ImpactHooks/ShotPatch", "Finalizer", "LeaveShot") && Calls("Rupture.Impacts.ImpactHooks", "LeaveShot", "RestoreShot") &&
             Calls(experiment, "EnterShot", "TryGetTrackedContact") && Calls(experiment, "Death", "CaptureContact"),
             "lethal contact is bound to a tracked shot inside the collision scope and restored on exit");
         Check(Calls("Rupture.Ragdolls.Classes.ShotImpactProcessor", "CaptureFlightState", "ProjectileIdentity"),
@@ -83,10 +79,7 @@ internal static class LethalImpulseTests
             Calls("Rupture.Ragdolls.Classes.ShadowRagdollWorld", "CompleteExternalStep", "ExternalStepCompleted"),
             "external evidence is fenced by submission and completed readback");
         const string world = "Rupture.Ragdolls.Classes.ShadowRagdollWorld", velocity = "Rupture.Ragdolls.Classes.RootVelocityExperiment";
-        Check(typeof(EFT.Interactive.CorpseRagdoll).GetField("_velocity", flags)?.FieldType == typeof(UnityEngine.Vector3) &&
-            typeof(EFT.Interactive.CorpseRagdoll).GetMethod("Start", flags, null, Type.EmptyTypes, null) != null,
-            "installed EFT raw root velocity capture ABI verified");
-        Check(Calls("Rupture.RupturePlugin", "Awake", "Install") && Calls(world, "Simulate", "BeforeExternalStep") &&
+        Check(Calls("Rupture.Ragdolls.Patches.RagdollHooks", "Install", "Install") && Calls(world, "Simulate", "BeforeExternalStep") &&
             Calls(world, "CompleteExternalStep", "ExternalStepCompleted") && Calls(experiment, "Reset", "Reset"),
             "velocity experiment is wired to owner boundaries and raid reset");
         var transfer = module.GetType(world).Methods.Single(m => m.Name == "TryAdjustRootVelocity").Body.Instructions;

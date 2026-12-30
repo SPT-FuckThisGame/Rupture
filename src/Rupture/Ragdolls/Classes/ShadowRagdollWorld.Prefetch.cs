@@ -177,7 +177,7 @@ internal static partial class ShadowRagdollWorld
 		}
 		if (body == null) return false;
 		center = body.worldCenterOfMass;
-		Vector3 velocity = body.velocity;
+		Vector3 velocity = body.linearVelocity;
 		if (!IsFinite(center) || !IsFinite(velocity)) return false;
 		sweepEnd = PredictEnvironmentSweepEnd(center, velocity);
 		return true;

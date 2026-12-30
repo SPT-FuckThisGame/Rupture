@@ -1,60 +1,37 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Rupture.PhysXBackend</AssemblyName>
     <RootNamespace>Rupture.PhysXBackend</RootNamespace>
-    <TargetFramework>netstandard2.1</TargetFramework>
-    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
-    <GenerateAssemblyInfo>True</GenerateAssemblyInfo>
+    <SptProjectKind>Client</SptProjectKind>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-
-  <ItemGroup Condition="'$(UsePrebuiltRupture)' != 'true'">
+  <ItemGroup>
     <ProjectReference Include="..\Rupture\Rupture.csproj" />
   </ItemGroup>
-
-  <ItemGroup Condition="'$(UsePrebuiltRupture)' == 'true'">
-    <Reference Include="Rupture">
-      <HintPath>$(PrebuiltRupturePath)</HintPath>
-      <Private>False</Private>
-    </Reference>
+  <!-- Compile-only references: the game folder already has all of these, so none may reach the output.
+       SPTushonka.Analyzers.IL2CPP (the SPTxxxx warnings) comes in through GameLibs. -->
+  <ItemGroup Condition="'$(SptUseLocalRefs)' != 'true'">
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="[$(BepInExVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="[$(GameLibsVersion)]" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Modules" Version="[$(SptModulesVersion)]" IncludeAssets="compile" PrivateAssets="all" />
   </ItemGroup>
-
-  <Target Name="ValidatePrebuiltRupture" BeforeTargets="ResolveAssemblyReferences" Condition="'$(UsePrebuiltRupture)' == 'true'">
-    <Error Condition="'$(PrebuiltRupturePath)' == '' or !Exists('$(PrebuiltRupturePath)')"
-           Text="UsePrebuiltRupture requires PrebuiltRupturePath pointing to Rupture.dll." />
-  </Target>
-
-  <ItemGroup>
-    <Reference Include="UnityEngine">
-      <HintPath>$(GameManagedPath)\UnityEngine.dll</HintPath>
-      <Private>False</Private>
+  <!-- Fallback for a client build the feed does not have yet: -p:SptUseLocalRefs=true -->
+  <ItemDefinitionGroup>
+    <Reference>
+      <Private>false</Private>
     </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.CoreModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.PhysicsModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.PhysicsModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.TerrainModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.TerrainModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.TerrainPhysicsModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.TerrainPhysicsModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.AnimationModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.AnimationModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.ParticleSystemModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.ParticleSystemModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Unity.Collections">
-      <HintPath>$(GameManagedPath)\Unity.Collections.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(SptUseLocalRefs)' == 'true'">
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Core.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Unity.Common.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Unity.IL2CPP.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/0Harmony.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/Il2CppInterop.Common.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/Il2CppInterop.Runtime.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/interop/*.dll" Exclude="$(SptInstallPath)/BepInEx/interop/__Generated.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/plugins/sptushonka/SPTushonka.*.dll" />
+    <PackageReference Include="SPTushonka.Analyzers.IL2CPP" Version="[$(GameLibsVersion)]" PrivateAssets="all" />
   </ItemGroup>
 </Project>

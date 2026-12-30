@@ -35,14 +35,14 @@ public sealed class FixtureEquipment
     public readonly FixtureSlot Headwear = new FixtureSlot();
     public FixtureSlot GetSlot(EFT.InventoryLogic.EquipmentSlot slot) => Headwear;
 }
-public sealed class FixtureSlot { public EFT.InventoryLogic.Item ContainedItem; }
+public sealed class FixtureSlot { public EFT.InventoryLogic.Item ContainedItem; public System.IntPtr Pointer => (System.IntPtr)GetHashCode(); }
 public sealed class FixtureController : EFT.InventoryLogic.InventoryController { }
 namespace Comfort.Common { public delegate void Callback(bool result); }
 namespace EFT.InventoryLogic
 {
     public enum EquipmentSlot { Headwear }
-    public class Item { public FixtureAddress Parent; public FixtureAddress CurrentAddress => Parent; }
-    public class FixtureAddress { public object Container; }
+    public class Item { public System.IntPtr Pointer => (System.IntPtr)GetHashCode(); public FixtureAddress Parent; public FixtureAddress CurrentAddress => Parent; }
+    public class FixtureAddress { public FixtureSlot Container; }
     public class InventoryController
     {
         public FixtureInventory Inventory;
@@ -53,7 +53,7 @@ namespace Rupture.Dismemberment.Classes.HeadWounds
 {
     internal static class HeadWoundSystem
     {
-        internal static System.Collections.Generic.List<BodyRenderer> CaptureDecalRenderers(EFT.Player player) => null;
+        internal static Il2CppSystem.Collections.Generic.List<BodyRenderer> CaptureDecalRenderers(EFT.Player player) => null;
         internal static void Remove(string profile, int player, uint sequence) { }
     }
 }

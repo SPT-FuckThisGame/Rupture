@@ -1,19 +1,19 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe')
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/HeadWoundWorkerUnity'
 foreach ($directory in @('Assets/HeadWounds','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.imageconversion":"1.0.0"}}'
 $sources = @('src/Rupture/Dismemberment/Classes/ManagedGeometryWorker.cs',
     'src/Rupture/FrameWorkBudget.cs',
     'src/Rupture/Dismemberment/Classes/RendererSource.cs',
     'src/Rupture/Dismemberment/Classes/MeshFrameTransform.cs',
     'src/Rupture/Dismemberment/Classes/Packets/HeadWoundPacket.cs',
-    'tests/Unity/HeadWoundWorkerTests.cs','tests/Unity/HeadWoundWorkerFixture.cs','tests/Unity/HeadWoundStagesTests.cs')
+    'tests/Unity/InteropFixture.cs','tests/Unity/HeadWoundWorkerTests.cs','tests/Unity/HeadWoundWorkerFixture.cs','tests/Unity/HeadWoundStagesTests.cs')
 $sources += Get-ChildItem (Join-Path $repo 'src/Rupture/Dismemberment/Classes/HeadWounds') -Filter '*.cs' |
     Where-Object Name -ne 'HeadWoundMaterialProvider.cs' | ForEach-Object FullName
 $sources += Get-ChildItem (Join-Path $repo 'unity/RuptureWound/Assets/Rupture/HeadWounds') -Filter '*.cs' | ForEach-Object FullName
@@ -23,6 +23,8 @@ foreach ($source in $sources) {
     if ($content -match '(?m)^namespace [\w.]+;\r?$') {
         $content = [regex]::Replace($content, '(?m)^namespace ([\w.]+);\r?$', 'namespace $1 {') + "`n}`n"
     }
+    # Injected components need an IL2CPP pointer constructor, which Mono components cannot have.
+    $content = $content -replace '(?m)^\s*public \w+\((System\.)?IntPtr pointer\) : base\(pointer\) \{ \}\r?\n', ''
     [IO.File]::WriteAllText((Join-Path $project ('Assets/HeadWounds/' + [IO.Path]::GetFileName($source))), $content)
 }
 $log = Join-Path $repo 'artifacts/head-wound-worker.log'

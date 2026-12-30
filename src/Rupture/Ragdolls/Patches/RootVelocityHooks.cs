@@ -1,36 +1,53 @@
 using System;
+using System.Reflection;
 using EFT.Interactive;
 using HarmonyLib;
+using SPTushonka.Reflection.Patching;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
-using UnityEngine;
 
 namespace Rupture.Ragdolls.Patches;
 
 internal static class RootVelocityHooks
 {
-    private static readonly Harmony Patches = new Harmony("com.rootdarkarchon.rupture.root-velocity");
-    internal static bool Available { get; private set; }
-    internal static void Install()
+    private static HookSet _hooks;
+
+    internal static bool Available => _hooks != null;
+
+    internal static void Install() => _hooks = HookSet.TryStart("Root velocity capture", "corpses keep the stock starting movement.",
+        () => new ModulePatch[] { new StartPatch() });
+
+    internal static void Shutdown()
     {
-        try
-        {
-            Patches.Patch(AccessTools.Method(typeof(CorpseRagdoll), "Start", Type.EmptyTypes),
-                prefix: new HarmonyMethod(typeof(RootVelocityHooks), nameof(Before)) { priority = Priority.First },
-                postfix: new HarmonyMethod(typeof(RootVelocityHooks), nameof(After)));
-            Available = true;
-        }
-        catch (Exception exception)
-        {
-            Patches.UnpatchSelf(); Available = false;
-            RupturePlugin.Log.InitializationWarning("RPT velocity capture unavailable; retaining stock movement initialization. " + exception);
-        }
+        _hooks?.Stop();
+        _hooks = null;
     }
-    internal static void Shutdown() { Patches.UnpatchSelf(); Available = false; }
-    private static void Before(CorpseRagdoll __instance, Vector3 ____velocity, out RootVelocityExperiment.Record __state) =>
-        __state = RootVelocityExperiment.BeforeStart(__instance, ____velocity);
-    private static void After(Vector3 ____velocity, RootVelocityExperiment.Record __state, bool __runOriginal)
+
+    private sealed class StartPatch : RupturePatch
     {
-        RootVelocityExperiment.AfterStart(__state, ____velocity, __runOriginal);
-        AngularDriveExperiment.Capture(__state);
+        private static readonly HookProbe Probe = new HookProbe("RootVelocityStartPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(CorpseRagdoll), "Start");
+
+        [PatchPrefix]
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix(CorpseRagdoll __instance, out RootVelocityExperiment.Record __state)
+        {
+            Probe.Hit();
+            __state = null;
+            try { __state = RootVelocityExperiment.BeforeStart(__instance, __instance._velocity); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchPostfix]
+        private static void Postfix(CorpseRagdoll __instance, RootVelocityExperiment.Record __state, bool __runOriginal)
+        {
+            try
+            {
+                RootVelocityExperiment.AfterStart(__state, __instance._velocity, __runOriginal);
+                AngularDriveExperiment.Capture(__state);
+            }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
     }
 }

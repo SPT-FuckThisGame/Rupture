@@ -1,47 +1,61 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
-    <AssemblyName>Rupture.RegressionTests</AssemblyName>
-  </PropertyGroup>
-
-  <ItemGroup>
-    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\HeadgearThrowSequence.cs" Link="Linked\HeadgearThrowSequence.cs" />
-    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\AuthorityPlaybackClock.cs" Link="Linked\AuthorityPlaybackClock.cs" />
-    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\D6JointLimits.cs" Link="Linked\D6JointLimits.cs" />
-    <Compile Include="..\..\src\Rupture.PhysXBackend\BatchPoseHistory.cs" Link="Linked\BatchPoseHistory.cs" />
-  </ItemGroup>
-
-	<ItemGroup>
-    <None Include="Fixtures/FikaProtocol4.json" CopyToOutputDirectory="PreserveNewest" />
-		<Reference Include="Newtonsoft.Json">
-			<HintPath>$(GameManagedPath)\Newtonsoft.Json.dll</HintPath>
-			<Private>True</Private>
-		</Reference>
-		<Reference Include="UnityEngine">
-			<HintPath>$(GameManagedPath)\UnityEngine.dll</HintPath>
-			<Private>True</Private>
-		</Reference>
-		<Reference Include="UnityEngine.CoreModule">
-			<HintPath>$(GameManagedPath)\UnityEngine.CoreModule.dll</HintPath>
-			<Private>True</Private>
-		</Reference>
-		<Reference Include="UnityEngine.PhysicsModule"><HintPath>$(GameManagedPath)\UnityEngine.PhysicsModule.dll</HintPath><Private>True</Private></Reference>
-	</ItemGroup>
-
-  <ItemGroup>
-    <Reference Include="Assembly-CSharp"><HintPath>$(GameManagedPath)\Assembly-CSharp.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="Fika.Core"><HintPath>$(FikaPluginPath)\Fika.Core.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="Mono.Cecil"><HintPath>$(BepInExCorePath)\Mono.Cecil.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="BepInEx"><HintPath>$(BepInExCorePath)\BepInEx.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="0Harmony"><HintPath>$(BepInExCorePath)\0Harmony.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="Comfort"><HintPath>$(GameManagedPath)\Comfort.dll</HintPath><Private>True</Private></Reference>
-    <Reference Include="spt-reflection"><HintPath>$(SptPluginPath)\spt-reflection.dll</HintPath><Private>True</Private></Reference>
-  </ItemGroup>
-
-  <Target Name="BuildRupture" BeforeTargets="Build" Condition="'$(SkipRuptureBuild)' != 'true'">
-    <MSBuild Projects="..\..\src\Rupture.Fika\Rupture.Fika.csproj"
-             Targets="Build"
-             Properties="Configuration=$(Configuration);SptInstallPath=$(SptInstallPath);FikaPluginPath=$(FikaPluginPath)" />
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Rupture.RegressionTests</AssemblyName>
+    <SptStandaloneTest>true</SptStandaloneTest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Plain managed Unity math; the plugin's interop assemblies only work inside the game. -->
+    <CutterSource>$(MSBuildThisFileDirectory)..\..\src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCutGeometry.cs</CutterSource>
+    <UnityManagedPath Condition="'$(UnityManagedPath)' == ''">C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Data\Managed\UnityEngine</UnityManagedPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The Fika adapter is not part of the solution yet, so its tests are not built. -->
+    <Compile Remove="Fika\**" />
+  </ItemGroup>
+
+  <!-- Sources with Unity math, compiled here against the editor assemblies. Everything else is tested in the built plugin. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\HeadgearThrowSequence.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\AuthorityPlaybackClock.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\D6JointLimits.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\PendingPoseSnapshotAssembly.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\Packets\RagdollPoseSnapshotPacket.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Ragdolls\Classes\Packets\RagdollSettlePacket.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\LimbImpactPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\ImpactSample.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\ExplosionSeverPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\ExplosionEventScope.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\LivingExplosionEvents.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\DeathImpactPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Impacts\ObservedDeathPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Health\LivingExplosionSeverPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Health\BotSeverPolicy.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Integration\CorpseDragV1.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCut*.cs" Exclude="$(CutterSource)" Link="Linked\Limbs\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCloth*.cs" Link="Linked\Limbs\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture\Dismemberment\Classes\Limbs\LimbCutCapture*.cs" Link="Linked\Limbs\%(Filename).cs" />
+    <Compile Include="..\..\unity\RuptureWound\Assets\Rupture\Limbs\*.cs" Link="Linked\Unity\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture.PhysXBackend\BatchPoseHistory.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture.PhysXBackend\EnvironmentStepTimings.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture.PhysXBackend\MeshGeometry.cs" Link="Linked\%(Filename).cs" />
+    <Compile Include="..\..\src\Rupture.PhysXBackend\OwnedResult.cs" Link="Linked\%(Filename).cs" />
+  </ItemGroup>
+
+  <!-- The interop assemblies the plugin builds against accept Object.GetInstanceID; the editor's reject it as obsolete. -->
+  <Target Name="CompileCutter" BeforeTargets="CoreCompile">
+    <WriteLinesToFile File="$(IntermediateOutputPath)ProceduralLimbCutGeometry.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="$([System.IO.File]::ReadAllText('$(CutterSource)').Replace('source.GetInstanceID()', 'source.GetHashCode()').Replace('%', '%25').Replace(';', '%3B'))" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)ProceduralLimbCutGeometry.cs" />
+    </ItemGroup>
   </Target>
-</Project>
+
+  <ItemGroup>
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityManagedPath)\UnityEngine.CoreModule.dll" />
+    <Reference Include="UnityEngine.PhysicsModule" HintPath="$(UnityManagedPath)\UnityEngine.PhysicsModule.dll" />
+    <Reference Include="BepInEx.Core" HintPath="$(SptInstallPath)\BepInEx\core\BepInEx.Core.dll" />
+    <Reference Include="Mono.Cecil" HintPath="$(SptInstallPath)\BepInEx\core\Mono.Cecil.dll" />
+  </ItemGroup>
+</Project>

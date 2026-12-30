@@ -1,18 +1,68 @@
 <Project>
-  <!-- C# projects only: the CMake-generated native projects under artifacts/ also import this file. -->
-  <Target Name="RequireSptInstallPath" BeforeTargets="ResolveAssemblyReferences" Condition="'$(MSBuildProjectExtension)' == '.csproj'">
-    <Error Condition="'$(SptInstallPath)' == ''" Text="SptInstallPath is empty. Set the TARKOV_SPT_INSTALL environment variable or pass -p:SptInstallPath=..." />
-    <Error Condition="'$(SptInstallPath)' != '' and !Exists('$(SptInstallPath)/BepInEx/core/BepInEx.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain BepInEx/core/BepInEx.dll." />
-    <Error Condition="'$(SptInstallPath)' != '' and !Exists('$(SptInstallPath)/EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain EscapeFromTarkov_Data/Managed/Assembly-CSharp.dll." />
+  <!-- Set SptStandaloneTest=true for pure net10 unit-test projects that only link plain sources:
+       it skips the SPT install checks and the PluginInfo generation. -->
+  <Target Name="RequireSptInstallPath" BeforeTargets="ResolveAssemblyReferences" Condition="'$(SptStandaloneTest)' != 'true'">
+    <Error Condition="'$(SptInstallPath)' == ''" Text="SptInstallPath is empty. Set the TARKOV_SPT5_INSTALL environment variable or pass -p:SptInstallPath=..." />
+    <Error Condition="!Exists('$(SptInstallPath)/GameAssembly.dll') or !Exists('$(SptInstallPath)/BepInEx/core/BepInEx.Unity.IL2CPP.dll')" Text="SptInstallPath '$(SptInstallPath)' is not an SPT 5.0 install: it lacks GameAssembly.dll or BepInEx/core/BepInEx.Unity.IL2CPP.dll." />
+    <Error Condition="'$(SptProjectKind)' == 'Client' and !Exists('$(SptInstallPath)/BepInEx/interop/Assembly-CSharp.dll')" Text="SptInstallPath '$(SptInstallPath)' has no BepInEx/interop/Assembly-CSharp.dll. Start the game once so BepInEx generates the interop assemblies." />
+    <Error Condition="'$(SptProjectKind)' == 'Client' and !Exists('$(SptInstallPath)/BepInEx/plugins/sptushonka/SPTushonka.Reflection.dll')" Text="SptInstallPath '$(SptInstallPath)' lacks BepInEx/plugins/sptushonka/SPTushonka.Reflection.dll." />
+    <Error Condition="'$(SptProjectKind)' == 'Server' and !Exists('$(SptInstallPath)/SPT_Runtime/SPTarkov.Server.Core.dll')" Text="SptInstallPath '$(SptInstallPath)' does not contain SPT_Runtime/SPTarkov.Server.Core.dll." />
   </Target>
 
-  <Target Name="GeneratePluginInfo" BeforeTargets="CoreCompile" Condition="'$(SptProjectKind)' == 'Client'">
+  <UsingTask TaskName="GetProductVersion" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <BinaryPath ParameterType="System.String" Required="true" />
+      <ProductVersion ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[ProductVersion = (System.Diagnostics.FileVersionInfo.GetVersionInfo(BinaryPath).ProductVersion ?? "").Split('+')[0];]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- The pinned packages must describe the install the mod will run on. Skipped with SptUseLocalRefs,
+       which compiles against the install itself. -->
+  <Target Name="CheckClientPins" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="RequireSptInstallPath"
+          Condition="'$(SptStandaloneTest)' != 'true' and '$(SptProjectKind)' == 'Client' and '$(SptUseLocalRefs)' != 'true'">
+    <GetProductVersion BinaryPath="$(SptInstallPath)/EscapeFromTarkov.exe">
+      <Output TaskParameter="ProductVersion" PropertyName="_InstalledClient" />
+    </GetProductVersion>
+    <GetProductVersion BinaryPath="$(SptInstallPath)/BepInEx/core/BepInEx.Unity.IL2CPP.dll">
+      <Output TaskParameter="ProductVersion" PropertyName="_InstalledBepInEx" />
+    </GetProductVersion>
+    <GetProductVersion BinaryPath="$(SptInstallPath)/BepInEx/plugins/sptushonka/SPTushonka.Reflection.dll">
+      <Output TaskParameter="ProductVersion" PropertyName="_InstalledModules" />
+    </GetProductVersion>
+    <PropertyGroup>
+      <!-- The exe's ProductVersion, "1.3.5.1-48982-6fb17acb" -> "1.3.5.1-48982" (its FileVersion reads 1.3.5.48982,
+           without the ".1"); GameLibs versions append a package revision. -->
+      <_InstalledClientBuild>$([System.Text.RegularExpressions.Regex]::Match('$(_InstalledClient)', '^[0-9.]+-[0-9]+'))</_InstalledClientBuild>
+    </PropertyGroup>
+    <Error Condition="!$(GameLibsVersion.StartsWith('$(_InstalledClientBuild).'))" Text="The install runs client $(_InstalledClientBuild) but Directory.Build.props pins GameLibsVersion=$(GameLibsVersion). Set GameLibsVersion to the newest $(_InstalledClientBuild).N of EscapeFromTushonka.GameLibs on https://nuget.sp-tushonka.com, rebuild and re-check every patch (or compile against the install with -p:SptUseLocalRefs=true)." />
+    <Error Condition="'$(BepInExVersion)' != '$(_InstalledBepInEx)'" Text="The install has BepInEx $(_InstalledBepInEx) but Directory.Build.props pins BepInExVersion=$(BepInExVersion). Set BepInExVersion to $(_InstalledBepInEx) (or compile against the install with -p:SptUseLocalRefs=true)." />
+    <Error Condition="'$(SptModulesVersion)' != '$(_InstalledModules)'" Text="The install has SPT modules $(_InstalledModules) but Directory.Build.props pins SptModulesVersion=$(SptModulesVersion). Set SptModulesVersion to $(_InstalledModules) (or compile against the install with -p:SptUseLocalRefs=true)." />
+  </Target>
+
+  <Target Name="CheckServerPins" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="RequireSptInstallPath"
+          Condition="'$(SptStandaloneTest)' != 'true' and '$(SptProjectKind)' == 'Server' and '$(SptUseLocalRefs)' != 'true'">
+    <GetProductVersion BinaryPath="$(SptInstallPath)/SPT_Runtime/SPTarkov.Server.Core.dll">
+      <Output TaskParameter="ProductVersion" PropertyName="_InstalledServer" />
+    </GetProductVersion>
+    <PropertyGroup>
+      <_InstalledServerRelease>$([System.Text.RegularExpressions.Regex]::Match('$(_InstalledServer)', '^[0-9]+\.[0-9]+\.[0-9]+'))</_InstalledServerRelease>
+      <_PinnedServerRelease>$([System.Text.RegularExpressions.Regex]::Match('$(SptServerVersion)', '^[0-9]+\.[0-9]+\.[0-9]+'))</_PinnedServerRelease>
+    </PropertyGroup>
+    <Error Condition="'$(_PinnedServerRelease)' != '$(_InstalledServerRelease)'" Text="The install runs SPT server $(_InstalledServerRelease) but Directory.Build.props pins SptServerVersion=$(SptServerVersion). Set SptServerVersion to $(_InstalledServerRelease) (or compile against the install with -p:SptUseLocalRefs=true)." />
+  </Target>
+
+  <Target Name="GeneratePluginInfo" BeforeTargets="CoreCompile" Condition="'$(SptStandaloneTest)' != 'true' and '$(SptProjectKind)' != ''">
     <PropertyGroup>
       <_PluginInfoFile>$(IntermediateOutputPath)PluginInfo.g.cs</_PluginInfoFile>
     </PropertyGroup>
     <MakeDir Directories="$(IntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_PluginInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+    <WriteLinesToFile Condition="'$(SptProjectKind)' == 'Client'" File="$(_PluginInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
       Lines="// &lt;auto-generated/&gt;&#xA;namespace $(RootNamespace)%3B&#xA;&#xA;internal static class PluginInfo&#xA;{&#xA;    public const string Guid = &quot;$(PluginGuid)&quot;%3B&#xA;    public const string ModName = &quot;$(ModName)&quot;%3B&#xA;    public const string Name = &quot;$(PluginName)&quot;%3B&#xA;    public const string Version = &quot;$(Version)&quot;%3B&#xA;}" />
+    <WriteLinesToFile Condition="'$(SptProjectKind)' == 'Server'" File="$(_PluginInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true" Encoding="UTF-8"
+      Lines="// &lt;auto-generated/&gt;&#xA;namespace $(RootNamespace)%3B&#xA;&#xA;internal static class PluginInfo&#xA;{&#xA;    public const string Guid = &quot;$(PluginGuid)&quot;%3B&#xA;    public const string ModGuid = &quot;$(ServerModGuid)&quot;%3B&#xA;    public const string Name = &quot;$(PluginName)&quot;%3B&#xA;    public const string Version = &quot;$(Version)&quot;%3B&#xA;    public const string Author = &quot;$(Authors)&quot;%3B&#xA;}" />
     <ItemGroup>
       <Compile Include="$(_PluginInfoFile)" />
       <FileWrites Include="$(_PluginInfoFile)" />

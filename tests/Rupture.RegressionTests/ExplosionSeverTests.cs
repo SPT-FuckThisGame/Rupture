@@ -68,26 +68,45 @@ internal static class ExplosionSeverTests
         bool Current(long sequence) => (bool)scope.GetMethod("IsCurrent", Flags).Invoke(null, new object[] { sequence });
         object outer = Enter(blast);
         long first = Sequence(blast);
-        Type coordinator = assembly.GetType("Rupture.Ragdolls.Classes.RagdollCoordinator", true);
-        Type stateType = coordinator.GetNestedType("RagdollState", BindingFlags.NonPublic);
-        object state = Activator.CreateInstance(stateType, true);
-        stateType.GetField("InitialExplosionImpactPending", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(state, true);
-        stateType.GetField("InitialExplosionEvent", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(state, first);
-        bool Consume() => (bool)coordinator.GetMethod("ConsumeInitialExplosionImpact", Flags).Invoke(null, new[] { state });
         try
         {
             Check(first != 0 && Current(first) && Sequence(distantBlast) == 0, "initial corpse suppression matches the active explosion center");
             object inner = Enter(blast);
             long second = Sequence(blast);
-            try { Check(second != first && !Current(first) && Current(second) && !Consume(), "a nested explosion at the same position is a distinct event"); }
+            try { Check(second != first && !Current(first) && Current(second), "a nested explosion at the same position is a distinct event"); }
             finally { Restore(inner); }
             Check(Current(first), "nested explosion completion restores the outer event");
-            Check(Consume() && !Consume(), "the real coordinator consumes lethal suppression once without losing it to a nested blast");
         }
         finally { Restore(outer); }
         Check(Sequence(blast) == 0 && !Current(first), "delayed fragment deaths cannot retain initial blast suppression");
         object later = Enter(blast);
         try { Check(!Current(first), "a later grenade at the same position is not suppressed by the lethal blast"); }
         finally { Restore(later); }
+    }
+
+    /// <summary>The plugin's own scope and coordinator. Entering a scope only stores the center, so no vector math runs.</summary>
+    internal static void RunPlugin(Assembly plugin)
+    {
+        Type scope = plugin.GetType("Rupture.Impacts.ExplosionEventScope", true);
+        MethodInfo enter = scope.GetMethod("Enter", Flags);
+        object center = Activator.CreateInstance(enter.GetParameters()[0].ParameterType);
+        object Enter() => enter.Invoke(null, new[] { center });
+        void Restore(object previous) => scope.GetMethod("Restore", Flags).Invoke(null, new[] { previous });
+        Type coordinator = plugin.GetType("Rupture.Ragdolls.Classes.RagdollCoordinator", true);
+        Type stateType = coordinator.GetNestedType("RagdollState", BindingFlags.NonPublic);
+        object state = Activator.CreateInstance(stateType, true);
+        bool Consume() => (bool)coordinator.GetMethod("ConsumeInitialExplosionImpact", Flags).Invoke(null, new[] { state });
+        object outer = Enter();
+        try
+        {
+            stateType.GetField("InitialExplosionImpactPending", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(state, true);
+            stateType.GetField("InitialExplosionEvent", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(state, scope.GetField("_nextSequence", Flags).GetValue(null));
+            object inner = Enter();
+            try { Check(!Consume(), "a nested explosion does not consume the outer lethal suppression"); }
+            finally { Restore(inner); }
+            Check(Consume() && !Consume(), "the real coordinator consumes lethal suppression once without losing it to a nested blast");
+        }
+        finally { Restore(outer); }
     }
 }

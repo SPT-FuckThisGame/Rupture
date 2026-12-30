@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using SPTushonka.Reflection.Il2Cpp;
 
 namespace Rupture.Dismemberment.Classes.Limbs;
 
@@ -67,7 +68,11 @@ internal static class LimbCutCaptureQueue
 			lock (Gate) export = Pending.Count > 0 ? Pending.Dequeue() : null;
 			if (export == null) { Signal.WaitOne(); continue; }
 			string report;
-			try { report = export.Write(); }
+			try
+			{
+				// The export reads Vector3 and Matrix4x4 values.
+				using (MainThread.AttachToIl2Cpp()) report = export.Write();
+			}
 			catch (Exception exception) { report = "captureError=" + exception.GetType().Name + ": " + exception.Message; }
 			lock (Gate)
 			{

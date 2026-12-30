@@ -342,7 +342,7 @@ internal static partial class RagdollCoordinator
 		}
 		if (StatesByProfile.TryGetValue(profileId, out state))
 		{
-			return state.Corpse != null && !ReferenceEquals(state.Corpse, corpse) ? 0u : state.OwnershipEpoch;
+			return state.Corpse != null && state.Corpse != corpse ? 0u : state.OwnershipEpoch;
 		}
 		return TryGetTombstone(profileId, -1, out RagdollTombstone tombstone) ? tombstone.OwnershipEpoch : 0u;
 	}

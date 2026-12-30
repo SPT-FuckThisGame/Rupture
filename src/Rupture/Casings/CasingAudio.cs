@@ -23,7 +23,6 @@ internal static class CasingAudio
     };
     private static readonly ECaliber[] BankCalibers = { ECaliber.Shell9Mm, ECaliber.Shell556Mm, ECaliber.Shell12Cal, ECaliber.ShellHeavy };
     private static readonly BetterSource[] Held = new BetterSource[PrewarmSources];
-    private static readonly Audio.AuxiliaryAudioUtils.AudioSourcePriorityCalculator Priorities = new Audio.AuxiliaryAudioUtils.AudioSourcePriorityCalculator();
     private static BetterAudio _warmAudio;
     private static ulong _warmGroups;
     private static int _warmGroup = -1, _held;
@@ -61,11 +60,8 @@ internal static class CasingAudio
     }
 
     /// <summary>
-    /// Mirrors <c>BetterAudio.PlayAtPoint(Vector3, SoundBank, int, ...)</c> step for step so each EFT call has its own trace stage.
-    /// The only omission is the second <c>ResetOcclusion</c>: <c>BorrowSource</c> already reset it and nothing in between changes it.
-    /// Measured in an Editor-hosted raid (Collisions group, <c>ReverbSimpleSource</c>): borrow (component enables) about 0.13 ms,
-    /// one-shot propagation occlusion about 0.17 ms, <c>AudioSource.Play</c> 0.05 ms typically but 1 to 3 ms on roughly a quarter of
-    /// calls (audio-thread contention while the voice and its filter chain are created). Everything else is under 0.02 ms.
+    /// Follows <c>BetterAudio.PlayAtPoint(Vector3, SoundBank, ...)</c> step for step, so each EFT call has its own trace stage:
+    /// the bank's source group supplies the pooled source, its priority and its mixer group.
     /// </summary>
     private static BetterSource StartSource(CasingContact contact, SoundBank bank, bool localShooter)
     {
@@ -77,7 +73,7 @@ internal static class CasingAudio
         using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.CasingAudioPick))
             length = bank.PickClips(distance, ref clip, ref clip2, ref proportions, EnvironmentType.Outdoor);
         if (length <= 0f) return null;
-        BetterAudio.ISourceGroup group = audio.SourceGroups[(int)bank.SourceType];
+        ISourceGroup group = audio.SourceGroups[(int)bank.SourceType];
         BetterSource source;
         using (ShadowRagdollWorld.TraceMainThread(ShadowRagdollWorld.MainThreadStage.CasingAudioBorrow))
             source = group.BorrowSource(true, false);
@@ -88,7 +84,8 @@ internal static class CasingAudio
         {
             source.Position = contact.Position + Vector3.up * .05f;
             source.SetRolloff(bank.Rolloff);
-            source.SetPriority(Priorities.CalculatePriority(distance, bank.Rolloff));
+            source.SetPriority(group.CalculatePriority(distance, bank.Rolloff));
+            source.ResetOcclusion();
             source.SetMixerGroup(group.MixerGroup);
             source.SetPitch(pitch);
         }
@@ -114,13 +111,13 @@ internal static class CasingAudio
     {
         if (!MonoBehaviourSingleton<BetterAudio>.Instantiated) return false;
         BetterAudio audio = MonoBehaviourSingleton<BetterAudio>.Instance;
-        if (!ReferenceEquals(audio, _warmAudio))
+        if (audio != _warmAudio)
         {
             WeaponSounds sounds = audio.MiscCollisionSounds;
             if (sounds == null || audio.SourceGroups == null) return false;
             // A new audio system owns a new pool; sources borrowed from the previous one are gone with it.
             CancelWarmup();
-            _warmGroups = BankGroups(audio, sounds);
+            _warmGroups = BankGroups(sounds);
             _warmAudio = audio;
         }
         if (_warmGroup < 0)
@@ -166,29 +163,17 @@ internal static class CasingAudio
         }
     }
 
-    /// <summary>
-    /// Collects the audio groups the shell banks play through. Only pooled <c>NonspatialAudioMixer</c> groups qualify: the bypass
-    /// group (<c>NonspatialBypass</c>) owns one shared source that <c>BorrowSource</c> hands out every time and stops, so borrowing
-    /// it would silence whatever EFT is playing there and hold the same object twelve times.
-    /// </summary>
-    private static ulong BankGroups(BetterAudio audio, WeaponSounds sounds)
+    /// <summary>Collects the audio groups the shell banks play through, one bit per <c>AudioSourceGroupType</c>.</summary>
+    private static ulong BankGroups(WeaponSounds sounds)
     {
         ulong groups = 0;
-        int limit = Math.Min(audio.SourceGroups.Length, 64);
         for (int surface = 0; surface < BankSurfaces.Length; surface++)
             for (int caliber = 0; caliber < BankCalibers.Length; caliber++)
             {
                 SoundBank bank = Bank(sounds, BankSurfaces[surface], BankCalibers[caliber]);
-                if (bank != null && (int)bank.SourceType < limit && IsPooled(audio.SourceGroups[(int)bank.SourceType])) groups |= 1UL << (int)bank.SourceType;
+                if (bank != null) groups |= 1UL << (int)bank.SourceType;
             }
         return groups;
-    }
-
-    private static bool IsPooled(BetterAudio.ISourceGroup group)
-    {
-        for (Type type = group?.GetType(); type != null; type = type.BaseType)
-            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(BetterAudio.NonspatialAudioMixer<>)) return true;
-        return false;
     }
 
     private static SoundBank Bank(WeaponSounds sounds, BaseBallistic.ESurfaceSound surface, ECaliber caliber)

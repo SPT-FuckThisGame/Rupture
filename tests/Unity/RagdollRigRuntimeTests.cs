@@ -522,7 +522,8 @@ public static class RagdollRigRuntimeTests
             }
             NativeApi.UnitySceneSettings settings = NativeApi.UnitySceneSettings.Create();
             settings.SceneFlags = 0x42;
-            using (NativeScene scene = new NativeScene(api, new Rupture.Ragdolls.External.ExternalBackendOptions { EftBuild = "fixture" }, settings))
+            var options = new Rupture.Ragdolls.External.ExternalBackendOptions { EftBuild = "fixture" };
+            using (NativeScene scene = new NativeScene(api, options, NativeApi.SceneDesc.Create(options, settings)))
             {
                 ActorSnapshot lightSnapshot = ActorSnapshot.CaptureBody(light, new[] { light.GetComponent<Collider>() }, 1, false, 23, 1,
                     Rupture.Ragdolls.External.ExternalCollisionProfile.EnvironmentOnly);

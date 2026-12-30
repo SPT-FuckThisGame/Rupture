@@ -739,8 +739,8 @@ int32_t RPTPX_CALL rptpx_unity_get_scene_settings(void* unity_scene, RptPxUnityS
         return fail(RPTPX_INVALID_ARGUMENT, "Unity scene and settings output are required");
     PxScene* scene = static_cast<PxScene*>(unity_scene);
     // PhysX 4.1 exposes friction and flags on PxScene but has no solver-type
-    // getter. The exact supported EFT 2022.3.43f1 player serializes solver type
-    // 0 (PGS), so keep that version-gated source value explicit in ABI 6.
+    // getter, so report PGS, Unity's default. The managed side creates its scene
+    // with Rupture's own solver setting whatever is reported here.
     settings->solver_type = static_cast<uint32_t>(PxSolverType::ePGS);
     settings->friction_type = static_cast<uint32_t>(scene->getFrictionType());
     settings->scene_flags = static_cast<uint32_t>(scene->getFlags()) & source_scene_flag_mask();

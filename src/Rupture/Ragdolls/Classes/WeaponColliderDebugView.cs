@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -11,6 +12,8 @@ internal sealed class WeaponColliderDebugView : MonoBehaviour
 	private Material _material;
 	private bool _shaderUnavailable;
 	private static bool Visible => RuptureConfiguration.WeaponColliderWireframe?.Value == true;
+
+	public WeaponColliderDebugView(IntPtr pointer) : base(pointer) { }
 
 	private void LateUpdate()
 	{
@@ -45,7 +48,8 @@ internal sealed class WeaponColliderDebugView : MonoBehaviour
 		GL.PushMatrix();
 		try
 		{
-			GL.MultMatrix(Matrix4x4.identity);
+			// Vertices are world space, so model-view is the camera's view alone (GL.MultMatrix is not in this player).
+			GL.modelview = Camera.current.worldToCameraMatrix;
 			GL.Begin(GL.LINES);
 			try
 			{

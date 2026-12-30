@@ -1,16 +1,19 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe')
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/CasingRuntimeUnity'
 foreach ($directory in @('Assets/Casings','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}'
 foreach ($source in @('src/Rupture/Casings/CasingWorld.cs','src/Rupture/Casings/CasingGeometry.cs','src/Rupture/Casings/CasingImpactQuery.cs',
-    'src/Rupture/Ragdolls/External/ExternalCasingContracts.cs','src/Rupture/Ragdolls/External/ExternalEnvironmentPrefetchContracts.cs','src/Rupture/ObjectLifetime.cs','tests/Unity/MainThreadTracingFixture.cs','tests/Unity/CasingRuntimeTests.cs')) {
+    'src/Rupture/Ragdolls/External/ExternalCasingContracts.cs','src/Rupture/Ragdolls/External/ExternalEnvironmentPrefetchContracts.cs','src/Rupture/ObjectLifetime.cs','tests/Unity/MainThreadTracingFixture.cs','tests/Unity/InteropFixture.cs','tests/Unity/CasingRuntimeTests.cs')) {
     $content = Get-Content -LiteralPath (Join-Path $repo $source) -Raw
+    $content = $content.Replace('.GetInstanceID()', '.GetEntityId().GetHashCode()')
+    # Injected components need an IL2CPP pointer constructor, which Mono components cannot have.
+    $content = $content -replace '(?m)^\s*(public )?\w+\((System\.)?IntPtr \w+\) : base\(\w+\) \{ ?\}\r?\n', ''
     if ($content -match '(?m)^namespace [\w.]+;\r?$') { $content = [regex]::Replace($content, '(?m)^namespace ([\w.]+);\r?$', 'namespace $1 {') + "`n}`n" }
     [IO.File]::WriteAllText((Join-Path $project ('Assets/Casings/' + [IO.Path]::GetFileName($source))), $content)
 }

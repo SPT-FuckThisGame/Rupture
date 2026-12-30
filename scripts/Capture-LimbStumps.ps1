@@ -8,7 +8,7 @@ param(
     [uint32]$Seed = 123456,
     # Another label to put side by side with this one in artifacts/stump-captures/compare-<CompareWith>-<Label>.png.
     [ValidatePattern('^[A-Za-z0-9._-]+$')][string]$CompareWith,
-    [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe'
+    [string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe'
 )
 # Renders close-ups of production limb stumps (bare skin and real EFT garments; arm and leg;
 # proximal and distal; body and gib side; three-quarter and head-on) plus living fracture ends,
@@ -29,7 +29,7 @@ $code = Join-Path $project 'Assets/Editor/StumpCapture'
 foreach ($directory in @((Join-Path $code 'Shared'), (Join-Path $project 'Assets/Rupture'), (Join-Path $project 'ProjectSettings'), (Join-Path $project 'Packages'))) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0","com.unity.modules.imageconversion":"1.0.0","com.unity.modules.imgui":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0"}}'
 # The exact production cutter and wound sources, as the clothing harness compiles them.
 # Unity's C# 9 compiler needs block namespaces; no algorithm text is changed.

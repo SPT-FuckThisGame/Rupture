@@ -1,6 +1,6 @@
 # Rupture Unity resources and validation
 
-These inputs target Unity 2022.3.43f1 and the built-in render pipeline.
+These inputs target Unity 6000.5.7f1 and the built-in render pipeline.
 
 From the repository root:
 

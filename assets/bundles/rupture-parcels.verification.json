@@ -1,8 +1,8 @@
 {
-    "generatedUtc": "2026-12-17T00:42:07.5222308Z",
-    "bundleSha256": "BFCAC1183B5EFEB4DB71075AE07934F7B1C106D1656C84A85D65DE60BA92F463",
+    "generatedUtc": "2026-12-30T15:30:03.4423569Z",
+    "bundleSha256": "098FBFCF1A11F4635712ABDA2E8161898BF1481F6F53EABA04750CD8E60E4224",
     "cases": 12,
     "minimumCoveredPixels": 542,
-    "maximumMeanChannelError": 0.0,
+    "maximumMeanChannelError": 0.00024330900243309004,
     "passed": true
 }

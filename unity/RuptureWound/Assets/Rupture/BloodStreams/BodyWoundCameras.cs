@@ -2,6 +2,11 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+#if UNITY_5_3_OR_NEWER
+using MaterialList = System.Collections.Generic.List<UnityEngine.Material>;
+#else
+using MaterialList = Il2CppSystem.Collections.Generic.List<UnityEngine.Material>;
+#endif
 
 namespace Rupture.Dismemberment.Classes.BloodStreams
 {
@@ -19,6 +24,7 @@ internal sealed class BodyWoundCameras : IDisposable
 
     private sealed class Attached
     {
+        internal Camera Camera;
         internal readonly CommandBuffer Buffer = new CommandBuffer { name = "Rupture body wounds" };
         internal readonly List<BodyWoundSurface> Drawn = new List<BodyWoundSurface>();
         internal int Version = -1;
@@ -29,9 +35,12 @@ internal sealed class BodyWoundCameras : IDisposable
     private readonly Material _material;
     private readonly CameraEvent _drawEvent;
     private readonly Func<Camera, bool> _isEligible;
-    private readonly Dictionary<Camera, Attached> _cameras = new Dictionary<Camera, Attached>(4);
-    private readonly List<Camera> _stale = new List<Camera>(4);
-    private readonly List<Material> _materials = new List<Material>();
+    // Keyed by instance id: one camera can reach the callbacks through more than one wrapper.
+    private readonly Dictionary<int, Attached> _cameras = new Dictionary<int, Attached>(4);
+    private readonly List<int> _stale = new List<int>(4);
+    private readonly MaterialList _materials = new MaterialList();
+    // Held so that the same delegates are removed again.
+    private readonly Camera.CameraCallback _preCull, _preRender;
     private readonly List<BodyWoundSurface> _surfaces = new List<BodyWoundSurface>();
     private readonly List<BodyWoundSurface> _visible = new List<BodyWoundSurface>();
     private int _version;
@@ -41,8 +50,17 @@ internal sealed class BodyWoundCameras : IDisposable
         _material = material;
         _drawEvent = drawEvent;
         _isEligible = isEligible;
-        Camera.onPreCull += Attach;
-        Camera.onPreRender += Record;
+#if UNITY_5_3_OR_NEWER
+        _preCull = Attach;
+        _preRender = Record;
+        Camera.onPreCull += _preCull;
+        Camera.onPreRender += _preRender;
+#else
+        _preCull = (Action<Camera>)Attach;
+        _preRender = (Action<Camera>)Record;
+        Camera.onPreCull = Il2CppSystem.Delegate.Combine(Camera.onPreCull, _preCull).Cast<Camera.CameraCallback>();
+        Camera.onPreRender = Il2CppSystem.Delegate.Combine(Camera.onPreRender, _preRender).Cast<Camera.CameraCallback>();
+#endif
     }
 
     /// <summary>How often a camera's buffer was recorded.</summary>
@@ -81,12 +99,17 @@ internal sealed class BodyWoundCameras : IDisposable
 
     public void Dispose()
     {
-        Camera.onPreCull -= Attach;
-        Camera.onPreRender -= Record;
-        foreach (KeyValuePair<Camera, Attached> entry in _cameras)
+#if UNITY_5_3_OR_NEWER
+        Camera.onPreCull -= _preCull;
+        Camera.onPreRender -= _preRender;
+#else
+        Camera.onPreCull = Il2CppSystem.Delegate.Remove(Camera.onPreCull, _preCull)?.Cast<Camera.CameraCallback>();
+        Camera.onPreRender = Il2CppSystem.Delegate.Remove(Camera.onPreRender, _preRender)?.Cast<Camera.CameraCallback>();
+#endif
+        foreach (Attached attached in _cameras.Values)
         {
-            if (entry.Key != null) entry.Key.RemoveCommandBuffer(_drawEvent, entry.Value.Buffer);
-            entry.Value.Buffer.Release();
+            if (attached.Camera != null) attached.Camera.RemoveCommandBuffer(_drawEvent, attached.Buffer);
+            attached.Buffer.Release();
         }
         _cameras.Clear();
         _surfaces.Clear();
@@ -95,21 +118,22 @@ internal sealed class BodyWoundCameras : IDisposable
     private void Attach(Camera camera)
     {
         BodyWoundVisibility.Pass++;
-        if (_cameras.TryGetValue(camera, out Attached attached))
+        int id = camera.GetHashCode();
+        if (_cameras.TryGetValue(id, out Attached attached))
         {
             attached.Pass = BodyWoundVisibility.Pass;
             return;
         }
         if (_surfaces.Count == 0 || !_isEligible(camera)) return;
         PruneDestroyedCameras();
-        attached = new Attached { Pass = BodyWoundVisibility.Pass };
+        attached = new Attached { Camera = camera, Pass = BodyWoundVisibility.Pass };
         camera.AddCommandBuffer(_drawEvent, attached.Buffer);
-        _cameras.Add(camera, attached);
+        _cameras.Add(id, attached);
     }
 
     private void Record(Camera camera)
     {
-        if (!_cameras.TryGetValue(camera, out Attached attached)) return;
+        if (!_cameras.TryGetValue(camera.GetHashCode(), out Attached attached)) return;
         _visible.Clear();
         for (int i = 0; i < _surfaces.Count; i++)
         {
@@ -155,9 +179,9 @@ internal sealed class BodyWoundCameras : IDisposable
     private void PruneDestroyedCameras()
     {
         _stale.Clear();
-        foreach (KeyValuePair<Camera, Attached> entry in _cameras)
+        foreach (KeyValuePair<int, Attached> entry in _cameras)
         {
-            if (entry.Key != null) continue;
+            if (entry.Value.Camera != null) continue;
             entry.Value.Buffer.Release();
             _stale.Add(entry.Key);
         }

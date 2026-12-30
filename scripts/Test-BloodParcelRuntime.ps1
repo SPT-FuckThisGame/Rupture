@@ -1,12 +1,12 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe')
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/BloodParcelRuntimeUnity'
 foreach ($directory in @('Assets/Editor','Assets/Rupture','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.imageconversion":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0","com.unity.modules.assetbundle":"1.0.0"}}'
 # Compile the production renderer and its actual history layout/math. Only the
 # emitter/material providers are fixture-owned; no alternative renderer is tested.
@@ -42,7 +42,7 @@ foreach ($source in @('src/Rupture/Dismemberment/Classes/BloodStreams/PulsatingB
 Copy-Item -LiteralPath (Join-Path $repo 'unity/RuptureWound/Assets/Rupture/BloodStream.shader') -Destination (Join-Path $project 'Assets/Rupture') -Force
 $log = Join-Path $repo 'artifacts/blood-parcel-runtime-unity.log'
 $started = [DateTime]::UtcNow
-$process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-rptBundlePath',('"'+(Join-Path $repo 'assets/bundles/rupture-wound.bundle')+'"'),'-executeMethod','Rupture.Dismemberment.Classes.BloodStreams.BloodParcelRuntimeTests.RunBatch','-logFile',('"'+$log+'"')) -WindowStyle Hidden -PassThru
+$process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-rptBundlePath',('"'+(Join-Path $repo 'assets/bundles/rupture-wound.bundle')+'"'),'-executeMethod','Rupture.Dismemberment.Classes.BloodStreams.BloodParcelRuntimeTests.RunBatch','-logFile',('"'+$log+'"')) -WindowStyle Hidden -PassThru
 $process.WaitForExit()
 if ($process.ExitCode) { throw "Blood parcel runtime regression failed; see $log" }
 $reportPath = Join-Path $project 'verification.json'

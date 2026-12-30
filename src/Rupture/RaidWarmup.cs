@@ -249,7 +249,7 @@ internal static partial class RaidWarmup
         {
             VariantTarget target = VariantTargets[i];
             Shader shader = WoundResources.GetShader(target.ShaderName);
-            if (shader == null || ReferenceEquals(target.Warmed, shader)) continue;
+            if (shader == null || target.Warmed == shader) continue;
             WarmShader(shader, target);
             target.Warmed = shader;
             // One shader per frame: the next one continues on the next step call.
@@ -259,9 +259,9 @@ internal static partial class RaidWarmup
     }
 
     /// <summary>
-    /// Loads the GPU programs for the passes and keyword sets a corpse is drawn with. Unity throws
-    /// <see cref="ArgumentException"/> from the variant constructor when the shader lacks a pass or keyword, which is an
-    /// expected miss for a variant the bundle build did not include; those entries are counted and skipped.
+    /// Loads the GPU programs for the passes and keyword sets a corpse is drawn with. Unity
+    /// refuses a variant whose pass or keyword the shader lacks, which is an expected miss for one the bundle build did
+    /// not include; those entries are counted and skipped.
     /// </summary>
     private static void WarmShader(Shader shader, VariantTarget target)
     {
@@ -274,15 +274,8 @@ internal static partial class RaidWarmup
             for (int i = 0; i < target.Specs.Length; i++)
             {
                 VariantSpec spec = target.Specs[i];
-                try
-                {
-                    if (collection.Add(new ShaderVariantCollection.ShaderVariant(shader, spec.Pass, spec.Keywords))) added++;
-                    else rejected++;
-                }
-                catch (ArgumentException)
-                {
-                    rejected++;
-                }
+                if (collection.AddVariant(shader, spec.Pass, spec.Keywords)) added++;
+                else rejected++;
             }
             if (added > 0)
             {

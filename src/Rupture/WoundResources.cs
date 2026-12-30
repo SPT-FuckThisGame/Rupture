@@ -1,7 +1,7 @@
-using System.Collections;
+using System;
 using System.Collections.Generic;
 using System.IO;
-using BepInEx;
+using Il2CppInterop.Runtime;
 using UnityEngine;
 
 namespace Rupture;
@@ -20,9 +20,9 @@ internal static class WoundResources
     private static bool _stopped;
     internal static bool IsLoading { get; private set; }
 
-    internal static IEnumerator Load()
+    internal static void Load()
     {
-        if (MultiplayerRuntime.Current.IsHeadless || Bundles.Count != 0 || IsLoading) yield break;
+        if (MultiplayerRuntime.Current.IsHeadless || Bundles.Count != 0 || IsLoading) return;
         _stopped = false;
         IsLoading = true;
         _next = 0;
@@ -41,7 +41,7 @@ internal static class WoundResources
                 continue;
             }
             AssetBundleCreateRequest request = AssetBundle.LoadFromFileAsync(path);
-            request.completed += Complete;
+            request.completed += (Action<AsyncOperation>)Complete;
             return;
         }
         IsLoading = false;
@@ -49,7 +49,7 @@ internal static class WoundResources
 
     private static void Complete(AsyncOperation operation)
     {
-        AssetBundle bundle = ((AssetBundleCreateRequest)operation).assetBundle;
+        AssetBundle bundle = operation.Cast<AssetBundleCreateRequest>().assetBundle;
         if (_stopped)
         {
             // Shut down while loading: release what finished and stop the chain.
@@ -65,10 +65,10 @@ internal static class WoundResources
         else
         {
             Bundles.Add(bundle);
-            foreach (Shader shader in bundle.LoadAllAssets<Shader>())
-                if (shader != null) Shaders[shader.name] = shader;
-            foreach (ComputeShader shader in bundle.LoadAllAssets<ComputeShader>())
-                if (shader != null) ComputeShaders[shader.name] = shader;
+            foreach (UnityEngine.Object asset in bundle.LoadAllAssets(Il2CppType.Of<Shader>()))
+                if (asset != null) Shaders[asset.name] = asset.Cast<Shader>();
+            foreach (UnityEngine.Object asset in bundle.LoadAllAssets(Il2CppType.Of<ComputeShader>()))
+                if (asset != null) ComputeShaders[asset.name] = asset.Cast<ComputeShader>();
         }
         LoadNext();
     }
@@ -83,7 +83,9 @@ internal static class WoundResources
         ComputeShaders.Clear();
         // Materials are destroyed by their owning systems before this call.
         // Do not invalidate assets still awaiting Unity's deferred Destroy pass.
-        for (int index = 0; index < Bundles.Count; index++) Bundles[index].Unload(false);
+        // When the game quits, EFT has already unloaded every bundle; a second Unload throws and would end our shutdown here.
+        foreach (AssetBundle bundle in Bundles)
+            if (bundle != null) bundle.Unload(false);
         Bundles.Clear();
     }
 }

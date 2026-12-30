@@ -2,10 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Unity.Collections;
+using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Rupture.Ragdolls.External;
@@ -46,7 +45,13 @@ internal interface IMeshGeometrySource : IDisposable
 
 internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 {
-	private const string SupportedUnityVersion = "2022.3.43f1";
+	private const string SupportedUnityVersion = "6000.5.7f1";
+	private const string ShapeResolverICall = "UnityEngine.ModifiableContactPair::ResolveShapeToEntityId_Injected";
+	/// <summary>
+	/// The delegate Unity holds while the bootstrap listens for contacts. It is subscribed to the raw-buffer event because
+	/// the typed <c>Physics.ContactModifyEvent</c> takes a <c>NativeArray</c> that no managed delegate can be converted to.
+	/// </summary>
+	private static Il2CppSystem.Action<PhysicsScene, IntPtr, int, bool> _contactHandler;
 	private const float ProbeSlowWarningFixedSeconds = 15f;
 	private const float ProbeDiagnosticIntervalSeconds = 10f;
 	private const int MaximumProbeDiagnostics = 6;
@@ -76,9 +81,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 	private IDisposable _probeSimulationLease;
 	private int _scheduledProbeUpdates;
 	private int _lastScheduledProbeUpdateFrame = -1;
-	private readonly FieldInfo _actorField;
-	private readonly FieldInfo _otherActorField;
-	private readonly ResolveShapeToColliderDelegate _resolveShapeToCollider;
+	private PhysicsScene _defaultPhysicsScene;
 	/// <summary>Native shapes of mesh and terrain colliders mapped in <see cref="_mappingFrame"/>; see <see cref="BeginMappingFrame"/> for the staleness rule.</summary>
 	private readonly Dictionary<int, List<IntPtr>> _shapesByCollider = new Dictionary<int, List<IntPtr>>();
 	private readonly Stack<List<IntPtr>> _listPool = new Stack<List<IntPtr>>();
@@ -124,8 +127,6 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 	private bool _subscribed;
 	private bool _slowWarningLogged;
 
-	private delegate Collider ResolveShapeToColliderDelegate(IntPtr shape);
-
 	internal UnityPhysXMeshGeometrySource(NativeApi api, int environmentMask, Action<ExternalLogLevel, string> log,
 		Func<Rigidbody, IDisposable> scheduleProbe = null)
 	{
@@ -137,16 +138,9 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 		if (!string.Equals(Application.unityVersion, SupportedUnityVersion, StringComparison.Ordinal))
 			throw new NotSupportedException($"Unity PhysX extraction supports Unity {SupportedUnityVersion}; this player reports {Application.unityVersion}.");
 
-		const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-		_actorField = typeof(ModifiableContactPair).GetField("actor", flags);
-		_otherActorField = typeof(ModifiableContactPair).GetField("otherActor", flags);
-		if (_actorField?.FieldType != typeof(IntPtr) || _otherActorField?.FieldType != typeof(IntPtr))
-			throw new MissingFieldException("UnityEngine.ModifiableContactPair native actor fields do not match the validated Unity ABI.");
-
-		MethodInfo resolver = typeof(Physics).GetMethod("ResolveShapeToCollider", BindingFlags.Static | BindingFlags.NonPublic, null, new[] { typeof(IntPtr) }, null);
-		if (resolver == null || resolver.ReturnType != typeof(Collider))
-			throw new MissingMethodException("UnityEngine.Physics.ResolveShapeToCollider(IntPtr) is unavailable.");
-		_resolveShapeToCollider = (ResolveShapeToColliderDelegate)Delegate.CreateDelegate(typeof(ResolveShapeToColliderDelegate), resolver);
+		// The managed method is stripped from the game and rebuilt by the interop layer on this engine call.
+		if (IL2CPP.il2cpp_resolve_icall(ShapeResolverICall) == IntPtr.Zero)
+			throw new MissingMethodException($"The Unity engine call {ShapeResolverICall} is unavailable.");
 	}
 
 	public string Name => "UnityPhysXExtraction";
@@ -179,9 +173,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 		// retry pulse separates it. Render updates can precede the first fixed tick.
 		_lastPulsedFixedTime = Time.fixedTime;
 		_nextDiagnosticRealtime = _startedRealtime + ProbeDiagnosticIntervalSeconds;
-		Physics.ContactModifyEvent += OnContactModify;
-		Physics.ContactModifyEventCCD += OnContactModify;
-		_subscribed = true;
+		SubscribeContacts();
 		try
 		{
 			CreateProbe();
@@ -477,12 +469,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 
 	private void DestroyProbeObjects()
 	{
-		if (_subscribed)
-		{
-			Physics.ContactModifyEvent -= OnContactModify;
-			Physics.ContactModifyEventCCD -= OnContactModify;
-			_subscribed = false;
-		}
+		UnsubscribeContacts();
 		// Destroy is deferred: disable immediately so no live probe remains this frame.
 		if (_probeRoot != null) { _probeRoot.SetActive(false); UnityEngine.Object.Destroy(_probeRoot); }
 		if (_probeDynamicRoot != null) { _probeDynamicRoot.SetActive(false); UnityEngine.Object.Destroy(_probeDynamicRoot); }
@@ -492,6 +479,27 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 		_probeBody = null;
 		_probeStationaryCollider = null;
 		_probeDynamicCollider = null;
+	}
+
+	/// <summary>Contact and CCD contact modification both arrive through this one raw-buffer event.</summary>
+	private void SubscribeContacts()
+	{
+		// Physics' class initializer assigns the event field; run it now so it cannot replace the subscription later.
+		IL2CPP.il2cpp_runtime_class_init(Il2CppClassPointerStore<Physics>.NativeClassPtr);
+		_defaultPhysicsScene = Physics.defaultPhysicsScene;
+		_contactHandler = (Action<PhysicsScene, IntPtr, int, bool>)OnContactModify;
+		Physics.GenericContactModifyEvent = Il2CppSystem.Delegate.Combine(Physics.GenericContactModifyEvent, _contactHandler)
+			.Cast<Il2CppSystem.Action<PhysicsScene, IntPtr, int, bool>>();
+		_subscribed = true;
+	}
+
+	private void UnsubscribeContacts()
+	{
+		if (!_subscribed) return;
+		Physics.GenericContactModifyEvent = Il2CppSystem.Delegate.Remove(Physics.GenericContactModifyEvent, _contactHandler)
+			?.Cast<Il2CppSystem.Action<PhysicsScene, IntPtr, int, bool>>();
+		_contactHandler = null;
+		_subscribed = false;
 	}
 
 	private void ScheduleProbe()
@@ -671,7 +679,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 	private void MergeShape(IntPtr shape)
 	{
 		if (shape == IntPtr.Zero) return;
-		Collider collider = _resolveShapeToCollider(shape);
+		Collider collider = Physics.GetColliderByInstanceID(ModifiableContactPair.ResolveShapeToEntityId(shape));
 		if (collider == null || !(collider is MeshCollider || collider is TerrainCollider)) return;
 		int colliderId = collider.GetInstanceID();
 		if (!_shapesByCollider.TryGetValue(colliderId, out List<IntPtr> mapped))
@@ -735,7 +743,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 			}
 			else
 			{
-				TerrainData data = (collider as TerrainCollider)?.terrainData;
+				TerrainData data = TerrainLookup.DataOf(collider as TerrainCollider);
 				_assetId = data != null ? data.GetInstanceID() : 0;
 				_convex = false;
 				_cookingOptions = 0;
@@ -767,15 +775,16 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 			_bodyDetectsCollisions == other._bodyDetectsCollisions;
 	}
 
-	private void OnContactModify(PhysicsScene scene, NativeArray<ModifiableContactPair> pairs)
+	/// <summary>Runs on a PhysX worker thread. <paramref name="pairs"/> points at <paramref name="count"/> ModifiableContactPair structs.</summary>
+	private void OnContactModify(PhysicsScene scene, IntPtr pairs, int count, bool isCcd)
 	{
-		if (!scene.Equals(Physics.defaultPhysicsScene) || pairs.Length == 0) return;
+		if (count == 0 || !scene.Equals(_defaultPhysicsScene)) return;
 		Interlocked.Increment(ref _contactCallbacks);
 		try
 		{
-			ModifiableContactPair pair = pairs[0];
-			IntPtr actor = (IntPtr)_actorField.GetValue(pair);
-			if (actor == IntPtr.Zero) actor = (IntPtr)_otherActorField.GetValue(pair);
+			// A pair starts with its two actor pointers (actor, otherActor).
+			IntPtr actor = Marshal.ReadIntPtr(pairs);
+			if (actor == IntPtr.Zero) actor = Marshal.ReadIntPtr(pairs, IntPtr.Size);
 			if (actor == IntPtr.Zero) return;
 			lock (_captureGate)
 				if (_capturedActor == IntPtr.Zero) _capturedActor = actor;
@@ -863,7 +872,7 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 		bool overlapStep = (_probePulseCount & 1) == 0;
 		_probeBody.position = _probePosition + new Vector3(overlapStep ? 0.4f : 1.25f, 0f, 0f);
 		_probeBody.rotation = Quaternion.identity;
-		_probeBody.velocity = overlapStep ? new Vector3(-0.05f, 0f, 0f) : Vector3.zero;
+		_probeBody.linearVelocity = overlapStep ? new Vector3(-0.05f, 0f, 0f) : Vector3.zero;
 		_probeBody.angularVelocity = Vector3.zero;
 		_probeBody.WakeUp();
 		Physics.IgnoreCollision(_probeStationaryCollider, _probeDynamicCollider, false);
@@ -944,6 +953,20 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 	private static bool Finite(Vector3 value) => !float.IsNaN(value.x) && !float.IsInfinity(value.x) && !float.IsNaN(value.y) && !float.IsInfinity(value.y) && !float.IsNaN(value.z) && !float.IsInfinity(value.z);
 	private static bool Finite(Quaternion value) => !float.IsNaN(value.x) && !float.IsInfinity(value.x) && !float.IsNaN(value.y) && !float.IsInfinity(value.y) && !float.IsNaN(value.z) && !float.IsInfinity(value.z) && !float.IsNaN(value.w) && !float.IsInfinity(value.w);
 	private static bool FinitePositive(float value) => !float.IsNaN(value) && !float.IsInfinity(value) && value > 0f;
+}
+
+internal static class TerrainLookup
+{
+	/// <summary>
+	/// The terrain data a TerrainCollider simulates, or null. <c>TerrainCollider.terrainData</c> cannot be read on this
+	/// runtime, so it comes from the Terrain on the same GameObject.
+	/// </summary>
+	internal static TerrainData DataOf(TerrainCollider collider)
+	{
+		if (collider == null) return null;
+		Terrain terrain = collider.GetComponent<Terrain>();
+		return terrain != null ? terrain.terrainData : null;
+	}
 }
 
 /// <summary>

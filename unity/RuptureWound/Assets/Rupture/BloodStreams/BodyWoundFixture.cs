@@ -190,6 +190,7 @@ public static class BodyWoundFixture
             CheckPlacement(report, garment, meshes[0], restMeshes[0], chest);
             CheckRing(report, restMeshes[0]);
             CheckTransfer(report, meshes[0], restMeshes[0]);
+            CheckReadback(report, meshes[0], restMeshes[0]);
             CheckCameras(report, garment, restMeshes, readback, chest, output);
             CaptureKinds(garment, surface, restMeshes[0], readback, chest, output);
             CaptureStopped(garment, surface, restMeshes[0], readback, chest, output);
@@ -466,6 +467,65 @@ public static class BodyWoundFixture
         }
         UnityEngine.Object.DestroyImmediate(moved);
         Expect(report, "transfer", expected > 1000 && same == expected, same + " of " + expected + " wounded triangles found again after moving the wounds into another rest space");
+    }
+
+    /// <summary>A mesh whose geometry only the GPU has must give the same rest pose as a readable one.</summary>
+    private static void CheckReadback(Report report, Mesh mesh, BodyWoundMesh rest)
+    {
+        Mesh hidden = UnityEngine.Object.Instantiate(mesh);
+        hidden.UploadMeshData(true);
+        var copy = new BodyWoundMesh(ReadSource(hidden), hidden.bindposes);
+        float position = 0f, normal = 0f, weight = 0f;
+        for (int i = 0; i < rest.Positions.Length; i++)
+        {
+            position = Mathf.Max(position, (rest.Positions[i] - copy.Positions[i]).magnitude);
+            normal = Mathf.Max(normal, (rest.Normals[i].normalized - copy.Normals[i]).magnitude);
+        }
+        bool sameWeights = rest.FirstWeight.SequenceEqual(copy.FirstWeight) && rest.Weights.Length == copy.Weights.Length;
+        for (int i = 0; sameWeights && i < rest.Weights.Length; i++)
+        {
+            weight = Mathf.Max(weight, Mathf.Abs(rest.Weights[i].weight - copy.Weights[i].weight));
+            sameWeights = rest.Weights[i].boneIndex == copy.Weights[i].boneIndex;
+        }
+        Expect(report, "readback", !hidden.isReadable && position == 0f && normal < 1e-5f && weight < 1e-5f && sameWeights &&
+            rest.Triangles.SequenceEqual(copy.Triangles) && rest.SubmeshTriangleBase.SequenceEqual(copy.SubmeshTriangleBase) && rest.Bindposes.SequenceEqual(copy.Bindposes),
+            string.Format(CultureInfo.InvariantCulture, "unreadable copy: position error {0}, normal error {1}, weight error {2}, same bones {3}", position, normal, weight, sameWeights));
+        UnityEngine.Object.DestroyImmediate(hidden);
+    }
+
+    /// <summary>The same data the plugin reads from a bundle, taken from the GPU instead.</summary>
+    private static BodyWoundMeshSource ReadSource(Mesh mesh)
+    {
+        BodyWoundMeshSource.Channel Channel(VertexAttribute attribute) => mesh.HasVertexAttribute(attribute) ? new BodyWoundMeshSource.Channel
+        {
+            Stream = mesh.GetVertexAttributeStream(attribute), Offset = mesh.GetVertexAttributeOffset(attribute),
+            Dimension = mesh.GetVertexAttributeDimension(attribute), Format = (int)mesh.GetVertexAttributeFormat(attribute)
+        } : default;
+        byte[][] streams = Enumerable.Range(0, mesh.vertexBufferCount).Select(stream => ReadBuffer(mesh.GetVertexBuffer(stream), out _)).ToArray();
+        var source = new BodyWoundMeshSource
+        {
+            VertexCount = mesh.vertexCount, Vertices = streams.SelectMany(stream => stream).ToArray(),
+            StreamStart = streams.Select((stream, index) => streams.Take(index).Sum(before => before.Length)).ToArray(),
+            StreamStride = streams.Select((stream, index) => mesh.GetVertexBufferStride(index)).ToArray(),
+            Submeshes = Enumerable.Range(0, mesh.subMeshCount).Select(index => new BodyWoundMeshSource.Submesh
+                { Start = (int)mesh.GetIndexStart(index), Count = (int)mesh.GetIndexCount(index), BaseVertex = (int)mesh.GetBaseVertex(index) }).ToArray(),
+            Position = Channel(VertexAttribute.Position), Normal = Channel(VertexAttribute.Normal),
+            Weight = Channel(VertexAttribute.BlendWeight), Bone = Channel(VertexAttribute.BlendIndices)
+        };
+        source.Indices = ReadBuffer(mesh.GetIndexBuffer(), out source.IndexStride);
+        return source;
+    }
+
+    private static byte[] ReadBuffer(GraphicsBuffer buffer, out int stride)
+    {
+        using (buffer)
+        {
+            stride = buffer.stride;
+            AsyncGPUReadbackRequest request = AsyncGPUReadback.Request(buffer);
+            request.WaitForCompletion();
+            if (request.hasError) throw new InvalidOperationException("The GPU readback failed.");
+            return request.GetData<byte>().ToArray();
+        }
     }
 
     /// <summary>

@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
+using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
 using UnityEngine;
 using Rupture.Dismemberment.Classes.HeadWounds;
+using Rupture.Interop;
 
 namespace Rupture.Ragdolls.Classes;
 
@@ -23,7 +24,7 @@ internal static class LethalHeadgearDetach
 		protected override bool ItemEquipped(Item item)
 		{
 			bool equipped = IsEquipped(Head, item);
-			if (!equipped && !ReferenceEquals(item, WaitingItem))
+			if (!equipped && item.Pointer != WaitingItem?.Pointer)
 				HeadgearDiagnostics.Record(item.Id, $"queued item no longer equipped; skipped,{HeadgearDiagnostics.State(item)}", true);
 			return equipped;
 		}
@@ -58,11 +59,11 @@ internal static class LethalHeadgearDetach
 			// One result observer per throw: the controller callback can arrive after the sequence
 			// moved on, so it must keep this throw's item and evidence rather than the request's current ones.
 			HeadgearThrowEvidence evidence = Evidence;
-			Head.Throw(item, result =>
+			Head.Throw(item, new Action<IResult>(result =>
 			{
 				try { HeadgearDiagnostics.ControllerResult(item, evidence, result); }
 				catch (Exception error) { HeadgearDiagnostics.ObserverFailure(error); }
-			});
+			}));
 		}
 
 		protected override bool ThrowCompleted(Item item) => Evidence?.Complete == true;
@@ -100,8 +101,8 @@ internal static class LethalHeadgearDetach
 	private static readonly List<PendingDetach> PendingDetaches = new List<PendingDetach>();
 	private static readonly Dictionary<string, PendingVelocity> PendingVelocities = new Dictionary<string, PendingVelocity>(StringComparer.Ordinal);
 	private const float PendingLifetimeSeconds = 10f;
-	private sealed class ReplicatedThrow { internal float ExpiresAt; }
-	private static ConditionalWeakTable<Item, ReplicatedThrow> ReplicatedThrows = new ConditionalWeakTable<Item, ReplicatedThrow>();
+	/// <summary>Expiry time of a replicated throw per item.</summary>
+	private static readonly WrapperMap<Item, float> ReplicatedThrows = new WrapperMap<Item, float>();
 
 	// Called before Fika executes the inventory removal, while slot membership is known.
 	internal static void ObserveReplicatedThrow(Player player, string itemId)
@@ -113,17 +114,16 @@ internal static class LethalHeadgearDetach
 		{
 			Item item = equipment.GetSlot(slot)?.ContainedItem;
 			if (item == null || item.Id != itemId) continue;
-			ReplicatedThrows.Remove(item);
-			ReplicatedThrows.Add(item, new ReplicatedThrow { ExpiresAt = Time.time + PendingLifetimeSeconds });
+			ReplicatedThrows.Set(item, Time.time + PendingLifetimeSeconds);
 			return;
 		}
 	}
 
 	internal static bool ConsumeReplicatedThrow(Item item)
 	{
-		if (item == null || !ReplicatedThrows.TryGetValue(item, out ReplicatedThrow pending)) return false;
+		if (item == null || !ReplicatedThrows.TryGetValue(item, out float expiresAt)) return false;
 		ReplicatedThrows.Remove(item);
-		return Time.time <= pending.ExpiresAt;
+		return Time.time <= expiresAt;
 	}
 
 	internal static void Queue(Player player, float projectileMomentum, Vector3 direction, uint seed) =>
@@ -242,7 +242,7 @@ internal static class LethalHeadgearDetach
 	{
 		PendingDetaches.Clear();
 		PendingVelocities.Clear();
-		ReplicatedThrows = new ConditionalWeakTable<Item, ReplicatedThrow>();
+		ReplicatedThrows.Clear();
 		HeadgearPhysicsLifetime.Reset();
 		HeadgearDiagnostics.Reset();
 	}
@@ -250,7 +250,8 @@ internal static class LethalHeadgearDetach
 	private static void AddContainedItem(CorpseHeadContext head, EquipmentSlot equipmentSlot, List<Item> items)
 	{
 		Item item = head.Equipped(equipmentSlot);
-		if (item != null && !items.Contains(item))
+		// One item occupies one slot, so no slot can add it twice.
+		if (item != null)
 		{
 			items.Add(item);
 		}
@@ -262,10 +263,10 @@ internal static class LethalHeadgearDetach
 		{
 			return false;
 		}
-		return ReferenceEquals(head.Equipped(EquipmentSlot.Headwear), item) ||
-			ReferenceEquals(head.Equipped(EquipmentSlot.Earpiece), item) ||
-			ReferenceEquals(head.Equipped(EquipmentSlot.FaceCover), item) ||
-			ReferenceEquals(head.Equipped(EquipmentSlot.Eyewear), item);
+		return head.Equipped(EquipmentSlot.Headwear)?.Pointer == item.Pointer ||
+			head.Equipped(EquipmentSlot.Earpiece)?.Pointer == item.Pointer ||
+			head.Equipped(EquipmentSlot.FaceCover)?.Pointer == item.Pointer ||
+			head.Equipped(EquipmentSlot.Eyewear)?.Pointer == item.Pointer;
 	}
 
 	private static void ResolveThrowVelocity(Item item, float momentum, Vector3 direction, ref uint seed,

@@ -48,7 +48,7 @@ public sealed partial class ExternalPhysXRuntime
 	private const float TerrainRescanIntervalSeconds = 1f;
 
 	private readonly List<TerrainEntry> _terrains = new List<TerrainEntry>(4);
-	private readonly List<Terrain> _terrainScratch = new List<Terrain>(8);
+	private readonly Il2CppSystem.Collections.Generic.List<Terrain> _terrainScratch = new Il2CppSystem.Collections.Generic.List<Terrain>(8);
 	private bool _terrainRescan = true;
 	private float _nextTerrainRescan;
 	private int _terrainDeferredFrames;
@@ -151,7 +151,7 @@ public sealed partial class ExternalPhysXRuntime
 	/// <summary>Registers an active, environment-layer terrain collider once.</summary>
 	private void TrackTerrain(TerrainCollider collider)
 	{
-		if (collider.isTrigger || !collider.enabled || !collider.gameObject.activeInHierarchy || collider.terrainData == null ||
+		if (collider.isTrigger || !collider.enabled || !collider.gameObject.activeInHierarchy || TerrainLookup.DataOf(collider) == null ||
 			((1 << collider.gameObject.layer) & _options.EnvironmentMask) == 0) return;
 		int colliderId = collider.GetInstanceID();
 		for (int index = 0; index < _terrains.Count; index++)

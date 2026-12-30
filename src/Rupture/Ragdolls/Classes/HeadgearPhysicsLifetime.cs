@@ -1,6 +1,6 @@
-using System.Runtime.CompilerServices;
 using EFT.Interactive;
 using EFT.InventoryLogic;
+using Rupture.Interop;
 using UnityEngine;
 
 namespace Rupture.Ragdolls.Classes;
@@ -19,13 +19,12 @@ internal static class HeadgearPhysicsLifetime
         internal float QuietSince = -1f;
     }
 
-    private static ConditionalWeakTable<LootItem, Flight> Flights = new ConditionalWeakTable<LootItem, Flight>();
+    private static readonly WrapperMap<LootItem, Flight> Flights = new WrapperMap<LootItem, Flight>();
 
     internal static void Track(LootItem loot)
     {
         if (loot == null || loot.RigidBody == null) return;
-        Flights.Remove(loot);
-        Flights.Add(loot, new Flight
+        Flights.Set(loot, new Flight
         {
             Item = loot.Item, Body = loot.RigidBody,
             Position = loot.RigidBody.position, Rotation = loot.RigidBody.rotation,
@@ -42,7 +41,7 @@ internal static class HeadgearPhysicsLifetime
         if (body.IsSleeping()) return true;
         if (now < flight.NextSample) return false;
         flight.NextSample = now + 0.1f;
-        bool quiet = body.velocity.sqrMagnitude <= 0.0025f && body.angularVelocity.sqrMagnitude <= 0.0225f &&
+        bool quiet = body.linearVelocity.sqrMagnitude <= 0.0025f && body.angularVelocity.sqrMagnitude <= 0.0225f &&
             (body.position - flight.Position).sqrMagnitude <= 0.000025f && Quaternion.Angle(body.rotation, flight.Rotation) <= 1f;
         flight.Position = body.position;
         flight.Rotation = body.rotation;
@@ -60,8 +59,8 @@ internal static class HeadgearPhysicsLifetime
         var supported = PhysicsExtensions.UpdateController._rigidbodies;
         int count = 0;
         if (supported != null)
-            foreach (var entry in supported)
-                if (entry.rigidbody == flight.Body) count++;
+            for (int i = 0; i < supported.Count; i++)
+                if (supported[i].rigidbody == flight.Body) count++;
         for (int i = 0; i < count; i++)
             PhysicsExtensions.UpdateController.UnsupportRigidbody(flight.Body);
         // StopPhysics itself destroys the body and invokes OnRigidbodyStopped.
@@ -71,11 +70,11 @@ internal static class HeadgearPhysicsLifetime
     private static bool TryGetFlight(LootItem loot, out Flight flight)
     {
         flight = null;
-        if (loot == null || !Flights.TryGetValue(loot, out flight)) return false;
-        if (ReferenceEquals(loot.Item, flight.Item) && loot.RigidBody != null && loot.RigidBody == flight.Body) return true;
+        if (Flights.Count == 0 || loot == null || !Flights.TryGetValue(loot, out flight)) return false;
+        if (loot.Item?.Pointer == flight.Item.Pointer && loot.RigidBody != null && loot.RigidBody == flight.Body) return true;
         Flights.Remove(loot); // Pooled/replaced loot must not inherit an old throw.
         return false;
     }
 
-    internal static void Reset() => Flights = new ConditionalWeakTable<LootItem, Flight>();
+    internal static void Reset() => Flights.Clear();
 }

@@ -29,19 +29,22 @@ internal static class EnvironmentBlood
 
     private readonly struct Attached
     {
+        internal readonly Camera Camera;
         internal readonly CommandBuffer Buffer;
         internal readonly bool Hdr;
 
-        internal Attached(CommandBuffer buffer, bool hdr)
+        internal Attached(Camera camera, CommandBuffer buffer, bool hdr)
         {
+            Camera = camera;
             Buffer = buffer;
             Hdr = hdr;
         }
     }
 
-    private static readonly Dictionary<Camera, Attached> Cameras = new Dictionary<Camera, Attached>(4);
-    private static readonly List<Camera> StaleCameras = new List<Camera>(4);
-    private static readonly Camera.CameraCallback PreCull = OnPreCull;
+    // Keyed by native pointer: one camera can reach the callback through more than one wrapper.
+    private static readonly Dictionary<IntPtr, Attached> Cameras = new Dictionary<IntPtr, Attached>(4);
+    private static readonly List<IntPtr> StaleCameras = new List<IntPtr>(4);
+    private static readonly Camera.CameraCallback PreCull = (Action<Camera>)OnPreCull;
     private static BloodSplatRenderer _renderer;
     private static BloodStainWriter _writer;
     private static bool _subscribed;
@@ -87,7 +90,7 @@ internal static class EnvironmentBlood
         }
         _writer = new BloodStainWriter(_renderer) { RainTime = _rainTime };
         Shader.SetGlobalFloat(BloodSplatRenderer.CullDistanceId, CullDistance);
-        Camera.onPreCull += PreCull;
+        Camera.onPreCull = Il2CppSystem.Delegate.Combine(Camera.onPreCull, PreCull).Cast<Camera.CameraCallback>();
         _subscribed = true;
         writer = _writer;
         return true;
@@ -141,7 +144,7 @@ internal static class EnvironmentBlood
     /// <summary>Releases everything, including the GPU buffers.</summary>
     internal static void Shutdown()
     {
-        if (_subscribed) Camera.onPreCull -= PreCull;
+        if (_subscribed) Camera.onPreCull = Il2CppSystem.Delegate.Remove(Camera.onPreCull, PreCull)?.Cast<Camera.CameraCallback>();
         _subscribed = false;
         DetachAll();
         _renderer?.Dispose();
@@ -158,7 +161,7 @@ internal static class EnvironmentBlood
     private static void OnPreCull(Camera camera)
     {
         if (_renderer == null || camera == null) return;
-        if (Cameras.TryGetValue(camera, out Attached attached))
+        if (Cameras.TryGetValue(camera.Pointer, out Attached attached))
         {
             if (attached.Hdr == camera.allowHDR) return;
             Detach(camera, attached);
@@ -172,7 +175,7 @@ internal static class EnvironmentBlood
     {
         if (!camera.isActiveAndEnabled || camera.actualRenderingPath != RenderingPath.DeferredShading ||
             !EFTHardSettings.Instance.DEFERRED_DECALS_ENABLED) return false;
-        CameraManager manager = CameraManager.Instance;
+        ICameraManager manager = CameraManager.Instance;
         return (manager != null && manager.Camera == camera) || camera.CompareTag(OpticCameraTag);
     }
 
@@ -192,22 +195,22 @@ internal static class EnvironmentBlood
         _renderer.AppendDraw(buffer);
         buffer.ReleaseTemporaryRT(NormalsCopyId);
         camera.AddCommandBuffer(DrawEvent, buffer);
-        Cameras[camera] = new Attached(buffer, camera.allowHDR);
+        Cameras[camera.Pointer] = new Attached(camera, buffer, camera.allowHDR);
     }
 
     private static void Detach(Camera camera, Attached attached)
     {
         camera.RemoveCommandBuffer(DrawEvent, attached.Buffer);
         attached.Buffer.Release();
-        Cameras.Remove(camera);
+        Cameras.Remove(camera.Pointer);
     }
 
     private static void DetachAll()
     {
-        foreach (KeyValuePair<Camera, Attached> entry in Cameras)
+        foreach (Attached attached in Cameras.Values)
         {
-            if (entry.Key != null) entry.Key.RemoveCommandBuffer(DrawEvent, entry.Value.Buffer);
-            entry.Value.Buffer.Release();
+            if (attached.Camera != null) attached.Camera.RemoveCommandBuffer(DrawEvent, attached.Buffer);
+            attached.Buffer.Release();
         }
         Cameras.Clear();
     }
@@ -216,9 +219,9 @@ internal static class EnvironmentBlood
     private static void PruneDestroyedCameras()
     {
         StaleCameras.Clear();
-        foreach (KeyValuePair<Camera, Attached> entry in Cameras)
+        foreach (KeyValuePair<IntPtr, Attached> entry in Cameras)
         {
-            if (entry.Key != null) continue;
+            if (entry.Value.Camera != null) continue;
             entry.Value.Buffer.Release();
             StaleCameras.Add(entry.Key);
         }

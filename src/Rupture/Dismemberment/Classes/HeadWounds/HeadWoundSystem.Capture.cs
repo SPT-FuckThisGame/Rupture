@@ -70,13 +70,22 @@ internal static partial class HeadWoundSystem
         build.Stage = HeadStage.Bake;
     }
 
+    private static readonly HashSet<string> ReportedUnreadableHeadMeshes = new HashSet<string>(StringComparer.Ordinal);
+
     private static void BakeHeadCandidate(HeadBuild build)
     {
         if (build.CaptureIndex >= build.Renderers.Length) { build.Stage = HeadStage.Enqueue; return; }
         var renderer = build.Renderers[build.CaptureIndex++];
         if (renderer == null) return;
         Mesh native = renderer.sharedMesh;
-        if (native == null || !native.isReadable) return;
+        if (native == null) return;
+        if (!native.isReadable)
+        {
+            string name = native.name;
+            if (ReportedUnreadableHeadMeshes.Add(name))
+                RupturePlugin.Log.LogWarning($"Head wounds cannot use mesh '{name}': it is not readable.");
+            return;
+        }
         Mesh baked = new Mesh { name = "RPT Head Capture", indexFormat = native.indexFormat };
         long started = Stopwatch.GetTimestamp();
         try

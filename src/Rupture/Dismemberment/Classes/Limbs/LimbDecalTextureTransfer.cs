@@ -1,9 +1,8 @@
 using System;
-using System.Collections.Generic;
-using System.Reflection;
 using Comfort.Common;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using UnityEngine;
+using GameCollections = Il2CppSystem.Collections.Generic;
 
 namespace Rupture.Dismemberment.Classes.Limbs;
 
@@ -18,12 +17,10 @@ internal enum LimbDecalTransferResult
 /// <summary>
 /// EFT's character painter owns one accumulated decal render texture per Renderer.
 /// A detached gib is a new Renderer, so it must receive an independent copy of the
-/// source texture before EFT paints the sever ring onto it. The dictionary field is
-/// resolved by its exact closed generic type instead of by its obfuscated name.
+/// source texture before EFT paints the sever ring onto it.
 /// </summary>
 internal static class LimbDecalTextureTransfer
 {
-	private static readonly FieldInfo RendererTexturesField = ResolveRendererTexturesField();
 	private static readonly int DecalsTextureId = Shader.PropertyToID("_DecalsTex");
 	private static readonly int DecalPowerId = Shader.PropertyToID("_DecalPower");
 
@@ -36,7 +33,7 @@ internal static class LimbDecalTextureTransfer
 			failure = "source or destination renderer is missing";
 			return LimbDecalTransferResult.Unavailable;
 		}
-		if (!TryGetRendererTextures(out Dictionary<Renderer, RenderTexture> textures, out failure))
+		if (!TryGetRendererTextures(out var textures, out failure))
 			return LimbDecalTransferResult.Unavailable;
 		if (textures.TryGetValue(destination, out RenderTexture existing))
 		{
@@ -92,7 +89,7 @@ internal static class LimbDecalTextureTransfer
 			failure = "renderer is missing";
 			return false;
 		}
-		if (!TryGetRendererTextures(out Dictionary<Renderer, RenderTexture> textures, out failure)) return false;
+		if (!TryGetRendererTextures(out var textures, out failure)) return false;
 		if (!textures.TryGetValue(renderer, out RenderTexture texture) || texture == null) return true;
 		try
 		{
@@ -134,7 +131,7 @@ internal static class LimbDecalTextureTransfer
 			failure = "renderer is missing";
 			return false;
 		}
-		if (!TryGetRendererTextures(out Dictionary<Renderer, RenderTexture> textures, out failure))
+		if (!TryGetRendererTextures(out var textures, out failure))
 			return false;
 		if (!textures.TryGetValue(renderer, out texture) || texture == null)
 		{
@@ -173,16 +170,11 @@ internal static class LimbDecalTextureTransfer
 		}
 	}
 
-	private static bool TryGetRendererTextures(out Dictionary<Renderer, RenderTexture> textures,
+	private static bool TryGetRendererTextures(out GameCollections.Dictionary<Renderer, RenderTexture> textures,
 		out string failure)
 	{
 		textures = null;
 		failure = null;
-		if (RendererTexturesField == null)
-		{
-			failure = "TextureDecalsPainter renderer-texture dictionary ABI was not found";
-			return false;
-		}
 		if (!Singleton<Effects>.Instantiated || Singleton<Effects>.Instance?.TexDecals == null)
 		{
 			failure = "EFT texture decal painter is unavailable";
@@ -190,8 +182,7 @@ internal static class LimbDecalTextureTransfer
 		}
 		try
 		{
-			textures = RendererTexturesField.GetValue(Singleton<Effects>.Instance.TexDecals) as
-				Dictionary<Renderer, RenderTexture>;
+			textures = Singleton<Effects>.Instance.TexDecals._renderers;
 			if (textures != null) return true;
 			failure = "EFT texture decal painter returned no renderer-texture dictionary";
 			return false;
@@ -203,11 +194,4 @@ internal static class LimbDecalTextureTransfer
 		}
 	}
 
-	private static FieldInfo ResolveRendererTexturesField()
-	{
-		Type expected = typeof(Dictionary<Renderer, RenderTexture>);
-		foreach (FieldInfo field in typeof(TextureDecalsPainter).GetFields(BindingFlags.Instance | BindingFlags.NonPublic))
-			if (field.FieldType == expected) return field;
-		return null;
-	}
 }

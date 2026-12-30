@@ -305,8 +305,8 @@ foreach ($needle in @('$zip = Join-Path $releaseRoot "$name-$version-$($props.Sp
 if ($fullPackage.Contains('[IO.Path]::GetTempPath()') -or $fullPackage.Contains('--artifacts-path')) {
 	$failures.Add("The full package build still redirects managed outputs through an extra temporary build directory.")
 }
-foreach ($needle in @('src/Rupture/bin/$Configuration/netstandard2.1/Rupture.dll',
-    'src/Rupture.PhysXBackend/bin/$Configuration/netstandard2.1/Rupture.PhysXBackend.dll')) {
+foreach ($needle in @('src/Rupture/bin/$Configuration/net10.0/Rupture.dll',
+    'src/Rupture.PhysXBackend/bin/$Configuration/net10.0/Rupture.PhysXBackend.dll')) {
     Require-Text $fullPackage $needle "The package omits a standard managed build output: $needle"
 }
 if ($fullPackage -match 'SourceArchive|payloadRoot|BundleLoader|VolumetricBloodFX') {

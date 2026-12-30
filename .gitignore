@@ -18,3 +18,4 @@ artifacts/
 /unity/**/UserSettings/
 /unity/**/Obj/
 .kata.local.toml
+.omp/

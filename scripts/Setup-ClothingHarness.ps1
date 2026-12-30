@@ -12,13 +12,13 @@ $repo = Split-Path $PSScriptRoot -Parent
 if (!$ProjectPath) { $ProjectPath = Join-Path $repo 'artifacts\ClothingHarnessUnity' }
 $ProjectPath = [IO.Path]::GetFullPath($ProjectPath)
 if (Test-Path (Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt')) {
-    if ((Get-Content (Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt') -Raw) -notmatch '2022\.3\.43f1') {
-        throw 'The harness requires Unity 2022.3.43f1.'
+    if ((Get-Content (Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt') -Raw) -notmatch '6000\.5\.7f1') {
+        throw 'The harness requires Unity 6000.5.7f1.'
     }
 } else {
     New-Item (Join-Path $ProjectPath 'ProjectSettings') -ItemType Directory -Force | Out-Null
     New-Item (Join-Path $ProjectPath 'Packages') -ItemType Directory -Force | Out-Null
-    Set-Content (Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+    Set-Content (Join-Path $ProjectPath 'ProjectSettings\ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
     Set-Content (Join-Path $ProjectPath 'Packages\manifest.json') '{"dependencies":{}}'
 }
 $packageManifestPath = Join-Path $ProjectPath 'Packages\manifest.json'
@@ -65,6 +65,8 @@ $stamp = foreach ($relative in $paths) {
     $source = Join-Path $repo $relative
     $target = Join-Path $destination ('Shared\' + [IO.Path]::GetFileName($source))
     $code = [IO.File]::ReadAllText($source)
+    # The editor runs these on Mono, where the engine takes managed arrays.
+    $code = $code -replace '(?m)^using Il2CppInterop\.[\w.]+;\r?\n', '' -replace 'new Il2CppStructArray<Vector3>\((\w+)\)', 'new Vector3[$1]' -replace '\.GetInstanceID\(\)', '.GetEntityId().GetHashCode()'
     if ($code -match '(?m)^namespace ([\w.]+);\r?$') {
         $code = [regex]::Replace($code, '(?m)^namespace ([\w.]+);\r?$', 'namespace $1 {') + "`n}`n"
     }
@@ -83,4 +85,4 @@ if ($ExtractFixtures) {
     } finally { $env:PYTHONPATH = $oldPythonPath }
 }
 Write-Output "Harness ready: $ProjectPath"
-Write-Output 'Open with Unity 2022.3.43f1, then Tools > Rupture > Clothing Cutter Harness.'
+Write-Output 'Open with Unity 6000.5.7f1, then Tools > Rupture > Clothing Cutter Harness.'

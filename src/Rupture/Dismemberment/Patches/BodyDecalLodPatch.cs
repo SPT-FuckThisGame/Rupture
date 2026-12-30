@@ -1,69 +1,86 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
-using HarmonyLib;
-using UnityEngine;
-using UnityEngine.Rendering;
 using Rupture.Dismemberment.Classes.Limbs;
+using Rupture.Hooks;
+using SPTushonka.Reflection.Patching;
+using UnityEngine;
 
 namespace Rupture.Dismemberment.Patches;
 
-internal static class BodyDecalLodPatch
+/// <summary>Lets EFT's painter paint body meshes that are culled at the moment of the hit.</summary>
+internal sealed class BodyDecalEligibilityPatch : RupturePatch
 {
-    private static readonly Harmony Patches = new Harmony("com.rootdarkarchon.rupture.bodydecals");
-    private static MethodInfo Eligibility => typeof(TextureDecalsPainter).GetMethods()
-        .Single(m => m.ReturnType == typeof(bool) && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == typeof(Renderer));
-    private static readonly MethodInfo NativeDraw = typeof(CommandBuffer).GetMethod(nameof(CommandBuffer.DrawRenderer),
-        new[] { typeof(Renderer), typeof(Material) });
+    private static readonly HookProbe Probe = new HookProbe(nameof(BodyDecalEligibilityPatch));
 
-    internal static void Install()
+    protected override MethodBase GetTargetMethod() =>
+        Target(typeof(TextureDecalsPainter), nameof(TextureDecalsPainter.IsCorrectRenderer), typeof(Renderer));
+
+    [PatchPrefix]
+    private static bool Prefix(Renderer objRenderer, ref bool __result)
     {
+        Probe.Hit();
         try
         {
-            var draw = typeof(TextureDecalsPainter).GetMethod(nameof(TextureDecalsPainter.DrawDecal), new[] { typeof(Renderer) });
-            // Resolve admission first, then validate/install the draw hook before
-            // admitting hidden LODs. A failure removes both hooks.
-            MethodInfo eligibility = Eligibility;
-            Patches.Patch(draw, prefix: new HarmonyMethod(typeof(BodyDecalLodPatch), nameof(AdmitDraw)),
-                transpiler: new HarmonyMethod(typeof(BodyDecalLodPatch), nameof(Rewrite)));
-            Patches.Patch(eligibility, prefix: new HarmonyMethod(typeof(BodyDecalLodPatch), nameof(AdmitHiddenSkin)));
-            BodyDecalRendering.ReportFailure = message => RupturePlugin.Log.LogWarning(message);
+            if (objRenderer == null) { __result = false; return false; }
+            if (!(objRenderer is SkinnedMeshRenderer) || objRenderer.isVisible) return true;
+            __result = BodyDecalRendering.CanPaint(objRenderer);
+            return false;
         }
         catch (Exception exception)
         {
-            Patches.UnpatchSelf();
-            RupturePlugin.Log.InitializationWarning("Body decal LOD integration unavailable; EFT painter retained: " + exception.Message);
+            Probe.Fail(exception);
+            return true;
         }
     }
+}
 
-    private static bool AdmitHiddenSkin(Renderer objRenderer, ref bool __result)
+/// <summary>
+/// Paints an off-screen skinned mesh from a baked pose. The draw call inside EFT's method cannot be replaced on its own,
+/// so for those meshes this is EFT's whole <c>TextureDecalsPainter.DrawDecal(Renderer)</c> with that one call changed;
+/// re-check it against the game after updates.
+/// </summary>
+internal sealed class BodyDecalDrawPatch : RupturePatch
+{
+    private static readonly HookProbe Probe = new HookProbe(nameof(BodyDecalDrawPatch));
+    private static readonly int DecalsTexture = Shader.PropertyToID("_DecalsTex");
+    private static readonly int DecalPower = Shader.PropertyToID("_DecalPower");
+    private static readonly int ObjectDecalTexture = Shader.PropertyToID("_ObjectDecalTexture");
+
+    protected override MethodBase GetTargetMethod() =>
+        Target(typeof(TextureDecalsPainter), nameof(TextureDecalsPainter.DrawDecal), typeof(Renderer));
+
+    [PatchPrefix]
+    private static bool Prefix(TextureDecalsPainter __instance, Renderer objRenderer)
     {
-        if (objRenderer == null) { __result = false; return false; }
-        if (!(objRenderer is SkinnedMeshRenderer) || objRenderer.isVisible) return true;
-        __result = BodyDecalRendering.CanPaint(objRenderer);
-        return false;
-    }
-
-    // Update removes the queued item after DrawDecal returns. Guard before EFT
-    // accesses materials, including renderers with no previous decal texture.
-    private static bool AdmitDraw(Renderer __0) => BodyDecalRendering.IsAlive(__0);
-
-    internal static IEnumerable<CodeInstruction> Rewrite(IEnumerable<CodeInstruction> instructions)
-    {
-        var result = instructions.ToList();
-        var matches = result.Where(i => i.Calls(NativeDraw)).ToArray();
-        if (matches.Length != 1) throw new InvalidOperationException("Expected exactly one native character decal draw call.");
-        matches[0].opcode = OpCodes.Call;
-        matches[0].operand = typeof(BodyDecalRendering).GetMethod(nameof(BodyDecalRendering.DrawRenderer), BindingFlags.Static | BindingFlags.NonPublic);
-        return result;
-    }
-
-    internal static void Shutdown()
-    {
-        Patches.UnpatchSelf();
-        BodyDecalRendering.Reset();
-        BodyDecalRendering.ReportFailure = null;
+        Probe.Hit();
+        try
+        {
+            if (!BodyDecalRendering.IsAlive(objRenderer)) return false;
+            if (!(objRenderer is SkinnedMeshRenderer skin) || skin.isVisible || skin.sharedMesh == null) return true;
+            var renderers = __instance._renderers;
+            if (!renderers.TryGetValue(objRenderer, out RenderTexture texture))
+            {
+                texture = __instance._texturesPool.Withdraw();
+                Material material = objRenderer.material;
+                material.SetTexture(DecalsTexture, texture);
+                material.SetFloat(DecalPower, 1f);
+                renderers.Add(objRenderer, texture);
+            }
+            var buffer = __instance._buffer;
+            buffer.Clear();
+            buffer.SetRenderTarget(__instance._renderTargetTex);
+            buffer.ClearRenderTarget(true, true, new Color(0f, 0f, 0f, 0f));
+            BodyDecalRendering.DrawRenderer(buffer, objRenderer, __instance._drawInterceptionMaterial);
+            __instance._screenToTexMaterial.SetTexture(ObjectDecalTexture, texture);
+            buffer.Blit(__instance._renderTargetTex, __instance._tmpTex, __instance._screenToTexMaterial);
+            buffer.Blit(__instance._tmpTex, texture);
+            Graphics.ExecuteCommandBuffer(buffer);
+            return false;
+        }
+        catch (Exception exception)
+        {
+            Probe.Fail(exception);
+            return true;
+        }
     }
 }

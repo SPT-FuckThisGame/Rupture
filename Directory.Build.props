@@ -1,22 +1,35 @@
 <Project>
-  <!-- Identity source for the plugin, the generated PluginInfo.g.cs (Directory.Build.targets) and scripts/Build.ps1. -->
+  <!-- Single identity source for this repository. Everything below is consumed by the csprojs, the
+       generated PluginInfo.g.cs (Directory.Build.targets) and scripts/*.ps1. -->
   <PropertyGroup>
     <ModName>Rupture</ModName>
     <PluginName>Rupture</PluginName>
+    <HasClient>true</HasClient>
+    <HasServer>false</HasServer>
     <PluginGuid>com.rootdarkarchon.rupture</PluginGuid>
-    <Version>1.8.0</Version>
-    <SptLabel>SPT4.1</SptLabel>
+    <Version>2.0.0</Version>
+    <SptLabel>SPT5.0</SptLabel>
+    <Authors>rootdarkarchon</Authors>
+    <Company>$(Authors)</Company>
+    <Product>$(PluginName)</Product>
+    <Copyright>Copyright (c) 2026 $(Authors)</Copyright>
     <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Deterministic>True</Deterministic>
     <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\bin\**;$(MSBuildThisFileDirectory)artifacts\**</DefaultItemExcludes>
-
-    <!-- The SPT install comes from TARKOV_SPT_INSTALL; override only with -p:SptInstallPath=... -->
-    <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(TARKOV_SPT_INSTALL)</SptInstallPath>
-    <GameManagedPath>$(SptInstallPath)\EscapeFromTarkov_Data\Managed</GameManagedPath>
-    <BepInExCorePath>$(SptInstallPath)\BepInEx\core</BepInExCorePath>
-    <FikaPluginPath Condition="'$(FikaPluginPath)' == ''">$(SptInstallPath)\BepInEx\plugins\Fika</FikaPluginPath>
-    <SptPluginPath>$(SptInstallPath)\BepInEx\plugins\spt</SptPluginPath>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <!-- Exact package versions matching the SPT install. This is the only place they are written;
+       the build fails with instructions when they differ from the install. -->
+  <PropertyGroup>
+    <BepInExVersion>6.0.0-be.106</BepInExVersion>
+    <GameLibsVersion>1.3.5.1-48982.8</GameLibsVersion>
+    <SptModulesVersion>5.0.1</SptModulesVersion>
+  </PropertyGroup>
+  <!-- The SPT install comes from TARKOV_SPT5_INSTALL; override only with -p:SptInstallPath=...
+       -p:SptUseLocalRefs=true compiles against the install's own assemblies instead of the packages. -->
+  <PropertyGroup>
+    <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(TARKOV_SPT5_INSTALL)</SptInstallPath>
   </PropertyGroup>
 </Project>

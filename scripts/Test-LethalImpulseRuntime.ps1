@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe',
     [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL)
 $ErrorActionPreference = 'Stop'
 if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
@@ -14,7 +14,7 @@ if (!(Test-Path -LiteralPath $legacyBridge) -and (Test-Path -LiteralPath $instal
 foreach ($directory in @('Assets/Impulse','Assets/Plugins/x86_64','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}'
 foreach ($source in @('src/Rupture/Ragdolls/Classes/LethalImpulseExperiment.cs',
     'src/Rupture/Ragdolls/Classes/LethalImpulsePolicy.cs','src/Rupture/Ragdolls/Classes/PhysicsMath.cs',

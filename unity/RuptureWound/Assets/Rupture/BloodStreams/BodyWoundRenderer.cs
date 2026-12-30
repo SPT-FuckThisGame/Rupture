@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -129,7 +128,7 @@ internal sealed class BodyWoundMesh : IDisposable
 
     internal BodyWoundMesh(Mesh mesh)
     {
-        if (!Supports(mesh)) throw new ArgumentException("The mesh cannot carry wounds.", nameof(mesh));
+        if (!Supports(mesh) || !mesh.isReadable) throw new ArgumentException("The mesh cannot carry wounds.", nameof(mesh));
         Positions = mesh.vertices;
         Normals = mesh.normals;
         SubmeshTriangleBase = new int[mesh.subMeshCount];
@@ -152,19 +151,76 @@ internal sealed class BodyWoundMesh : IDisposable
             FirstWeight = Array.Empty<int>();
             return;
         }
-        Weights = mesh.GetAllBoneWeights().ToArray();
+        // Unity's variable-length bone weights are not in the game's engine, so a vertex has at most four.
+        BoneWeight[] packed = mesh.boneWeights;
+        var weights = new List<BoneWeight1>(packed.Length * 2);
         FirstWeight = new int[Positions.Length + 1];
-        NativeArray<byte> counts = mesh.GetBonesPerVertex();
-        for (int vertex = 0; vertex < counts.Length; vertex++) FirstWeight[vertex + 1] = FirstWeight[vertex] + counts[vertex];
+        for (int vertex = 0; vertex < packed.Length; vertex++)
+        {
+            BoneWeight weight = packed[vertex];
+            AddWeight(weights, weight.boneIndex0, weight.weight0);
+            AddWeight(weights, weight.boneIndex1, weight.weight1);
+            AddWeight(weights, weight.boneIndex2, weight.weight2);
+            AddWeight(weights, weight.boneIndex3, weight.weight3);
+            FirstWeight[vertex + 1] = weights.Count;
+        }
+        Weights = weights.ToArray();
+    }
+
+    /// <summary>From the stored data of a mesh that is not readable. Any thread.</summary>
+    internal BodyWoundMesh(BodyWoundMeshSource source, Matrix4x4[] bindposes)
+    {
+        Positions = new Vector3[source.VertexCount];
+        Normals = new Vector3[source.VertexCount];
+        for (int vertex = 0; vertex < Positions.Length; vertex++)
+        {
+            Positions[vertex] = ReadVector(source, source.Position, vertex);
+            // Packed normals are not quite unit length.
+            Normals[vertex] = ReadVector(source, source.Normal, vertex).normalized;
+        }
+        Triangles = source.ReadTriangles(out SubmeshTriangleBase);
+        Bindposes = bindposes;
+        if (Bindposes.Length == 0)
+        {
+            Weights = Array.Empty<BoneWeight1>();
+            FirstWeight = Array.Empty<int>();
+            return;
+        }
+        var weights = new List<BoneWeight1>(Positions.Length * 2);
+        FirstWeight = new int[Positions.Length + 1];
+        for (int vertex = 0; vertex < Positions.Length; vertex++)
+        {
+            for (int i = 0; i < source.Weight.Dimension; i++)
+            {
+                float weight = source.ReadReal(source.Weight, vertex, i);
+                if (!(weight > 0f)) continue;
+                int bone = source.ReadBone(vertex, i);
+                if (bone >= Bindposes.Length) throw new InvalidOperationException("bone " + bone + " is outside the mesh's " + Bindposes.Length + " bind poses");
+                // Stored in the order the modeller left them.
+                int at = weights.Count;
+                while (at > FirstWeight[vertex] && weights[at - 1].weight < weight) at--;
+                weights.Insert(at, new BoneWeight1 { boneIndex = bone, weight = weight });
+            }
+            FirstWeight[vertex + 1] = weights.Count;
+        }
+        Weights = weights.ToArray();
+    }
+
+    private static Vector3 ReadVector(BodyWoundMeshSource source, in BodyWoundMeshSource.Channel channel, int vertex) =>
+        new Vector3(source.ReadReal(channel, vertex, 0), source.ReadReal(channel, vertex, 1), source.ReadReal(channel, vertex, 2));
+
+    private static void AddWeight(List<BoneWeight1> weights, int bone, float weight)
+    {
+        if (weight > 0f) weights.Add(new BoneWeight1 { boneIndex = bone, weight = weight });
     }
 
     /// <summary>The bone that carries most of the vertex.</summary>
     internal int DominantBone(int vertex) => FirstWeight[vertex] < FirstWeight[vertex + 1] ? Weights[FirstWeight[vertex]].boneIndex : 0;
 
-    /// <summary>Whether wounds can be found and drawn on the mesh: readable, triangles only, one normal per vertex.</summary>
+    /// <summary>Whether wounds can be drawn on the mesh: triangles only, one normal per vertex. An unreadable one needs its stored data.</summary>
     internal static bool Supports(Mesh mesh)
     {
-        if (mesh == null || !mesh.isReadable || mesh.vertexCount == 0 || !mesh.HasVertexAttribute(VertexAttribute.Normal)) return false;
+        if (mesh == null || mesh.vertexCount == 0 || !mesh.HasVertexAttribute(VertexAttribute.Normal)) return false;
         for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
             if (mesh.GetTopology(submesh) != MeshTopology.Triangles) return false;
         return true;

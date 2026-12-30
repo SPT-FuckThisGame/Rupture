@@ -17,7 +17,7 @@ py -m pip install --target artifacts/clothing-python UnityPy==1.25.3
     -PythonDependencyPath (Resolve-Path artifacts/clothing-python)
 ```
 
-Open `artifacts/ClothingHarnessUnity` with **Unity 2022.3.43f1**, then choose
+Open `artifacts/ClothingHarnessUnity` with **Unity 6000.5.7f1**, then choose
 **Tools > Rupture > Clothing Cutter Harness**. The initial fixture path
 is filled automatically. **Run catalog** creates and cuts every catalog entry.
 
@@ -165,8 +165,8 @@ Each cut also verifies that the original mesh vertices/indices stayed unchanged.
 Fixture extraction reads the installed inputs. The runtime readability loader is
 separate; see [clothing bundle preparation](../../docs/ARCHITECTURE.md#clothing-bundle-preparation).
 Run `scripts/Test-ClothingLoader.ps1 -SptInstallPath <game>` for that loader's
-production discovery/rewrite, Unity hook and installed-ABI checks. These use
-boundary doubles and do not establish full-mod-set live startup behavior.
+production discovery/rewrite checks against the installed data. They do not
+establish full-mod-set live startup behavior.
 Readability is necessary but does not guarantee an acceptable cut.
 
 `ClothingHarnessRuns/<run>/` contains:
@@ -185,7 +185,7 @@ capture, the editor uses a separate capture session per renderer/case, so raid
 quotas and seed deduplication cannot suppress a diagnostic.
 
 ```powershell
-& 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe' `
+& 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe' `
     -batchmode -nographics `
     -projectPath "$PWD/artifacts/ClothingHarnessUnity" `
     -executeMethod Rupture.ClothingHarness.ClothingHarnessWindow.RunBatch `

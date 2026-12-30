@@ -170,6 +170,15 @@ namespace Rupture.Clothing
         internal AssetTypeValueField Read(AssetsFileInstance file, AssetFileInfo info) =>
             Template(file, info).MakeValue(file.file.Reader, info.GetAbsoluteByteOffset(file.file), _manager.GetRefTypeManager(file));
 
+        /// <summary>Reads only the name, which every named object starts with.</summary>
+        internal string ReadName(AssetsFileInstance file, AssetFileInfo info)
+        {
+            var first = Template(file, info).Children[0];
+            if (first.Name != "m_Name") throw new InvalidDataException("object does not start with its name");
+            file.file.Reader.Position = info.GetAbsoluteByteOffset(file.file);
+            return first.MakeValue(file.file.Reader).AsString;
+        }
+
         /// <summary>
         /// Reads the start of a serialized mesh up to <c>m_IsReadable</c>, so its vertex and index data never become arrays.
         /// </summary>
@@ -195,12 +204,12 @@ namespace Rupture.Clothing
         internal AssetTypeTemplateField Template(AssetsFileInstance file, AssetFileInfo info)
         {
             var type = file.file.Metadata.TypeTreeEnabled
-                ? file.file.Metadata.FindTypeTreeTypeByID(info.TypeId, file.file.GetScriptIndex(info)) : null;
+                ? file.file.Metadata.FindTypeTreeTypeByID(info.TypeId, info.GetScriptIndex(file.file)) : null;
             if (type == null || type.Nodes.Count == 0) throw new InvalidDataException("clothing object has no type tree");
             if (!_templates.TryGetValue(type, out var template))
             {
                 int index = 0;
-                _templates.Add(type, template = Build(type, type.StringBuffer, ref index));
+                _templates.Add(type, template = Build(type, type.StringBufferBytes, ref index));
             }
             return template;
         }
@@ -208,7 +217,7 @@ namespace Rupture.Clothing
         /// <summary>
         /// Same result as <see cref="AssetTypeTemplateField.FromTypeTree"/>. Leaves <paramref name="index"/> behind the node's last descendant.
         /// </summary>
-        private static AssetTypeTemplateField Build(TypeTreeType type, string names, ref int index)
+        private static AssetTypeTemplateField Build(TypeTreeType type, byte[] names, ref int index)
         {
             var node = type.Nodes[index++];
             var field = new AssetTypeTemplateField { Name = node.GetNameString(names), Type = node.GetTypeString(names) };
@@ -324,6 +333,11 @@ namespace Rupture.Clothing
                         variants.Add(Resolve(skin.Item1, data[variant]));
                 return SkinRenderer(skin.Item1, data["_skin"], variants, depth + 1);
             }
+            // A head wears FaceCover instead of Base under some headgear.
+            if (!data["Skin"].IsDummy && !data["Data"].IsDummy)
+                foreach (string variant in new[] { "Base", "FaceCover" })
+                    if (!data["Data"][variant].IsDummy && data["Data"][variant]["m_PathID"].AsLong != 0)
+                        variants.Add(Resolve(skin.Item1, data["Data"][variant]));
             if (!data["Skin"].IsDummy) return SkinRenderer(skin.Item1, data["Skin"], variants, depth + 1);
             throw new InvalidDataException("unsupported LoddedSkin entry");
         }

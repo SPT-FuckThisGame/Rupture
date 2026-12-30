@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
-using BepInEx.Bootstrap;
+using BepInEx.Unity.IL2CPP;
 
 namespace Rupture;
 
@@ -11,7 +11,7 @@ internal static class MultiplayerRuntime
 
     internal static void Initialize()
     {
-        if (!Chainloader.PluginInfos.ContainsKey("com.fika.core"))
+        if (!IL2CPPChainloader.Instance.Plugins.ContainsKey("com.fika.core"))
         {
             RupturePlugin.Log.Initialization("Rupture running standalone; Fika is not loaded.");
             return;
@@ -21,6 +21,7 @@ internal static class MultiplayerRuntime
         try
         {
             string path = Path.Combine(Path.GetDirectoryName(typeof(RupturePlugin).Assembly.Location), "Rupture.Fika.dll");
+            if (!File.Exists(path)) throw new FileNotFoundException("This Rupture build has no Fika support yet. Remove Rupture or Fika.", path);
             Assembly assembly = Assembly.LoadFrom(path);
             if (assembly.GetName().Version != typeof(RupturePlugin).Assembly.GetName().Version)
                 throw new InvalidOperationException("Rupture.Fika.dll must match the installed Rupture version.");

@@ -122,7 +122,7 @@ public static class ReliabilityRuntimeTests
 		{
 			var owner = new GameObject("corpse");
 			var detached = new GameObject("detached or restored native gib");
-			int id = owner.GetInstanceID(); object current = new object(); retained[id] = current;
+			int id = owner.GetEntityId().GetHashCode(); object current = new object(); retained[id] = current;
 			ObjectLifetime.Bind(owner, "state", () => throw new Exception("obsolete callback must be replaced"));
 			ObjectLifetime.Bind(owner, "state", () => { if (ReferenceEquals(retained[id], current)) retained.Remove(id); });
 			ObjectLifetime.Bind(owner, "gib", () => UnityEngine.Object.DestroyImmediate(detached));

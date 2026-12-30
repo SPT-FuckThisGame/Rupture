@@ -51,8 +51,8 @@ public static class ClothingSoakFrameBenchmark
             AssetBundle.LoadFromFile(Path.Combine(game,"EscapeFromTarkov_Data/StreamingAssets/Windows/assets/systems/effects/particlesystems/effects.bundle")).LoadAllAssets();
             Texture2D blood=null;foreach(var t in Resources.FindObjectsOfTypeAll<Texture2D>())if(t.name=="blood1")blood=t;
             if(blood==null||TextureDecalsPainter.Compositor==null)throw new Exception("Native resources missing");
-            Comfort.Common.Singleton<Systems.Effects.Effects>.Instance=new Systems.Effects.Effects();
-            Comfort.Common.Singleton<Systems.Effects.Effects>.Instance.TexDecals.Blood=blood;
+            Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance=new Il2CppSystems.Effects.Effects();
+            Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance.TexDecals.Blood=blood;
             _material=new Material(Shader.Find("Hidden/Rupture_Test_Decal"));
             _camera=new GameObject("GPU query frame camera").AddComponent<Camera>();_camera.enabled=false;_camera.cullingMask=0;
             _camera.targetTexture=new RenderTexture(16,16,0);_camera.targetTexture.Create();

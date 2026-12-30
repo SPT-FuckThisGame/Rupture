@@ -7,13 +7,15 @@ using Mono.Cecil;
 internal static class CorpseDragAbiTests
 {
 	private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-	internal static void Run(Assembly core)
+	/// <param name="core">The built plugin, for the public ABI and the wiring.</param>
+	/// <param name="linked">The same facade source compiled against managed Unity, for the input buffer's vector math.</param>
+	internal static void Run(Assembly core, Assembly linked)
 	{
 		Type facade = core.GetType("Rupture.Integration.CorpseDragV1", true);
-		Type begin = core.GetType("Rupture.Integration.DragBegin", true);
-		Type frame = core.GetType("Rupture.Integration.DragFrame", true);
-		Type acceleration = core.GetType("Rupture.Integration.DragAcceleration", true);
-		Type buffer = core.GetType("Rupture.Integration.DragInputBuffer", true);
+		Type begin = linked.GetType("Rupture.Integration.DragBegin", true);
+		Type frame = linked.GetType("Rupture.Integration.DragFrame", true);
+		Type acceleration = linked.GetType("Rupture.Integration.DragAcceleration", true);
+		Type buffer = linked.GetType("Rupture.Integration.DragInputBuffer", true);
 		object input = Activator.CreateInstance(buffer, true);
 		void Check(bool condition, string label)
 		{
@@ -25,7 +27,7 @@ internal static class CorpseDragAbiTests
 			Check(facade.GetMethod(expected.Item1)?.GetParameters().Length == expected.Item2, "entry point " + expected.Item1);
 		Check(facade.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name != "get_AbiVersion").Count() == 5, "facade exposes no backend handles or extra control operations");
 		Check(facade.GetMethod("Read").GetParameters()[0].ParameterType == typeof(ulong), "opaque token is ulong");
-		Check(core.GetType("Rupture.Integration.DragBodyView", true).GetField("NativeTransform")?.FieldType == typeof(Transform),
+		Check(core.GetType("Rupture.Integration.DragBodyView", true).GetField("NativeTransform")?.FieldType.FullName == typeof(Transform).FullName,
 			"bone identity survives native rigidbody cleanup");
 		Check(core.GetType("Rupture.Integration.DragView", true).GetField("SimulationDeltaTime")?.FieldType == typeof(float), "completed step duration is available for consumer damping");
 		foreach (string typeName in new[] { "CorpseControlInfo", "DragBegin", "DragView", "DragBodyView", "DragFrame", "DragAcceleration" })

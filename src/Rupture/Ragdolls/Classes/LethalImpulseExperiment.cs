@@ -91,7 +91,7 @@ internal static class LethalImpulseExperiment
         record.Clear();
         RecordPool.Push(record);
     }
-    private static bool _enabled, _physical, _replaying;
+    private static bool _enabled, _physical;
     private static LethalImpulseSource _source;
     internal static bool Enabled => _enabled || RuptureConfiguration.CorrectedLethalImpulse?.Value == true || Records.Count != 0;
     internal static bool ProductionAuthorityAllowed
@@ -168,7 +168,7 @@ internal static class LethalImpulseExperiment
         // OnDead is the terminal boundary. A second notification must not replace
         // a held transaction or turn a delayed packet into a new death experiment.
         foreach (Record existing in Records)
-            if (ReferenceEquals(existing.Player, player) && Time.realtimeSinceStartup - existing.CreatedAt < Lifetime)
+            if (existing.Player == player && Time.realtimeSinceStartup - existing.CreatedAt < Lifetime)
             {
                 // Fika's authoritative lethal sample can arrive after native corpse
                 // construction. It enriches evidence; a failed transaction stays failed.
@@ -224,7 +224,7 @@ internal static class LethalImpulseExperiment
     private static Record Find(CorpseRagdoll ragdoll)
     {
         if (!Enabled || ragdoll == null) return null;
-        foreach (Record record in Records) if (ReferenceEquals(record.Ragdoll, ragdoll)) return record;
+        foreach (Record record in Records) if (record.Ragdoll?.Pointer == ragdoll.Pointer) return record;
         return null;
     }
 
@@ -251,7 +251,7 @@ internal static class LethalImpulseExperiment
             if (!record.Production && record.Player != null && record.Player.gameObject == corpse.gameObject && record.Profile == corpse.PlayerProfileID &&
                 record.Projectile != 0 && record.ContactShot != null && record.ShotInstance != 0 &&
                 record.Policy.Source == LethalImpulseSource.RuptureOnly && record.Policy.Physical && !record.Policy.Fallback &&
-                (record.Ragdoll == null || ReferenceEquals(record.Ragdoll, ragdoll)) && Time.realtimeSinceStartup - record.CreatedAt < 4f)
+                (record.Ragdoll == null || record.Ragdoll.Pointer == ragdoll.Pointer) && Time.realtimeSinceStartup - record.CreatedAt < 4f)
                 return record;
         return null;
     }
@@ -259,7 +259,7 @@ internal static class LethalImpulseExperiment
     private static bool Finite(Vector3 v) => !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
         !float.IsNaN(v.y) && !float.IsInfinity(v.y) && !float.IsNaN(v.z) && !float.IsInfinity(v.z);
     private static string BodyMotion(Rigidbody body) => body == null ? "body=destroyed-or-unavailable" :
-        $"body={body.name}, mass={body.mass:F3}, velocity={body.velocity:F4}, angular={body.angularVelocity:F4}";
+        $"body={body.name}, mass={body.mass:F3}, velocity={body.linearVelocity:F4}, angular={body.angularVelocity:F4}";
     private static bool SameHit(Record record, Vector3 point, Vector3 direction) =>
         record.Projectile != 0 && Finite(point) && Finite(direction) && Finite(record.Point) && Finite(record.Direction) &&
         (record.Point - point).sqrMagnitude <= 0.0004f && record.Direction.sqrMagnitude > 0.0001f &&
@@ -310,11 +310,11 @@ internal static class LethalImpulseExperiment
         }
     }
 
-    // Called at the stock Rigidbody overload, after EFT consumes _hasImpulse,
+    // Called before EFT applies its stored corpse impulse,
     // before AddForceAtPosition can submit any native or external force.
     internal static bool BeforeStock(CorpseRagdoll ragdoll, Rigidbody body, Vector3 direction, Vector3 point, float thrust, out Record record)
     {
-        record = _replaying ? null : Find(ragdoll);
+        record = Find(ragdoll);
         if (record == null) return true;
         if (record.StockSeen)
         { Release(record, "repeated-stock-call"); Event(record, "stock-unmatched", "repeated call left unchanged"); record = null; return true; }
@@ -347,14 +347,14 @@ internal static class LethalImpulseExperiment
     {
         Record contact = corpse != null ? Find(corpse.Ragdoll) : null;
         bool captured = contact != null && contact.Policy.Source != LethalImpulseSource.Baseline && !contact.Policy.Fallback &&
-            contact.Projectile == projectile && contact.ShotInstance == instance && instance != 0 && ReferenceEquals(contact.ContactShot, shot);
+            contact.Projectile == projectile && contact.ShotInstance == instance && instance != 0 && contact.ContactShot?.Pointer == shot?.Pointer;
         if (!captured && contact?.ContactShot != null && contact.Policy.Source != LethalImpulseSource.Baseline &&
             !contact.Policy.Fallback && contact.Projectile == projectile)
         {
             // Do not fall back to geometric matching after a stronger binding
             // exists: a pooled lifetime or another continuation may share it.
             if (Tracing) Event(contact, "completed-unmatched", $"projectile={projectile:X16}, instance={instance}, expectedInstance={contact.ShotInstance}; tracked lethal contact belongs to another completion");
-            if (ReferenceEquals(contact.ContactShot, shot)) Release(contact, "tracked-shot-instance-mismatch");
+            if (contact.ContactShot.Pointer == shot?.Pointer) Release(contact, "tracked-shot-instance-mismatch");
             handled = false; return null;
         }
         return Complete(corpse, collider, body, projectile, impulse, point, mass, speed, multiplier, out handled, captured ? contact : null);
@@ -521,10 +521,12 @@ internal static class LethalImpulseExperiment
         {
             if (record.StockBody != null)
             {
-                _replaying = true;
-                try { record.Ragdoll.ApplyImpulse(record.StockBody, record.StockImpulse, record.StockPoint, 1f); }
+                try
+                {
+                    record.StockBody.AddForceAtPosition(record.StockImpulse, record.StockPoint, ForceMode.Impulse);
+                    Patches.CorpseImpulsePatch.Forward(record.StockBody, record.StockImpulse, record.StockPoint);
+                }
                 catch (Exception exception) { Lost(record, "stock replay threw: " + exception.GetType().Name); }
-                finally { _replaying = false; }
                 ObserveSubmission(record, true);
             }
             else Lost(record, "stock target destroyed");
@@ -577,8 +579,8 @@ internal static class LethalImpulseExperiment
         {
             record.StockStepObserved = record.StockNativePending && record.StockBody != null && !record.StockBody.isKinematic;
             record.RuptureStepObserved = record.RuptureNativePending && record.RuptureBody != null && !record.RuptureBody.isKinematic;
-            if (record.StockStepObserved) { record.StockBeforeVelocity = record.StockBody.velocity; record.StockBeforeAngular = record.StockBody.angularVelocity; }
-            if (record.RuptureStepObserved) { record.RuptureBeforeVelocity = record.RuptureBody.velocity; record.RuptureBeforeAngular = record.RuptureBody.angularVelocity; }
+            if (record.StockStepObserved) { record.StockBeforeVelocity = record.StockBody.linearVelocity; record.StockBeforeAngular = record.StockBody.angularVelocity; }
+            if (record.RuptureStepObserved) { record.RuptureBeforeVelocity = record.RuptureBody.linearVelocity; record.RuptureBeforeAngular = record.RuptureBody.angularVelocity; }
         }
     }
     internal static void AfterNativeStep(bool completed)

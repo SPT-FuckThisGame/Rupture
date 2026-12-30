@@ -145,6 +145,8 @@ internal static partial class ShadowRagdollWorld
 	{
 		internal EFT.Interactive.CorpseRagdoll Ragdoll;
 		internal int EarliestFrame;
+		/// <summary>Game time of the native start.</summary>
+		internal float StartedAt;
 		/// <summary>Realtime when the build first waited on its environment prefetch; zero while it has not waited.</summary>
 		internal float PrefetchWaitStartedAt;
 		/// <summary>The native rigidbody the build tracks when the ragdoll holds no weapon (see <see cref="TryGetBuildCorridor"/>); resolved on first use.</summary>
@@ -195,6 +197,8 @@ internal static partial class ShadowRagdollWorld
 	{
 		internal GameObject Root;
 		internal readonly List<Rigidbody> Bodies = new List<Rigidbody>();
+		/// <summary>The transforms of <see cref="Bodies"/>, index for index, held because presentation writes them every frame.</summary>
+		internal readonly List<Transform> BodyTransforms = new List<Transform>();
 		internal readonly List<IShadowBodyProxy> SimulationBodies = new List<IShadowBodyProxy>();
 		/// <summary>External joints between the effect's own bodies (a gib's knee/elbow); destroyed before those bodies.</summary>
 		internal readonly List<IExternalPhysicsJoint> Joints = new List<IExternalPhysicsJoint>();
@@ -259,6 +263,7 @@ internal static partial class ShadowRagdollWorld
 	private sealed class ShadowRig
 	{
 		internal int JointDiagnosticSamples;
+		internal bool TornReported;
 		internal float NextJointDiagnosticAt;
 		internal EFT.Interactive.CorpseRagdoll NativeRagdoll;
 		internal Corpse Corpse;
@@ -335,6 +340,10 @@ internal static partial class ShadowRagdollWorld
 		internal readonly List<Transform> RemovedRoots = new List<Transform>();
 	}
 
+	/// <summary>How long after the start a native body's own speed is still mostly the solver's correction of the starting pose.</summary>
+	private const float NativeStartSeconds = 0.1f;
+	/// <summary>A pull at the joints this small closes without a visible kick, so the native pose is used as it is.</summary>
+	private const float NativeJointGapTolerance = 0.003f;
 	private static readonly List<PendingBuild> PendingBuilds = new List<PendingBuild>();
 	private static readonly List<PendingDetachedEffect> PendingDetachedEffects = new List<PendingDetachedEffect>();
 	private static readonly List<PendingLocalGibActor> PendingLocalGibActors = new List<PendingLocalGibActor>();
@@ -553,7 +562,7 @@ internal static partial class ShadowRagdollWorld
 		}
 		for (int index = 0; index < PendingBuilds.Count; index++)
 		{
-			if (ReferenceEquals(PendingBuilds[index].Ragdoll, ragdoll))
+			if (PendingBuilds[index].Ragdoll == ragdoll)
 			{
 				return;
 			}
@@ -562,7 +571,8 @@ internal static partial class ShadowRagdollWorld
 		PendingBuilds.Add(new PendingBuild
 		{
 			Ragdoll = ragdoll,
-			EarliestFrame = Time.frameCount + 1
+			EarliestFrame = Time.frameCount + 1,
+			StartedAt = Time.time
 		});
 	}
 
@@ -1018,7 +1028,7 @@ internal static partial class ShadowRagdollWorld
 			IShadowBodyProxy simulation = detached.SimulationBodies[index];
 			if (native == null || simulation == null || simulation.UnityBody != null ||
 				(dynamicOnly && simulation.isKinematic)) continue;
-			ReassertVisiblePose(simulation, native.transform, ref correctedBodies,
+			ReassertVisiblePose(simulation, detached.BodyTransforms[index], ref correctedBodies,
 				ref maximumPositionError, ref maximumAngleError);
 		}
 	}
@@ -1109,6 +1119,7 @@ internal static partial class ShadowRagdollWorld
 		ResetHandoffLeases();
 		_resetLocalSimulation?.Invoke();
 		_weaponColliderAudits = 0;
+		_tornReports = 0;
 		PendingBuilds.Clear();
 		CancelAllPrefetches();
 		foreach (PendingDetachedEffect pending in PendingDetachedEffects)
@@ -1216,7 +1227,7 @@ internal static partial class ShadowRagdollWorld
 			return true;
 		}
 		if (nativeBody == null || nativeBody.isKinematic) return false;
-		nativeBody.velocity = velocity;
+		nativeBody.linearVelocity = velocity;
 		return true;
 	}
 
@@ -1534,7 +1545,7 @@ internal static partial class ShadowRagdollWorld
 		}
 		ref CorpseHitResolution memo = ref _corpseHitResolution;
 		int frame = Time.frameCount;
-		if (memo.Frame == frame && memo.Version == _bodiesByNativeVersion && ReferenceEquals(memo.Collider, hitCollider))
+		if (memo.Frame == frame && memo.Version == _bodiesByNativeVersion && memo.Collider == hitCollider)
 		{
 			corpse = memo.Corpse;
 			return corpse != null;
@@ -2160,7 +2171,7 @@ internal static partial class ShadowRagdollWorld
 		foreach (Rigidbody body in effectRoot.GetComponentsInChildren<Rigidbody>(includeInactive: true))
 		{
 			if (body == null) continue;
-			body.velocity = Vector3.zero;
+			body.linearVelocity = Vector3.zero;
 			body.angularVelocity = Vector3.zero;
 			body.useGravity = false;
 			body.collisionDetectionMode = CollisionDetectionMode.Discrete;
@@ -2940,7 +2951,8 @@ internal static partial class ShadowRagdollWorld
 			bool built;
 			string failure;
 			double prefetchWaitMilliseconds = pending.PrefetchWaitStartedAt > 0f ? (now - pending.PrefetchWaitStartedAt) * 1000d : 0d;
-			using (BeginHeavyStage()) built = TryBuild(pending.Ragdoll, prefetchWaitMilliseconds, out failure);
+			bool hasJustStarted = Time.time - pending.StartedAt < NativeStartSeconds;
+			using (BeginHeavyStage()) built = TryBuild(pending.Ragdoll, hasJustStarted, prefetchWaitMilliseconds, out failure);
 			CancelCorpsePrefetch(pending.Ragdoll);
 			if (!built)
 			{
@@ -3193,9 +3205,10 @@ internal static partial class ShadowRagdollWorld
 				body.maxAngularVelocity = maximumAngularSpeed;
 				body.maxDepenetrationVelocity = LocalGibMaximumDepenetrationSpeed;
 				body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-				body.velocity = segmentVelocity;
+				body.linearVelocity = segmentVelocity;
 				body.angularVelocity = angularVelocity;
 				detached.Bodies.Add(body);
+				detached.BodyTransforms.Add(body.transform);
 				// Kinematic until admission: a step that runs before every segment and the joint exist must not move any segment.
 				IExternalBodyCreation creation = _externalRuntime.BeginCreateTransientConvexBody(body,
 					gib.Segments[segment].Shapes, rig.ExternalGroup, kinematic: true, ExternalCollisionProfile.EnvironmentOnly,
@@ -3335,10 +3348,11 @@ internal static partial class ShadowRagdollWorld
 				// one rendered step. Capture ContinuousDynamic into the external body flags
 				// before the Unity shell is returned to a kinematic/discrete presentation role.
 				body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-				body.velocity = launchVelocity;
+				body.linearVelocity = launchVelocity;
 				body.angularVelocity = UnityEngine.Random.insideUnitSphere * 6f;
 				body.WakeUp();
 				detached.Bodies.Add(body);
+				detached.BodyTransforms.Add(body.transform);
 				List<Collider> attached = new List<Collider>();
 				foreach (Collider collider in body.GetComponentsInChildren<Collider>(includeInactive: true))
 				{
@@ -3418,7 +3432,7 @@ internal static partial class ShadowRagdollWorld
 						if (!localEnvironmentOnly)
 						{
 							detached.Bodies[index].isKinematic = false;
-							detached.Bodies[index].velocity = simulation.velocity;
+							detached.Bodies[index].linearVelocity = simulation.velocity;
 							detached.Bodies[index].angularVelocity = simulation.angularVelocity;
 						}
 					}
@@ -3567,7 +3581,7 @@ internal static partial class ShadowRagdollWorld
 		return count;
 	}
 
-	private static bool TryBuild(EFT.Interactive.CorpseRagdoll ragdoll, double prefetchWaitMilliseconds, out string failure)
+	private static bool TryBuild(EFT.Interactive.CorpseRagdoll ragdoll, bool hasJustStarted, double prefetchWaitMilliseconds, out string failure)
 	{
 		failure = null;
 		if (!Enabled)
@@ -3625,6 +3639,8 @@ internal static partial class ShadowRagdollWorld
 			{
 				try
 				{
+					if (hasJustStarted) CalmNativeStart(ragdoll);
+					CloseNativeJoints(ragdoll);
 					created = TryCreateBodies(rig, ragdoll, out failure);
 					bodyBuildMilliseconds = stopwatch.Elapsed.TotalMilliseconds - phaseStartedAt;
 					phaseStartedAt = stopwatch.Elapsed.TotalMilliseconds;
@@ -3720,6 +3736,7 @@ internal static partial class ShadowRagdollWorld
 			double handoffMilliseconds = stopwatch.Elapsed.TotalMilliseconds - phaseStartedAt;
 			if (debugLogging)
 			{
+				ReportTornJoints(rig, "build");
 				int bodyColliderCount = 0;
 				int simulatedColliderCount = 0;
 				foreach (ShadowBody body in rig.Bodies)
@@ -3772,6 +3789,84 @@ internal static partial class ShadowRagdollWorld
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Moves every native body back onto its joint, from the root outwards; rotations stay. EFT's ragdoll runs for at least
+	/// one step before the takeover, and that step can pull the calves up to 9 cm out of the knees. Copied as it is, the rig's
+	/// first steps close the gap at once and throw the corpse.
+	/// </summary>
+	private static void CloseNativeJoints(EFT.Interactive.CorpseRagdoll ragdoll)
+	{
+		var joints = new List<(int Depth, Rigidbody Child, Rigidbody Parent, Vector3 Anchor, Vector3 ConnectedAnchor)>(16);
+		var poses = new Dictionary<int, (Vector3 Position, Quaternion Rotation)>(16);
+		foreach (RigidbodySpawner spawner in ragdoll._rigidbodySpawners)
+		{
+			Rigidbody child = spawner?.Rigidbody;
+			if (child == null || child.isKinematic) continue;
+			poses[child.GetInstanceID()] = (child.position, child.rotation);
+			CharacterJoint joint = spawner.GetComponent<CharacterJoint>();
+			Rigidbody parent = joint?.connectedBody;
+			if (parent != null) joints.Add((GetHierarchyDepth(child.transform), child, parent, joint.anchor, joint.connectedAnchor));
+		}
+		joints.Sort((left, right) => left.Depth.CompareTo(right.Depth));
+		float largest = 0f;
+		foreach (var (_, child, parent, anchor, connectedAnchor) in joints)
+		{
+			if (!poses.TryGetValue(parent.GetInstanceID(), out var parentPose)) continue;
+			var pose = poses[child.GetInstanceID()];
+			Vector3 closed = parentPose.Position + parentPose.Rotation * connectedAnchor - pose.Rotation * anchor;
+			if (!IsFinite(closed)) continue;
+			largest = Mathf.Max(largest, Vector3.Distance(closed, pose.Position));
+			poses[child.GetInstanceID()] = (closed, pose.Rotation);
+		}
+		if (largest < NativeJointGapTolerance) return;
+		// Parents first: moving a bone carries its children, which then get their own pose.
+		foreach (var (_, child, _, _, _) in joints)
+		{
+			var pose = poses[child.GetInstanceID()];
+			child.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
+			child.position = pose.Position;
+			child.rotation = pose.Rotation;
+		}
+		if (RupturePlugin.Log.IsDebugEnabled)
+			RupturePlugin.Log.LogInfo($"RPT closed native joints: profile={(ragdoll._owner as Corpse)?.PlayerProfileID}, largestMoveMm={largest * 1000f:F0}.");
+	}
+
+	/// <summary>
+	/// Gives all bodies of a ragdoll that has just started the speed of the whole and no spin. EFT starts them at one common
+	/// speed; one step later its solver, pulling the joints together, has the limbs moving at 5 m/s and spinning at 5-20 rad/s,
+	/// and the takeover would add that to the shot. Forces between the bodies cannot change their total momentum, so a real push
+	/// is kept.
+	/// </summary>
+	private static void CalmNativeStart(EFT.Interactive.CorpseRagdoll ragdoll)
+	{
+		Vector3 momentum = Vector3.zero;
+		float mass = 0f, fastest = 0f, spin = 0f;
+		foreach (RigidbodySpawner spawner in ragdoll._rigidbodySpawners)
+		{
+			Rigidbody body = spawner?.Rigidbody;
+			if (body == null || body.isKinematic) continue;
+			Vector3 velocity = body.linearVelocity;
+			if (!IsFinite(velocity)) continue;
+			float bodyMass = body.mass;
+			momentum += velocity * bodyMass;
+			mass += bodyMass;
+			fastest = Mathf.Max(fastest, velocity.magnitude);
+			spin = Mathf.Max(spin, body.angularVelocity.magnitude);
+		}
+		if (mass <= 0f) return;
+		Vector3 common = momentum / mass;
+		foreach (RigidbodySpawner spawner in ragdoll._rigidbodySpawners)
+		{
+			Rigidbody body = spawner?.Rigidbody;
+			if (body == null || body.isKinematic) continue;
+			body.linearVelocity = common;
+			body.angularVelocity = Vector3.zero;
+		}
+		if (RupturePlugin.Log.IsDebugEnabled)
+			RupturePlugin.Log.LogInfo($"RPT calmed native start: profile={(ragdoll._owner as Corpse)?.PlayerProfileID}, commonSpeed={common.magnitude:F2}, " +
+				$"fastestBody={fastest:F2}, fastestSpin={spin:F1}.");
 	}
 
 	/// <summary>
@@ -3913,7 +4008,7 @@ internal static partial class ShadowRagdollWorld
 			NativeCollisionMode = nativeBody.collisionDetectionMode,
 			InitialPosition = nativeBody.position,
 			InitialRotation = nativeBody.rotation,
-			NativeVelocity = nativeBody.velocity,
+			NativeVelocity = nativeBody.linearVelocity,
 			NativeAngularVelocity = nativeBody.angularVelocity,
 			UsesCustomBox = isWeapon && !usedRoundedBox,
 			UsesCustomRoundedBox = usedRoundedBox,
@@ -3933,20 +4028,11 @@ internal static partial class ShadowRagdollWorld
 
 	/// <summary>Main-thread scratch for weapon fitting; one weapon body is fitted at a time, so these replace three allocating component queries and a list.</summary>
 	private static readonly List<Transform> WeaponExcludedRootScratch = new List<Transform>(32);
-	private static readonly List<EFT.MagazineInHandsVisualController> MagazineInHandsScratch = new List<EFT.MagazineInHandsVisualController>(4);
-	private static readonly List<MagVisualController> MagVisualScratch = new List<MagVisualController>(4);
-	private static readonly List<EFT.AssetsManager.AmmoPoolObject> AmmoPoolScratch = new List<EFT.AssetsManager.AmmoPoolObject>(32);
 
 	private static bool TryBuildWeaponBox(Rigidbody body, IReadOnlyList<Collider> sourceColliders, string profile, out ExternalBoxShape box, out string failure)
 	{
 		try { return BuildWeaponBox(body, sourceColliders, profile, out box, out failure); }
-		finally
-		{
-			WeaponExcludedRootScratch.Clear();
-			MagazineInHandsScratch.Clear();
-			MagVisualScratch.Clear();
-			AmmoPoolScratch.Clear();
-		}
+		finally { WeaponExcludedRootScratch.Clear(); }
 	}
 
 	private static bool BuildWeaponBox(Rigidbody body, IReadOnlyList<Collider> sourceColliders, string profile, out ExternalBoxShape box, out string failure)
@@ -3956,14 +4042,14 @@ internal static partial class ShadowRagdollWorld
 		// EFT marks magazine asset roots independently of their current reload
 		// parent. Their animated offsets must not enlarge the weapon's fixed box.
 		List<Transform> excludedRoots = WeaponExcludedRootScratch;
-		body.GetComponentsInChildren(true, MagazineInHandsScratch);
-		for (int index = 0; index < MagazineInHandsScratch.Count; index++) excludedRoots.Add(MagazineInHandsScratch[index].transform);
-		body.GetComponentsInChildren(true, MagVisualScratch);
-		for (int index = 0; index < MagVisualScratch.Count; index++) excludedRoots.Add(MagVisualScratch[index].transform);
+		foreach (EFT.MagazineInHandsVisualController magazine in body.GetComponentsInChildren<EFT.MagazineInHandsVisualController>(true))
+			excludedRoots.Add(magazine.transform);
+		foreach (MagVisualController magazine in body.GetComponentsInChildren<MagVisualController>(true))
+			excludedRoots.Add(magazine.transform);
 		// Native DropItemDead omits Shells colliders. Headless cartridge visibility
 		// patches can leave these pooled reload/ejection objects in a different pose.
-		body.GetComponentsInChildren(true, AmmoPoolScratch);
-		for (int index = 0; index < AmmoPoolScratch.Count; index++) excludedRoots.Add(AmmoPoolScratch[index].transform);
+		foreach (EFT.AssetsManager.AmmoPoolObject ammo in body.GetComponentsInChildren<EFT.AssetsManager.AmmoPoolObject>(true))
+			excludedRoots.Add(ammo.transform);
 		int shellsLayer = LayerMask.NameToLayer("Shells");
 		bool fitted = WeaponColliderGeometry.TryFitOriented(body, sourceColliders, out var fit, excludedRoots, shellsLayer);
 		Bounds bounds = new Bounds(fit.Center, fit.Size);
@@ -3974,7 +4060,7 @@ internal static partial class ShadowRagdollWorld
 			return false;
 		}
 		Vector3 size = bounds.size;
-		PhysicMaterial material = null;
+		PhysicsMaterial material = null;
 		float contactOffset = 0.01f;
 		for (int colliderIndex = 0; colliderIndex < sourceColliders.Count; colliderIndex++)
 		{
@@ -4159,7 +4245,8 @@ internal static partial class ShadowRagdollWorld
 			});
 		}
 		// Bound diagnostics to the first four corpse rigs, three snapshots each.
-		if (rig.ExternalGroup <= 4) rig.JointDiagnosticSamples = 3;
+		// Debug only: measuring a joint reads anchor getters that a normal session never needs.
+		if (rig.ExternalGroup <= 4 && RupturePlugin.Log.IsDebugEnabled) rig.JointDiagnosticSamples = 3;
 		return true;
 	}
 
@@ -4648,6 +4735,7 @@ internal static partial class ShadowRagdollWorld
 	{
 		ReleaseInvalidWeapon(rig);
 		LogJointDiagnostic(rig);
+		ReportTornJoints(rig, "simulation");
 		foreach (ShadowBody body in rig.Bodies)
 		{
 			if (rig.PermanentlyDisabledBodies.Contains(body))
@@ -4785,7 +4873,7 @@ internal static partial class ShadowRagdollWorld
 				Rigidbody native = detached.Bodies[index];
 				IShadowBodyProxy simulation = detached.SimulationBodies[index];
 				if (native == null || simulation == null || simulation.UnityBody != null) continue;
-				SetPresentedPose(simulation, native.transform, alpha);
+				SetPresentedPose(simulation, detached.BodyTransforms[index], alpha);
 			}
 			LogDetachedEffectMotion(detached);
 		}
@@ -5289,7 +5377,7 @@ internal static partial class ShadowRagdollWorld
 				body.Native.collisionDetectionMode = body.NativeCollisionMode;
 				if (!body.NativeWasKinematic)
 				{
-					body.Native.velocity = body.Proxy.velocity;
+					body.Native.linearVelocity = body.Proxy.velocity;
 					body.Native.angularVelocity = body.Proxy.angularVelocity;
 					for (int supportIndex = 0; supportIndex < body.NativeSupportCount; supportIndex++)
 					{
@@ -5298,9 +5386,10 @@ internal static partial class ShadowRagdollWorld
 				}
 				body.NativeHandedOff = false;
 			}
-			foreach (EFT.AssetsManager.PlayerRigidbodySleepHierarchy hierarchy in rig.NativeRagdoll?._rigidbodySleepHierarchy ?? new List<EFT.AssetsManager.PlayerRigidbodySleepHierarchy>())
+			var sleepHierarchy = rig.NativeRagdoll?._rigidbodySleepHierarchy;
+			if (sleepHierarchy != null)
 			{
-				hierarchy?.Reset();
+				for (int index = 0; index < sleepHierarchy.Count; index++) sleepHierarchy[index]?.Reset();
 			}
 			RestoreDetachedEffectsToNative(rig);
 		}
@@ -5397,7 +5486,7 @@ internal static partial class ShadowRagdollWorld
 				native.isKinematic = false;
 				native.useGravity = true;
 				native.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-				native.velocity = simulation.velocity;
+				native.linearVelocity = simulation.velocity;
 				native.angularVelocity = simulation.angularVelocity;
 				_externalRuntime?.DestroyBody(externalBody.ExternalBody);
 			}

@@ -1,15 +1,16 @@
 using System.Collections.Generic;
+using Rupture.Interop;
 using UnityEngine;
 
 namespace Rupture.Ragdolls.Classes;
 
 internal static class CorpseWeaponCollisionFilter
 {
-	private static readonly Dictionary<EFT.Interactive.CorpseRagdoll, Rigidbody> PendingWeapons = new Dictionary<EFT.Interactive.CorpseRagdoll, Rigidbody>();
-	private static readonly List<Collider> CorpseColliderScratch = new List<Collider>(64);
-	private static readonly List<Collider> WeaponColliderScratch = new List<Collider>(16);
+	private static readonly WrapperMap<EFT.Interactive.CorpseRagdoll, Rigidbody> PendingWeapons = new WrapperMap<EFT.Interactive.CorpseRagdoll, Rigidbody>();
+	private static readonly Il2CppSystem.Collections.Generic.List<Collider> CorpseColliderScratch = new Il2CppSystem.Collections.Generic.List<Collider>(64);
+	private static readonly Il2CppSystem.Collections.Generic.List<Collider> WeaponColliderScratch = new Il2CppSystem.Collections.Generic.List<Collider>(16);
 	/// <summary>Ragdolls whose weapon pairs are currently ignored through Physics.IgnoreCollision; Restore loops only for these.</summary>
-	private static readonly HashSet<EFT.Interactive.CorpseRagdoll> IgnoredRagdolls = new HashSet<EFT.Interactive.CorpseRagdoll>();
+	private static readonly WrapperMap<EFT.Interactive.CorpseRagdoll, bool> IgnoredRagdolls = new WrapperMap<EFT.Interactive.CorpseRagdoll, bool>();
 
 	internal static void Reset()
 	{
@@ -33,7 +34,7 @@ internal static class CorpseWeaponCollisionFilter
 			return;
 		}
 
-		PendingWeapons[ragdoll] = weaponRigidbody;
+		PendingWeapons.Set(ragdoll, weaponRigidbody);
 		if (ShadowRagdollWorld.WillTakeWeapon(ragdoll, weaponRigidbody))
 		{
 			return;
@@ -60,7 +61,7 @@ internal static class CorpseWeaponCollisionFilter
 		{
 			// External physics takes the weapon off the hand joint right after the build, so its
 			// ignore pairs would be reverted at once. ApplyDeferred restores native parity on failure.
-			PendingWeapons[ragdoll] = weaponRigidbody;
+			PendingWeapons.Set(ragdoll, weaponRigidbody);
 			return;
 		}
 		if (Ignore(ragdoll, weaponRigidbody))
@@ -100,28 +101,30 @@ internal static class CorpseWeaponCollisionFilter
 		}
 
 		WeaponColliderScratch.Clear();
-		weaponRigidbody.GetComponentsInChildren(includeInactive: true, result: WeaponColliderScratch);
-		foreach (RigidbodySpawner spawner in spawners)
+		weaponRigidbody.GetComponentsInChildren(true, WeaponColliderScratch);
+		for (int i = 0; i < spawners.Length; i++)
 		{
-			Rigidbody body = spawner?.Rigidbody;
+			Rigidbody body = spawners[i]?.Rigidbody;
 			if (body == null || body == weaponRigidbody)
 			{
 				continue;
 			}
 
 			CorpseColliderScratch.Clear();
-			body.GetComponentsInChildren(includeInactive: true, result: CorpseColliderScratch);
-			foreach (Collider corpseCollider in CorpseColliderScratch)
+			body.GetComponentsInChildren(true, CorpseColliderScratch);
+			for (int corpse = 0; corpse < CorpseColliderScratch.Count; corpse++)
 			{
+				Collider corpseCollider = CorpseColliderScratch[corpse];
 				if (corpseCollider == null || corpseCollider.isTrigger || corpseCollider.attachedRigidbody != body)
 				{
 					continue;
 				}
-				foreach (Collider weaponCollider in WeaponColliderScratch)
+				for (int weapon = 0; weapon < WeaponColliderScratch.Count; weapon++)
 				{
+					Collider weaponCollider = WeaponColliderScratch[weapon];
 					if (weaponCollider != null && !weaponCollider.isTrigger && weaponCollider != corpseCollider)
 					{
-						Physics.IgnoreCollision(corpseCollider, weaponCollider, ignore: false);
+						Physics.IgnoreCollision(corpseCollider, weaponCollider, false);
 					}
 				}
 			}
@@ -137,44 +140,46 @@ internal static class CorpseWeaponCollisionFilter
 		{
 			return false;
 		}
-		foreach (RigidbodySpawner spawner in spawners)
+		for (int i = 0; i < spawners.Length; i++)
 		{
-			if (spawner?.Rigidbody == weaponRigidbody)
+			if (spawners[i]?.Rigidbody == weaponRigidbody)
 			{
 				return false;
 			}
 		}
 
 		WeaponColliderScratch.Clear();
-		weaponRigidbody.GetComponentsInChildren(includeInactive: true, result: WeaponColliderScratch);
+		weaponRigidbody.GetComponentsInChildren(true, WeaponColliderScratch);
 		if (WeaponColliderScratch.Count == 0)
 		{
 			return false;
 		}
 
 		int ignoredPairs = 0;
-		foreach (RigidbodySpawner spawner in spawners)
+		for (int i = 0; i < spawners.Length; i++)
 		{
-			Rigidbody body = spawner?.Rigidbody;
+			Rigidbody body = spawners[i]?.Rigidbody;
 			if (body == null || body == weaponRigidbody)
 			{
 				continue;
 			}
 
 			CorpseColliderScratch.Clear();
-			body.GetComponentsInChildren(includeInactive: true, result: CorpseColliderScratch);
-			foreach (Collider corpseCollider in CorpseColliderScratch)
+			body.GetComponentsInChildren(true, CorpseColliderScratch);
+			for (int corpse = 0; corpse < CorpseColliderScratch.Count; corpse++)
 			{
+				Collider corpseCollider = CorpseColliderScratch[corpse];
 				if (corpseCollider == null || corpseCollider.isTrigger || corpseCollider.attachedRigidbody != body)
 				{
 					continue;
 				}
 
-				foreach (Collider weaponCollider in WeaponColliderScratch)
+				for (int weapon = 0; weapon < WeaponColliderScratch.Count; weapon++)
 				{
+					Collider weaponCollider = WeaponColliderScratch[weapon];
 					if (weaponCollider != null && !weaponCollider.isTrigger && weaponCollider != corpseCollider)
 					{
-						Physics.IgnoreCollision(corpseCollider, weaponCollider, ignore: true);
+						Physics.IgnoreCollision(corpseCollider, weaponCollider, true);
 						ignoredPairs++;
 					}
 				}
@@ -184,7 +189,7 @@ internal static class CorpseWeaponCollisionFilter
 		CorpseColliderScratch.Clear();
 		WeaponColliderScratch.Clear();
 		if (ignoredPairs == 0) return false;
-		IgnoredRagdolls.Add(ragdoll);
+		IgnoredRagdolls.Set(ragdoll, true);
 		return true;
 	}
 }

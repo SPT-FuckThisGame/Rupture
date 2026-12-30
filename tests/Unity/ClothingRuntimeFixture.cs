@@ -12,6 +12,8 @@ internal static class FixtureDestroy
 {
     internal static void Destroy(UnityEngine.Object value)
     { if (Application.isPlaying) UnityEngine.Object.Destroy(value); else UnityEngine.Object.DestroyImmediate(value); }
+    // Stands in for the native object pointer: unique and stable while the object lives.
+    internal static IntPtr Pointer(UnityEngine.Object value) => new IntPtr((long)EntityId.ToULong(value.GetEntityId()));
 }
 public enum EBodyPart { Head, Chest, Stomach, LeftArm, RightArm, LeftLeg, RightLeg, Common }
 public enum EDecalTextureType { Blood }
@@ -31,7 +33,7 @@ namespace EFT
     public sealed class Player { public Health HealthController=new Health();public Body PlayerBody=new Body();public bool IsYourPlayer=true; }
 }
 namespace Comfort.Common { public static class Singleton<T> where T:class { public static T Instance;public static bool Instantiated=>Instance!=null; } }
-namespace Systems.Effects { public sealed class Effects { public TextureDecalsPainter TexDecals=new TextureDecalsPainter(); } }
+namespace Il2CppSystems.Effects { public sealed class Effects { public TextureDecalsPainter TexDecals=new TextureDecalsPainter(); } }
 namespace Rupture
 {
     public static class WoundResources { public static bool IsLoading=>false; public static AssetBundle Bundle;

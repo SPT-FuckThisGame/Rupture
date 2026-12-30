@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using BepInEx;
+using UnityEngine.Events;
 using UnityEngine.SceneManagement;
 
 namespace Rupture.Ragdolls.External;
@@ -13,6 +14,8 @@ internal static class ExternalPhysicsBackendLoader
 	private static IExternalPhysicsRuntime _runtime;
 	private static string _failure;
 	private static bool _attempted;
+	/// <summary>Held so removal passes the delegate that was added: every conversion creates a new one.</summary>
+	private static UnityAction<Scene, LoadSceneMode> _sceneLoadedHandler;
 
 	internal static IExternalPhysicsRuntime Runtime => _runtime;
 	internal static string Failure => _failure;
@@ -51,7 +54,8 @@ internal static class ExternalPhysicsBackendLoader
 			}
 			_runtime = (IExternalPhysicsRuntime)Activator.CreateInstance(runtimeType);
 			_runtime.Initialize(options);
-			SceneManager.sceneLoaded += OnSceneLoaded;
+			_sceneLoadedHandler = (Action<Scene, LoadSceneMode>)OnSceneLoaded;
+			SceneManager.add_sceneLoaded(_sceneLoadedHandler);
 			runtime = _runtime;
 			failure = null;
 			return true;
@@ -122,7 +126,8 @@ internal static class ExternalPhysicsBackendLoader
 
 	internal static void Shutdown()
 	{
-		SceneManager.sceneLoaded -= OnSceneLoaded;
+		if (_sceneLoadedHandler != null) SceneManager.remove_sceneLoaded(_sceneLoadedHandler);
+		_sceneLoadedHandler = null;
 		try { _runtime?.Dispose(); } catch { }
 		_runtime = null;
 		_failure = null;

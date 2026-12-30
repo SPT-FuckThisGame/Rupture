@@ -33,6 +33,8 @@ internal static class BleedingWoundTracker
         private float _nextReconcile;
         internal int EffectsFrame = -1;
         internal bool Downed;
+        // One delegate for subscribing and unsubscribing: it maps to the same game delegate both times.
+        private readonly System.Action<EFT.HealthSystem.IHealthEffect> _changed;
         internal void InvalidateEffects() { _dirty = true; EffectsFrame = -1; }
         internal bool CaptureEffects()
         {
@@ -66,13 +68,13 @@ internal static class BleedingWoundTracker
         }
         internal Actor(Player player)
         {
-            Player = player; Health = player.HealthController;
+            Player = player; Health = player.HealthController; _changed = StopChanged;
             for (int i = 0; i < Wounds.Length; i++) Wounds[i] = new Wound();
-            Health.EffectResidualEvent += StopChanged;
-            Health.EffectRemovedEvent += StopChanged;
-            Health.EffectUpdatedEvent += StopChanged;
-            Health.EffectAddedEvent += StopChanged;
-            Health.EffectStartedEvent += StopChanged;
+            Health.EffectResidualEvent += _changed;
+            Health.EffectRemovedEvent += _changed;
+            Health.EffectUpdatedEvent += _changed;
+            Health.EffectAddedEvent += _changed;
+            Health.EffectStartedEvent += _changed;
         }
         private void StopChanged(EFT.HealthSystem.IHealthEffect effect)
         {
@@ -81,18 +83,18 @@ internal static class BleedingWoundTracker
             if (!effect.Active && (uint)effect.BodyPart < 7)
             {
                 Wound wound = Wounds[(int)effect.BodyPart];
-                if (!ReferenceEquals(wound.Effect, effect)) return;
+                if (!BleedEmissionPolicy.Same(wound.Effect, effect)) return;
                 Stop(Player, effect.BodyPart, wound);
             }
         }
         internal void Dispose()
         {
-            Health.EffectResidualEvent -= StopChanged; Health.EffectRemovedEvent -= StopChanged; Health.EffectUpdatedEvent -= StopChanged;
-            Health.EffectAddedEvent -= StopChanged; Health.EffectStartedEvent -= StopChanged;
+            Health.EffectResidualEvent -= _changed; Health.EffectRemovedEvent -= _changed; Health.EffectUpdatedEvent -= _changed;
+            Health.EffectAddedEvent -= _changed; Health.EffectStartedEvent -= _changed;
         }
     }
     private static readonly List<Actor> Actors = new List<Actor>();
-    private static readonly Dictionary<Player, Actor> ActorsByPlayer = new Dictionary<Player, Actor>();
+    private static readonly WrapperMap<Player, Actor> ActorsByPlayer = new WrapperMap<Player, Actor>();
     private static float _nextScan;
     private static uint _generation;
     private static bool Owns(Player player) => !RagdollCoordinator.IsRemoteClient || player.IsYourPlayer;
@@ -113,7 +115,7 @@ internal static class BleedingWoundTracker
     }
     internal static EFT.HealthSystem.IHealthEffect TrackedActiveEffect(Player player, EBodyPart part, BloodStreamTriggerKind kind)
     {
-        if ((uint)part < 7 && player != null && ActorsByPlayer.TryGetValue(player, out Actor actor) && actor.Health == player.HealthController)
+        if ((uint)part < 7 && player != null && ActorsByPlayer.TryGetValue(player, out Actor actor) && BleedEmissionPolicy.Same(actor.Health, player.HealthController))
         {
             if (actor.EffectsFrame != Time.frameCount && !actor.CaptureEffects()) return ActiveEffect(player, part, kind);
             EFT.HealthSystem.IHealthEffect effect = kind == BloodStreamTriggerKind.LightWound ? actor.Light[(int)part] : actor.Heavy[(int)part];
@@ -126,7 +128,7 @@ internal static class BleedingWoundTracker
     private static Actor Get(Player player)
     {
         if (ActorsByPlayer.TryGetValue(player, out Actor actor)) return actor;
-        actor = new Actor(player); Actors.Add(actor); ActorsByPlayer.Add(player, actor); return actor;
+        actor = new Actor(player); Actors.Add(actor); ActorsByPlayer.Set(player, actor); return actor;
     }
     internal static void Capture(Player player, EFT.Ballistics.DamageInfo damage, EBodyPart part, EBodyPartColliderType collider)
     {
@@ -152,7 +154,7 @@ internal static class BleedingWoundTracker
         {
             Actor actor = Actors[i]; Player player = actor.Player;
             bool downed = player != null && MultiplayerRuntime.Current.IsDowned(player) && !Impacts.ImpactStateService.IsTerminalDeath(player);
-            if (player == null || player.HealthController != actor.Health || (!actor.Health.IsAlive && !downed) || !Singleton<GameWorld>.Instantiated)
+            if (player == null || !BleedEmissionPolicy.Same(player.HealthController, actor.Health) || (!actor.Health.IsAlive && !downed) || !Singleton<GameWorld>.Instantiated)
             { if (player != null) PulsatingBloodStreamSystem.StopLivingStreams(player, true); actor.Dispose(); ActorsByPlayer.Remove(actor.Player); Actors.RemoveAt(i); continue; }
             if (downed)
             {
@@ -174,7 +176,7 @@ internal static class BleedingWoundTracker
                 if (effect == null) { effect = captured ? actor.Light[part] : ActiveEffect(player, bodyPart, BloodStreamTriggerKind.LightWound); kind = BloodStreamTriggerKind.LightWound; }
                 if (!enabled) effect = null;
                 var change = BleedEmissionPolicy.Evaluate(effect, wound.Effect, (byte)kind, (byte)wound.Sent,
-                    effect != null && ReferenceEquals(effect, wound.Effect) && kind == wound.Sent &&
+                    effect != null && BleedEmissionPolicy.Same(effect, wound.Effect) && kind == wound.Sent &&
                     now >= wound.RetryAt && PulsatingBloodStreamSystem.HasLivingWound(player, bodyPart, kind), now >= wound.RetryAt);
                 if (change == BleedEmissionChange.None) continue;
                 Stop(player, bodyPart, wound);

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe'
+    [string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent))
@@ -9,7 +9,7 @@ $templates = Join-Path $repo 'unity\RuptureWound\Assets'
 foreach ($directory in @('Assets\Editor','Assets\Rupture','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings\ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings\ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 # AssetBundle must be enabled even though its managed assembly is available to
 # Editor scripts without the module. Otherwise LoadFromFile rejects the result.
 Set-Content -LiteralPath (Join-Path $project 'Packages\manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0"}}'

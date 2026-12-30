@@ -1,25 +1,28 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe')
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/ReliabilityRuntimeUnity'
 foreach ($directory in @('Assets/Reliability','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0"}}'
 foreach ($source in @('src/Rupture/CommitTransaction.cs','src/Rupture/ObjectLifetime.cs',
     'src/Rupture/Dismemberment/Classes/MeshFrameTransform.cs','src/Rupture/Ragdolls/Classes/ColliderContactState.cs',
     'src/Rupture/Ragdolls/Classes/WeaponColliderGeometry.cs','tests/Unity/WeaponColliderGeometryTests.cs',
     'src/Rupture/Dismemberment/Classes/RendererSource.cs','src/Rupture/Ragdolls/Classes/BodyHierarchyPath.cs','tests/Unity/RendererSourceTests.cs',
-    'tests/Unity/ReliabilityRuntimeTests.cs','tests/Unity/LimbRetentionRuntimeTests.cs')) {
+    'tests/Unity/InteropFixture.cs','tests/Unity/ReliabilityRuntimeTests.cs','tests/Unity/LimbRetentionRuntimeTests.cs')) {
     $oldEditorCopy = Join-Path $project ('Assets/Editor/' + [IO.Path]::GetFileName($source))
     if (Test-Path -LiteralPath $oldEditorCopy) { Remove-Item -LiteralPath $oldEditorCopy }
-    Copy-Item -LiteralPath (Join-Path $repo $source) -Destination (Join-Path $project 'Assets/Reliability') -Force
+    # Injected components need an IL2CPP pointer constructor, which Mono components cannot have.
+    $content = [IO.File]::ReadAllText((Join-Path $repo $source)) -replace '(?m)^\s*(public )?\w+\((System\.)?IntPtr \w+\) : base\(\w+\) \{ ?\}\r?\n', ''
+    [IO.File]::WriteAllText((Join-Path $project ('Assets/Reliability/' + [IO.Path]::GetFileName($source))), $content)
 }
 foreach ($context in @('CorpseLimbContext', 'CorpseHeadContext')) {
 $contextSource = Get-Content -LiteralPath (Join-Path $repo "src/Rupture/Ragdolls/Classes/$context.cs") -Raw
 $contextSource = [regex]::Replace($contextSource, '(?m)^namespace ([\w.]+);\r?$', 'namespace $1 {') + "`n}`n"
+$contextSource = $contextSource -replace '(?m)^\s*(public )?\w+\((System\.)?IntPtr \w+\) : base\(\w+\) \{ ?\}\r?\n', ''
 [IO.File]::WriteAllText((Join-Path $project "Assets/Reliability/$context.cs"), $contextSource)
 }
 $log = Join-Path $repo 'artifacts/reliability-runtime-unity.log'

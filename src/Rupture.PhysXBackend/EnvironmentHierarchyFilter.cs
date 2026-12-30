@@ -8,10 +8,11 @@ namespace Rupture.PhysXBackend;
 // component changes. Unity eligibility/geometry checks remain at the caller.
 internal sealed class EnvironmentHierarchyFilter
 {
-    private readonly HashSet<Transform> _allowed = new HashSet<Transform>();
-    private readonly HashSet<Transform> _excluded = new HashSet<Transform>();
-    private readonly List<Transform> _path = new List<Transform>(16);
-    private readonly List<Component> _components = new List<Component>(16);
+    // Instance ids: two wrappers of one Transform are not equal as dictionary keys.
+    private readonly HashSet<int> _allowed = new HashSet<int>();
+    private readonly HashSet<int> _excluded = new HashSet<int>();
+    private readonly List<int> _path = new List<int>(16);
+    private readonly Il2CppSystem.Collections.Generic.List<Component> _components = new Il2CppSystem.Collections.Generic.List<Component>(16);
     private int _queryDepth;
     private bool _query;
     internal long Visits { get; private set; }
@@ -29,20 +30,22 @@ internal sealed class EnvironmentHierarchyFilter
         {
             if (_query)
             {
-                if (_allowed.Contains(current)) { Hits++; break; }
-                if (_excluded.Contains(current)) { Hits++; eligible = false; break; }
-                Visits++; _path.Add(current);
+                int id = current.GetInstanceID();
+                if (_allowed.Contains(id)) { Hits++; break; }
+                if (_excluded.Contains(id)) { Hits++; eligible = false; break; }
+                Visits++; _path.Add(id);
             }
             current.GetComponents(_components);
-            foreach (Component component in _components)
+            for (int index = 0; index < _components.Count; index++)
             {
+                Component component = _components[index];
                 string type = component?.GetType().FullName;
                 if (component is ParticleSystem || type == "EFT.Player" || type == "EFT.Interactive.Corpse" || type?.EndsWith(".ObservedCorpse", StringComparison.Ordinal) == true)
                 { eligible = false; break; }
             }
             if (!eligible) break;
         }
-        if (_query) foreach (Transform visited in _path) (eligible ? _allowed : _excluded).Add(visited);
+        if (_query) foreach (int visited in _path) (eligible ? _allowed : _excluded).Add(visited);
         _path.Clear(); _components.Clear(); return eligible;
     }
 }

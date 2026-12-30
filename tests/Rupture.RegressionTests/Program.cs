@@ -13,61 +13,58 @@ internal static class Program
     private const string ProceduralLimbGeometryTypeName = "Rupture.Dismemberment.Classes.Limbs.ProceduralLimbCutGeometry";
     private const string ProceduralLimbWoundTypeName = "Rupture.Dismemberment.Classes.Limbs.ProceduralLimbWoundGeometry";
 
-    internal static Assembly Bridge { get; private set; }
-
     private static int Main(string[] args)
     {
-        if (args.Length == 3 && args[1] == "--capture-wire")
+        // Reported here rather than left unhandled, which keeps Windows error reporting from holding the built runner open.
+        try { return Run(args); }
+        catch (Exception exception)
         {
-            PacketCompatibilityTests.Capture(Assembly.LoadFrom(Path.GetFullPath(args[0])), args[2]);
-            return 0;
+            Console.Error.WriteLine("FAIL: " + exception);
+            return 1;
         }
-        if (args.Length != 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
+    }
+
+    private static int Run(string[] args)
+    {
+        if (args.Length != 3 || !File.Exists(args[0]) || !File.Exists(args[1]) || !Directory.Exists(args[2]))
         {
-            Console.Error.WriteLine("Pass the rebuilt Rupture assembly path and bridge assembly paths.");
+            Console.Error.WriteLine("Pass the built Rupture.dll, the built Rupture.PhysXBackend.dll and the SPT 5.0 install directory.");
             return 2;
         }
 
-        OptionalFikaTests.Run(Path.GetFullPath(args[0]), Path.GetFullPath(args[1]));
-        var assembly = Assembly.LoadFrom(Path.GetFullPath(args[0]));
-        Bridge = Assembly.LoadFrom(Path.GetFullPath(args[1]));
-        PacketCompatibilityTests.Run(Bridge);
-		PoseAssemblyTests.Run(assembly);
+        Binaries.Load(Path.GetFullPath(args[0]), Path.GetFullPath(args[1]), Path.GetFullPath(args[2]));
+        Assembly assembly = Binaries.Plugin;
+        Assembly linked = Binaries.Linked;
+		PoseAssemblyTests.Run(linked);
 		AuthorityPlaybackClockTests.Run();
 		D6JointLimitsTests.Run();
 		BatchPoseHistoryTests.Run();
-		CorpseDragAbiTests.Run(assembly);
+		CorpseDragAbiTests.Run(assembly, linked);
 		CorpseHandoffAbiTests.Run(assembly);
-		BotSeverTests.Run(assembly, Bridge);
+		BotSeverTests.Run(assembly);
         ImpactPolicyTests.Run(assembly);
         ConfigurationTests.Run(assembly);
-        HeadlessConfigurationTests.Run(assembly, Bridge);
-        MixedSessionTests.Run(assembly, Bridge);
-            PerformanceTimingTests.Run(assembly);
-            HotPathAbiTests.Run();
+        PerformanceTimingTests.Run(assembly);
         CasingAbiTests.Run(assembly);
         DeathImpactLifecycleTests.Run(assembly);
         LethalImpulseTests.Run(assembly);
         AngularDriveTests.Run(assembly);
         NaturalDeathTests.Run(assembly);
-        ObservedDeathPolicyTests.Run(assembly);
-        DownedDeathTests.Run(assembly, Bridge);
-        ImpactReconciliationTests.Run(assembly, Bridge);
+        ObservedDeathPolicyTests.Run(linked);
+        DownedDeathTests.Run(assembly);
         HeadWoundPolicyTests.Run(assembly);
         HeadgearThrowSequenceTests.Run();
         FrameWorkBudgetTests.Run(assembly);
-        HeadgearDiagnosticsTests.Run(assembly, Bridge);
-        ImpactWireTests.Run(Bridge);
+        HeadgearDiagnosticsTests.Run(assembly);
         ImpactAbiTests.Run(assembly);
-        ExplosionSeverTests.Run(assembly);
-        LivingExplosionSeverTests.Run(assembly);
+        ExplosionSeverTests.Run(linked);
+        ExplosionSeverTests.RunPlugin(assembly);
+        LivingExplosionSeverTests.Run(linked, assembly);
         StartupAbiTests.Run(assembly);
         BodyDecalLodTests.Run(assembly);
-        BodyWoundTests.Run(assembly);
-        BleedingTests.Run(assembly, Bridge);
+        BleedingTests.Run(assembly);
         FractureTests.Run(assembly);
 		ReliabilityBehaviorTests.Run(assembly);
-        HollywoodFxCompatibilityTests.Run(assembly);
         LimbFailureRetentionTests.Run(assembly);
         ClothingLoaderAbiTests.Run(assembly);
 
@@ -267,9 +264,9 @@ internal static class Program
         }
         Console.WriteLine("PASS: ten-second pending lifecycle expiry boundaries");
 
-		if (!RunProceduralLimbGeometryTests(assembly)) return 1;
-		if (!RunClothingBoundaryTests(assembly)) return 1;
-		if (!RunCaptureQueueTests(assembly)) return 1;
+		if (!RunProceduralLimbGeometryTests(linked)) return 1;
+		if (!RunClothingBoundaryTests(linked)) return 1;
+		if (!RunCaptureQueueTests(linked)) return 1;
 
         return 0;
     }

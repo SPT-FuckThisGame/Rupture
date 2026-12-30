@@ -5,6 +5,7 @@ using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.InventoryLogic.Operations;
+using AbstractOperation = EFT.InventoryLogic.Operations.AbstractOperation;
 using EFT.Interactive;
 using UnityEngine;
 
@@ -15,7 +16,8 @@ internal static class HeadgearDiagnostics
     internal static readonly EquipmentSlot[] Slots = { EquipmentSlot.Headwear, EquipmentSlot.Earpiece, EquipmentSlot.FaceCover, EquipmentSlot.Eyewear };
     private sealed class Entry
     {
-        internal WeakReference<Item> Item;
+        /// <summary>Held so its pointer cannot be reused while the entry compares against it.</summary>
+        internal Item Item;
         internal HeadgearThrowEvidence Evidence;
     }
     private static readonly HeadgearAuditTrail History = new HeadgearAuditTrail();
@@ -25,7 +27,7 @@ internal static class HeadgearDiagnostics
     internal static string Role => MultiplayerRuntime.Current.IsHeadless ? "headless" : MultiplayerRuntime.Current.IsRemoteClient ? "client" : "host/solo";
     internal static string Identity(Player player) => player == null ? "retired" : $"profile={player.ProfileId},netId={MultiplayerRuntime.Current.PlayerId(player)},controller={player.InventoryController?.GetType().Name}";
     internal static string State(Item item) => item == null ? "item=null" :
-        $"instance={RuntimeHelpers.GetHashCode(item)},parent={item.CurrentAddress?.ToString() ?? "none"},owner={item.Owner?.GetType().Name ?? "none"}";
+        $"instance={item.Pointer:X},parent={item.CurrentAddress?.ToString() ?? "none"},owner={item.Owner?.GetType().Name ?? "none"}";
 
     internal static void Record(string id, string message, bool failure = false)
     {
@@ -55,7 +57,7 @@ internal static class HeadgearDiagnostics
     {
         Record(item.Id, $"begin {context},{State(item)}");
         var evidence = new HeadgearThrowEvidence();
-        Entries[item.Id] = new Entry { Item = new WeakReference<Item>(item), Evidence = evidence };
+        Entries[item.Id] = new Entry { Item = item, Evidence = evidence };
         return evidence;
     }
 
@@ -70,7 +72,7 @@ internal static class HeadgearDiagnostics
         if (throwing)
         {
             if (!Entries.TryGetValue(item.Id, out var entry) || entry.Evidence.OperationStarted ||
-                !entry.Item.TryGetTarget(out var original) || !ReferenceEquals(original, item))
+                entry.Item.Pointer != item.Pointer)
                 evidence = Begin(item, "observed throw");
             else evidence = entry.Evidence;
             evidence.OperationStarted = true;
@@ -80,7 +82,7 @@ internal static class HeadgearDiagnostics
         Callback previous = callback;
         uint epoch = _epoch;
         // Wrap the operation itself, before Fika's pooled handler can be cleared/reused.
-        callback = result =>
+        callback = new Action<IResult>(result =>
         {
             try
             {
@@ -92,7 +94,7 @@ internal static class HeadgearDiagnostics
             }
             catch (Exception error) { ObserverFailure(error); }
             previous?.Invoke(result);
-        };
+        });
     }
 
     private static void SetResult(HeadgearThrowEvidence evidence, IResult result)
@@ -116,9 +118,10 @@ internal static class HeadgearDiagnostics
     internal static void WorldCreated(Item item, LootItem loot)
     {
         if (item == null || !Tracked(item.Id)) return;
-        if (Entries.TryGetValue(item.Id, out var entry) && entry.Item.TryGetTarget(out var original) && ReferenceEquals(item, original))
-            entry.Evidence.WorldCreated = loot != null && ReferenceEquals(loot.Item, item);
-        Record(item.Id, $"world-loot={(loot != null)},sameItem={(loot != null && ReferenceEquals(loot.Item, item))},{State(item)}", loot == null);
+        bool sameItem = loot != null && loot.Item?.Pointer == item.Pointer;
+        if (Entries.TryGetValue(item.Id, out var entry) && entry.Item.Pointer == item.Pointer)
+            entry.Evidence.WorldCreated = sameItem;
+        Record(item.Id, $"world-loot={(loot != null)},sameItem={sameItem},{State(item)}", loot == null);
     }
 
     internal static void ObserverFailure(Exception error) => RupturePlugin.Log?.LogWarning($"Headgear audit observer failed: {error.GetType().Name}: {error.Message}");

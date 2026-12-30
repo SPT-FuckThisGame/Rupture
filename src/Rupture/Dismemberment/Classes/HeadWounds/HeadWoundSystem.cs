@@ -3,7 +3,7 @@ using Rupture.Impacts;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using Systems.Effects;
+using Il2CppSystems.Effects;
 using Comfort.Common;
 using Diz.Skinning;
 using EFT;
@@ -417,12 +417,12 @@ internal static partial class HeadWoundSystem
 		if (state.Lifetime != null) UnityEngine.Object.Destroy(state.Lifetime.gameObject);
 	}
 
-	internal static List<BodyRenderer> CaptureDecalRenderers(Player player)
+	internal static Il2CppSystem.Collections.Generic.List<BodyRenderer> CaptureDecalRenderers(Player player)
 	{
 		if (player?.PlayerBody == null) return null;
 		try
 		{
-			var renderers = new List<BodyRenderer>();
+			var renderers = new Il2CppSystem.Collections.Generic.List<BodyRenderer>();
 			player.PlayerBody.GetBodyRenderersNonAlloc(renderers);
 			return renderers;
 		}
@@ -604,15 +604,10 @@ internal static partial class HeadWoundSystem
 		destination.lightProbeUsage = source.lightProbeUsage;
 		destination.reflectionProbeUsage = source.reflectionProbeUsage;
 		destination.probeAnchor = source.probeAnchor;
-		destination.lightProbeProxyVolumeOverride = source.lightProbeProxyVolumeOverride;
 		destination.motionVectorGenerationMode = source.motionVectorGenerationMode;
 		destination.allowOcclusionWhenDynamic = source.allowOcclusionWhenDynamic;
 		destination.renderingLayerMask = source.renderingLayerMask;
 		destination.rendererPriority = source.rendererPriority;
-		destination.lightmapIndex = source.lightmapIndex;
-		destination.realtimeLightmapIndex = source.realtimeLightmapIndex;
-		destination.lightmapScaleOffset = source.lightmapScaleOffset;
-		destination.realtimeLightmapScaleOffset = source.realtimeLightmapScaleOffset;
 		destination.sortingLayerID = source.sortingLayerID;
 		destination.sortingOrder = source.sortingOrder;
 	}

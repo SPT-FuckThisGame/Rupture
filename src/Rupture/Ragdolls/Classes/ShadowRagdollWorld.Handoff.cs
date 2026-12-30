@@ -39,7 +39,6 @@ internal static partial class ShadowRagdollWorld
 	private static readonly Dictionary<Corpse, HandoffLease> HandoffByCorpse = new Dictionary<Corpse, HandoffLease>();
 	private static readonly HashSet<Corpse> NativePhysicsCorpses = new HashSet<Corpse>();
 	private static readonly List<HandoffLease> HandoffSnapshot = new List<HandoffLease>();
-	private static readonly List<Joint> HandoffJointScratch = new List<Joint>();
 	private static ulong _nextHandoffLease; // deliberately not reset between raids
 
 	// True from an accepted Release until adoption completes, fails or the token is invalidated.
@@ -74,7 +73,7 @@ internal static partial class ShadowRagdollWorld
 	internal static HandoffResult InspectHandoff(Corpse corpse, out CorpseHandoffInfo info)
 	{
 		info = null;
-		if (corpse == null || corpse.Ragdoll == null || !ReferenceEquals(corpse.Ragdoll._owner, corpse)) return HandoffResult.InvalidArgument;
+		if (corpse == null || corpse.Ragdoll == null || corpse.Ragdoll._owner != corpse) return HandoffResult.InvalidArgument;
 		bool coordinatorOwned = RagdollCoordinator.TryGetDragIdentity(corpse, out uint sequence);
 		bool hasRig = RigsByCorpse.TryGetValue(corpse, out ShadowRig rig);
 		bool pending = HasPendingDragRig(corpse.Ragdoll);
@@ -256,14 +255,14 @@ internal static partial class ShadowRagdollWorld
 	private static bool HandoffInvalid(HandoffLease lease, out bool backendFailure)
 	{
 		backendFailure = !UsingExternalBackend || !string.IsNullOrEmpty(_externalRuntime.Failure);
-		return backendFailure || lease.Corpse == null || !ReferenceEquals(lease.Corpse.Ragdoll, lease.Ragdoll) ||
+		return backendFailure || lease.Corpse == null || lease.Corpse.Ragdoll != lease.Ragdoll ||
 			!RagdollCoordinator.TryGetDragIdentity(lease.Corpse, out uint sequence) || sequence != lease.DeathSequence ||
 			!Enabled || RagdollCoordinator.FreezeCorpseRagdollsForWoundDebug;
 	}
 
 	private static void StepQueuedHandoff(HandoffLease lease, float now, int frame)
 	{
-		bool hasRig = RigsByCorpse.TryGetValue(lease.Corpse, out ShadowRig rig) && ReferenceEquals(rig.NativeRagdoll, lease.Ragdoll);
+		bool hasRig = RigsByCorpse.TryGetValue(lease.Corpse, out ShadowRig rig) && rig.NativeRagdoll == lease.Ragdoll;
 		if (!hasRig)
 		{
 			if (HasPendingDragRig(lease.Ragdoll)) return;
@@ -462,9 +461,7 @@ internal static partial class ShadowRagdollWorld
 
 	private static void DestroyBoneComponents(GameObject bone)
 	{
-		bone.GetComponents(HandoffJointScratch);
-		foreach (Joint joint in HandoffJointScratch) DestroyObject(joint);
-		HandoffJointScratch.Clear();
+		foreach (Joint joint in bone.GetComponents<Joint>()) DestroyObject(joint);
 		Rigidbody body = bone.GetComponent<Rigidbody>();
 		if (body != null) DestroyObject(body);
 	}
@@ -680,6 +677,5 @@ internal static partial class ShadowRagdollWorld
 		HandoffByCorpse.Clear();
 		NativePhysicsCorpses.Clear();
 		HandoffSnapshot.Clear();
-		HandoffJointScratch.Clear();
 	}
 }

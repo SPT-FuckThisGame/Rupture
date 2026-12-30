@@ -13,11 +13,9 @@ internal static class PhysicsCounterSampler
 	private const int MaximumRecorders = 192;
 	private const int MaximumTimeResults = 40;
 	private const int MaximumCounterResults = 60;
-	private const int MaximumAvailableMarkersToLog = 64;
 	private const int MaximumGateTransitions = 96;
 
-	// These names are present in the installed Unity 2022.3 player binary but are not
-	// necessarily returned by ProfilerRecorderHandle.GetAvailable in a release player.
+	// This player cannot enumerate its profiler markers, so the PhysX ones are looked up by name.
 	private static readonly string[] InstalledPhysicsMarkerNames =
 	{
 		"Physics.Simulate",
@@ -156,53 +154,15 @@ internal static class PhysicsCounterSampler
 	private static void Start()
 	{
 		DisposeRecorders();
-		List<ProfilerRecorderHandle> handles = new List<ProfilerRecorderHandle>();
-		ProfilerRecorderHandle.GetAvailable(handles);
-		HashSet<string> keys = new HashSet<string>(StringComparer.Ordinal);
-
-		foreach (ProfilerRecorderHandle handle in handles)
+		try
 		{
-			if (Samples.Count >= MaximumRecorders)
-			{
-				break;
-			}
-
-			try
-			{
-				ProfilerRecorderDescription description = ProfilerRecorderHandle.GetDescription(handle);
-				string category = description.Category.Name ?? string.Empty;
-				string name = description.Name ?? string.Empty;
-				if (!IsPhysicsMarker(category, name) || !keys.Add(category + "\n" + name))
-				{
-					continue;
-				}
-
-				ProfilerRecorder recorder = new ProfilerRecorder(
-					handle,
-					capacity: 1,
-					ProfilerRecorderOptions.StartImmediately | ProfilerRecorderOptions.SumAllSamplesInFrame);
-				if (!recorder.Valid)
-				{
-					recorder.Dispose();
-					continue;
-				}
-
-				Samples.Add(new Sample
-				{
-					Category = category,
-					Name = name,
-					Unit = description.UnitType,
-					Recorder = recorder
-				});
-			}
-			catch (Exception)
-			{
-				// Individual counters can be unavailable in a release player. Keep the remaining sample useful.
-			}
+			AddInstalledMarkers(ProfilerCategory.Physics, "Physics");
+			AddInstalledMarkers(ProfilerCategory.Internal, "Internal");
 		}
-
-		TryAddInstalledMarkers(keys, ProfilerCategory.Physics, "Physics");
-		TryAddInstalledMarkers(keys, ProfilerCategory.Internal, "Internal");
+		catch (Exception exception)
+		{
+			RupturePlugin.Log.LogWarning($"RPT profiler categories are unavailable: {exception.Message}");
+		}
 
 		_startedAt = Time.realtimeSinceStartup;
 		_lastObservedAt = _startedAt;
@@ -212,30 +172,34 @@ internal static class PhysicsCounterSampler
 		_running = true;
 		if (Samples.Count > 0)
 		{
-			RupturePlugin.Log.LogInfo($"RPT physics counter sample started: duration={SampleDurationSeconds:F0}s, recorders={Samples.Count}, availableMarkers={handles.Count}. Run RPTPhysicsSample again to stop early.");
+			RupturePlugin.Log.LogInfo($"RPT physics counter sample started: duration={SampleDurationSeconds:F0}s, recorders={Samples.Count} (known PhysX markers only; this game build cannot list the others). Run RPTPhysicsSample again to stop early.");
 		}
 		else
 		{
-			RupturePlugin.Log.LogWarning($"RPT physics capture started without native counters: duration={SampleDurationSeconds:F0}s, availableMarkers={handles.Count}. Gate and sleep transitions will still be recorded.");
-			LogAvailableMarkers(handles);
+			RupturePlugin.Log.LogWarning($"RPT physics capture started without native counters: duration={SampleDurationSeconds:F0}s. This game build cannot list its profiler markers and none of the known PhysX ones can be recorded. Gate and sleep transitions will still be recorded.");
 		}
 	}
 
-	private static void TryAddInstalledMarkers(HashSet<string> keys, ProfilerCategory category, string categoryName)
+	private static void AddInstalledMarkers(ProfilerCategory category, string categoryName)
 	{
 		foreach (string name in InstalledPhysicsMarkerNames)
 		{
-			if (Samples.Count >= MaximumRecorders || !keys.Add(categoryName + "\n" + name))
+			if (Samples.Count >= MaximumRecorders)
 			{
-				continue;
+				break;
 			}
 
 			try
 			{
-				ProfilerRecorder recorder = ProfilerRecorder.StartNew(
-					category,
-					name,
-					capacity: 1,
+				ProfilerRecorderHandle handle = ProfilerRecorderHandle.GetByName(category, name);
+				if (!handle.Valid)
+				{
+					continue;
+				}
+
+				ProfilerRecorder recorder = ProfilerRecorder.Create(
+					handle,
+					maxSampleCount: 1,
 					ProfilerRecorderOptions.StartImmediately | ProfilerRecorderOptions.SumAllSamplesInFrame);
 				if (!recorder.Valid)
 				{
@@ -247,35 +211,13 @@ internal static class PhysicsCounterSampler
 				{
 					Category = categoryName,
 					Name = name,
-					Unit = recorder.UnitType,
+					Unit = ProfilerRecorderHandle.GetDescription(handle).UnitType,
 					Recorder = recorder
 				});
 			}
 			catch (Exception)
 			{
 				// The marker is compiled into the player but may not be recordable in this build.
-			}
-		}
-	}
-
-	private static void LogAvailableMarkers(List<ProfilerRecorderHandle> handles)
-	{
-		int logged = 0;
-		foreach (ProfilerRecorderHandle handle in handles)
-		{
-			if (logged >= MaximumAvailableMarkersToLog)
-			{
-				break;
-			}
-
-			try
-			{
-				ProfilerRecorderDescription description = ProfilerRecorderHandle.GetDescription(handle);
-				RupturePlugin.Log.LogInfo($"RPT available profiler marker [{logged++}]: category={description.Category.Name}, marker={description.Name}, unit={description.UnitType}.");
-			}
-			catch (Exception)
-			{
-				// Ignore handles whose description is unavailable in this player build.
 			}
 		}
 	}
@@ -457,21 +399,6 @@ internal static class PhysicsCounterSampler
 		_lastUpdateEnabled = false;
 		_hasLastGateState = false;
 		_gateErrorLogged = false;
-	}
-
-	private static bool IsPhysicsMarker(string category, string name)
-	{
-		return category.IndexOf("Physics", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Physics", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("PhysX", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Pxs", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("ScScene", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Broadphase", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Narrowphase", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Collider", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Rigidbody", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Overlap", StringComparison.OrdinalIgnoreCase) >= 0 ||
-			name.IndexOf("Contact", StringComparison.OrdinalIgnoreCase) >= 0;
 	}
 
 	private static double ToMilliseconds(double nanoseconds)

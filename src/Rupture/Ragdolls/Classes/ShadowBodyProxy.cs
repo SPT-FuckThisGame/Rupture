@@ -73,7 +73,7 @@ internal sealed class UnityShadowBodyProxy : IShadowBodyProxy
 	public Transform transform => UnityBody != null ? UnityBody.transform : null;
 	public Vector3 position { get => UnityBody.position; set => UnityBody.position = value; }
 	public Quaternion rotation { get => UnityBody.rotation; set => UnityBody.rotation = value; }
-	public Vector3 velocity { get => UnityBody.velocity; set => UnityBody.velocity = value; }
+	public Vector3 velocity { get => UnityBody.linearVelocity; set => UnityBody.linearVelocity = value; }
 	public Vector3 angularVelocity { get => UnityBody.angularVelocity; set => UnityBody.angularVelocity = value; }
 	public Vector3 centerOfMass => UnityBody.centerOfMass;
 	public Vector3 worldCenterOfMass => UnityBody.worldCenterOfMass;

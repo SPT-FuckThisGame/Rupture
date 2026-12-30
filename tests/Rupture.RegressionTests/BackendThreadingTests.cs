@@ -8,7 +8,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Mono.Cecil;
-using UnityEngine;
 
 internal static class BackendThreadingTests
 {
@@ -21,6 +20,37 @@ internal static class BackendThreadingTests
 		TestSlicedCreationYieldsBetweenSlices(backend);
 		TestMovedCreationRunsThrough(backend);
 		BackendEnvironmentTimingTests.Run(backend);
+	}
+
+	/// <summary>
+	/// A runtime with only the owner-queue state. Its constructor allocates IL2CPP containers and its <c>Dispose</c> resets Unity
+	/// objects, neither of which exists outside the game.
+	/// </summary>
+	internal static object NewRuntime(Type type)
+	{
+		object runtime = RuntimeHelpers.GetUninitializedObject(type);
+		foreach (string name in new[] { "_ownerGate", "_ownerQueue", "_asyncQueue", "_activity" })
+		{
+			FieldInfo field = type.GetField(name, Flags);
+			field.SetValue(runtime, Activator.CreateInstance(field.FieldType, true));
+		}
+		type.GetField("_ownerSignal", Flags).SetValue(runtime, new AutoResetEvent(false));
+		return runtime;
+	}
+
+	private static void StartOwner(Type type, object runtime)
+	{
+		var owner = new Thread(() => type.GetMethod("OwnerLoop", Flags).Invoke(runtime, null)) { IsBackground = true };
+		type.GetField("_ownerThread", Flags).SetValue(runtime, owner);
+		owner.Start();
+	}
+
+	private static void StopOwner(Type type, object runtime)
+	{
+		type.GetField("_disposed", Flags).SetValue(runtime, true);
+		((AutoResetEvent)type.GetField("_ownerSignal", Flags).GetValue(runtime)).Set();
+		if (!((Thread)type.GetField("_ownerThread", Flags).GetValue(runtime)).Join(5000))
+			throw new Exception("The scene-owner thread did not stop.");
 	}
 
 	private static bool Derives(TypeDefinition type, params string[] baseNames)
@@ -65,10 +95,8 @@ internal static class BackendThreadingTests
 		MethodInfo rent = delegateWork.GetMethod("Rent", Flags);
 		MethodInfo enqueueAsync = type.GetMethod("EnqueueAsync", Flags);
 		MethodInfo enqueueOwner = type.GetMethod("EnqueueOwner", Flags);
-		object runtime = Activator.CreateInstance(type);
-		var owner = new Thread(() => type.GetMethod("OwnerLoop", Flags).Invoke(runtime, null)) { IsBackground = true };
-		type.GetField("_ownerThread", Flags).SetValue(runtime, owner);
-		owner.Start();
+		object runtime = NewRuntime(type);
+		StartOwner(type, runtime);
 		var order = new List<string>();
 		using var entered = new ManualResetEventSlim();
 		using var release = new ManualResetEventSlim();
@@ -88,7 +116,7 @@ internal static class BackendThreadingTests
 		}
 		string observed;
 		lock (order) observed = string.Join(",", order);
-		((IDisposable)runtime).Dispose();
+		StopOwner(type, runtime);
 		if (observed != "async-started,fifo,async-queued")
 			throw new Exception("Asynchronous environment work did not yield to the FIFO queue: " + observed);
 		Console.WriteLine("PASS: queued asynchronous environment work runs only after every FIFO operation; a started item finishes first.");
@@ -220,11 +248,9 @@ internal static class BackendThreadingTests
 				FieldInfo field = SceneType.GetField(name, Flags);
 				field.SetValue(Scene, Activator.CreateInstance(field.FieldType));
 			}
-			Runtime = Activator.CreateInstance(RuntimeType);
+			Runtime = NewRuntime(RuntimeType);
 			RuntimeType.GetField("_scene", Flags).SetValue(Runtime, Scene);
-			var owner = new Thread(() => RuntimeType.GetMethod("OwnerLoop", Flags).Invoke(Runtime, null)) { IsBackground = true };
-			RuntimeType.GetField("_ownerThread", Flags).SetValue(Runtime, owner);
-			owner.Start();
+			StartOwner(RuntimeType, Runtime);
 		}
 
 		/// <summary>A chunk of one single-mesh actor per given mesh identity.</summary>
@@ -236,8 +262,10 @@ internal static class BackendThreadingTests
 			IList snapshots = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(actorType));
 			foreach (string identity in meshes)
 			{
-				object mesh = Activator.CreateInstance(meshType, true);
-				meshType.GetField("Vertices", Flags).SetValue(mesh, new[] { Vector3.zero, Vector3.right, Vector3.up });
+				object mesh = RuntimeHelpers.GetUninitializedObject(meshType); // Its constructor reads Vector3.one.
+				// The native entry points are stubs, so the geometry itself is never read.
+				FieldInfo vertices = meshType.GetField("Vertices", Flags);
+				vertices.SetValue(mesh, Array.CreateInstance(vertices.FieldType.GetElementType(), 3));
 				meshType.GetField("Indices", Flags).SetValue(mesh, new uint[] { 0, 1, 2 });
 				meshType.GetField("RawHash", Flags).SetValue(mesh, identity);
 				meshType.GetField("Layout", Flags).SetValue(mesh, "test");
@@ -278,7 +306,7 @@ internal static class BackendThreadingTests
 
 		public void Dispose()
 		{
-			((IDisposable)Runtime).Dispose();
+			StopOwner(RuntimeType, Runtime);
 			try { Directory.Delete(_cacheRoot, true); } catch (IOException) { }
 		}
 

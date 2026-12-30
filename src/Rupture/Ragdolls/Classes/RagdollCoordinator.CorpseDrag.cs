@@ -11,14 +11,14 @@ internal static partial class RagdollCoordinator
 		if (corpse == null) return false;
 		if (StatesByCorpse.TryGetValue(corpse, out RagdollState state))
 		{
-			if (!ReferenceEquals(state.Corpse, corpse) || !ReferenceEquals(state.Ragdoll, corpse.Ragdoll)) return false;
+			if (state.Corpse != corpse || state.Ragdoll != corpse.Ragdoll) return false;
 			deathSequence = state.DeathSequence;
 			return true;
 		}
 		if (!string.IsNullOrEmpty(corpse.PlayerProfileID) && StatesByProfile.TryGetValue(corpse.PlayerProfileID, out state))
 		{
-			if (state.Corpse != null && !ReferenceEquals(state.Corpse, corpse)) return false;
-			if (state.Ragdoll != null && !ReferenceEquals(state.Ragdoll, corpse.Ragdoll)) return false;
+			if (state.Corpse != null && state.Corpse != corpse) return false;
+			if (state.Ragdoll != null && state.Ragdoll != corpse.Ragdoll) return false;
 			deathSequence = state.DeathSequence;
 			return true;
 		}
@@ -36,7 +36,7 @@ internal static partial class RagdollCoordinator
 	{
 		if (!IsNetworkAuthority) return false;
 		RagdollState state = GetStateForCorpse(corpse, allowRetired: true);
-		if (state == null || !ReferenceEquals(state.Corpse, corpse) || state.DeathSequence != deathSequence) return false;
+		if (state == null || state.Corpse != corpse || state.DeathSequence != deathSequence) return false;
 		ReactivateState(state, GetConfiguredDuration());
 		SendReactivationWake(state);
 		SendPoseSnapshot(corpse, force: true);
@@ -45,8 +45,8 @@ internal static partial class RagdollCoordinator
 
 	internal static void ReleaseDragMotion(Corpse corpse, CorpseRagdoll ragdoll, uint deathSequence)
 	{
-		if (corpse != null && ReferenceEquals(corpse.Ragdoll, ragdoll) && StatesByCorpse.TryGetValue(corpse, out RagdollState state) &&
-			ReferenceEquals(state.Ragdoll, ragdoll) && state.DeathSequence == deathSequence)
+		if (corpse != null && corpse.Ragdoll == ragdoll && StatesByCorpse.TryGetValue(corpse, out RagdollState state) &&
+			state.Ragdoll == ragdoll && state.DeathSequence == deathSequence)
 			ReactivateState(state, GetConfiguredDuration());
 	}
 

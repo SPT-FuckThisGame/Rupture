@@ -7,8 +7,6 @@ namespace Rupture.Ragdolls.Classes;
 
 internal static class RagdollPhysicsDiagnostics
 {
-	private static readonly List<Collider> ColliderScratch = new List<Collider>(16);
-
 	internal static void Update()
 	{
 		LethalImpulseExperiment.Update();
@@ -18,7 +16,6 @@ internal static class RagdollPhysicsDiagnostics
 	internal static void Reset()
 	{
 		PhysicsCounterSampler.Reset();
-		ColliderScratch.Clear();
 	}
 
 	internal static void LogStatus()
@@ -84,7 +81,7 @@ internal static class RagdollPhysicsDiagnostics
 
 			RupturePlugin.Log.LogInfo($"RPT physics status: nativeHitMask={EFT.Ballistics.BallisticsCalculatorConstants.HitMask.value}, supportEnabled={PhysicsExtensions.UpdateController.Enabled}, " +
 				$"updateMode={PhysicsExtensions.Simulation.UpdateMode}, " +
-				$"simulationMode={Physics.simulationMode}, autoSyncTransforms={Physics.autoSyncTransforms}, " +
+				$"simulationMode={Physics.simulationMode}, " +
 				$"updateEnabled={PhysicsExtensions.Simulation.UpdateEnabled}, " +
 				$"fixedDeltaTime={Time.fixedDeltaTime:F4}, averageSimulationDelta={PhysicsExtensions.Simulation.SimulationAVGDeltaTime:F4}, " +
 				$"supported={supported}, active={supportedActive}, visible={supportedVisible}, dynamic={supportedDynamic}, awake={supportedAwake}, " +
@@ -118,9 +115,7 @@ internal static class RagdollPhysicsDiagnostics
 					continue;
 				}
 
-				ColliderScratch.Clear();
-				rigidbody.GetComponentsInChildren(includeInactive: true, result: ColliderScratch);
-				int ownedColliders = ColliderScratch.Count(collider => collider != null && collider.attachedRigidbody == rigidbody);
+				int ownedColliders = rigidbody.GetComponentsInChildren<Collider>(true).Count(collider => collider != null && collider.attachedRigidbody == rigidbody);
 				string layer = LayerMask.LayerToName(rigidbody.gameObject.layer);
 				if (string.IsNullOrEmpty(layer))
 				{
@@ -130,11 +125,10 @@ internal static class RagdollPhysicsDiagnostics
 				RupturePlugin.Log.LogInfo($"RPT supported body [{index++}]: id={rigidbody.GetInstanceID()}, name={rigidbody.name}, " +
 					$"path={PhysicsSceneCensus.GetHierarchyPath(rigidbody.transform)}, layer={layer}, " +
 					$"active={rigidbody.gameObject.activeInHierarchy}, kinematic={rigidbody.isKinematic}, sleeping={rigidbody.IsSleeping()}, " +
-					$"detectCollisions={rigidbody.detectCollisions}, collisionMode={rigidbody.collisionDetectionMode}, colliders={ownedColliders}, " +
+					$"collisionMode={rigidbody.collisionDetectionMode}, colliders={ownedColliders}, " +
 					$"rptTracked={RagdollCoordinator.IsTrackedBody(rigidbody)}, visibilityCheck={entry.visibilityChecker != null}, " +
 					$"owners={PhysicsSceneCensus.GetOwnerTypes(rigidbody)}.");
 			}
-			ColliderScratch.Clear();
 		}
 		catch (Exception exception)
 		{

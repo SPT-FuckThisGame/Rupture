@@ -57,10 +57,22 @@ public static class CasingRuntimeTests
             world._ammoShells.Add(visual); manager.SetUsed(visual, jam ? false : used); manager.Spawn(world, visual);
             manager.Activated(visual.Shell, root.transform.position, Vector3.right, new Vector3(0, 2, 0), Vector3.forward);
             if (jam) manager.SetUsed(visual, used);
-            manager.Admit(visual, 1);
+            visual.c = 1; AdmitNoted();
             return visual;
         }
         void Tick() { manager.BeforeStep(runtime, 1f / 60f); runtime.Complete(); }
+        // Admits what was ejected without taking a world step, so a test controls which step creates the actor.
+        void AdmitNoted()
+        {
+            var noted = (System.Collections.IList)typeof(CasingWorld).GetField("_noted", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(manager);
+            var admit = typeof(CasingWorld).GetMethod("Admit", BindingFlags.Instance | BindingFlags.NonPublic);
+            while (noted.Count != 0) { object source = noted[0]; noted.RemoveAt(0); admit.Invoke(manager, new[] { source }); }
+        }
+        bool IsOwned(EFT.AssetsManager.AmmoPoolObject visual)
+        {
+            var map = typeof(CasingWorld).GetField("_byVisual", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(manager);
+            return (bool)map.GetType().GetMethod("TryGetValue", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(map, new object[] { visual, null });
+        }
         var live = Spawn(false);
         Check(manager.AllowReturn(live) && !manager.HasWork(), "ejected live round remains native");
         live.transform.Find("patron_556x45_m855_full_LOD0").gameObject.SetActive(true);
@@ -86,7 +98,7 @@ public static class CasingRuntimeTests
         Check(!world._ammoShells.Contains(first) && first.transform.parent.name == "Rupture casings", "successful creation transfers cleanup and presentation ownership");
         Check(runtime.EnvironmentAcquires > 0, "casing-only world obtains environment support");
         manager.ReceiveCompleted(runtime);
-        Check(!manager.HasWork() && manager.IsOwned(first), "retained sleeping casing does not require another step");
+        Check(!manager.HasWork() && IsOwned(first), "retained sleeping casing does not require another step");
         runtime.InjectState(new CasingState { Id=runtime.LastDescriptor.Id, Pose=runtime.LastDescriptor.Pose, Flags=0 });
         manager.ReceiveCompleted(runtime);
         Check(manager.HasWork(), "environment-driven casing wake restarts simulation");
@@ -209,6 +221,8 @@ public static class CasingRuntimeTests
             Spawn(true, false, Vector3.zero, local ? new LocalShellListener() : null); Tick();
             ulong id = runtime.LastDescriptor.Id; manager.ReceiveCompleted(runtime); return id;
         }
+        // A casing that was published asleep stays silent, so these are published awake.
+        runtime.CreateFlags = 0;
         ulong remoteId = ShotId(false), localId = ShotId(true);
         CasingAudio.Calls.Clear();
         runtime.InjectContacts(new CasingContact { Id = remoteId, Position = Vector3.forward, Normal = Vector3.up, Speed = 1 },
@@ -257,6 +271,8 @@ namespace EFT.AssetsManager
     {
         public EFT.Shell Shell;
         public bool ShouldBeDestroyed;
+        public float c;
+        public System.IntPtr Pointer => (System.IntPtr)GetHashCode();
         public int Returns;
         public void StartAutoDestroyCountDown(float value) { enabled = true; }
     }
@@ -332,6 +348,7 @@ internal sealed class CasingBackendFixture : IExternalPhysicsRuntime, IExternalE
     internal int LastCreates, LastRemoves, LastImpacts, EnvironmentAcquires, EnvironmentReleases;
     internal int SyncCasingEnvironments, TryAcquires, AreaRequests, AreaCancels;
     internal ExternalEnvironmentPrefetchState AcquireState = ExternalEnvironmentPrefetchState.Ready;
+    internal uint CreateFlags = 1u;
     internal uint LastAreaConsumer;
     internal Vector3 LastAreaCenter, LastAreaSweepEnd;
     internal CasingImpact LastImpact;
@@ -366,7 +383,7 @@ internal sealed class CasingBackendFixture : IExternalPhysicsRuntime, IExternalE
         for (int i = 0; i < _completed.CreateCount; i++)
         {
             var d = _completed.Creates[i];
-            _completed.States[i] = new CasingState { Id = d.Id, Pose = d.Pose, Velocity = Vector3.zero, Flags = FailCreation ? 2u : 1u };
+            _completed.States[i] = new CasingState { Id = d.Id, Pose = d.Pose, Velocity = Vector3.zero, Flags = FailCreation ? 2u : CreateFlags };
         }
     }
     public bool EnsureEnvironment(uint id, Vector3 p, Vector3 e, out int result, out string failure) { EnvironmentAcquires++; result = 0; failure = null; return true; }

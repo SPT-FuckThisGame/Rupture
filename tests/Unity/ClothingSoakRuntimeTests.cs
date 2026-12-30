@@ -43,8 +43,8 @@ public static class ClothingSoakRuntimeTests
         Check(blood!=null,"actual EFT blood texture loaded");
         if (_sharedComparisonOnly)
         {
-            Comfort.Common.Singleton<Systems.Effects.Effects>.Instance=new Systems.Effects.Effects();
-            Comfort.Common.Singleton<Systems.Effects.Effects>.Instance.TexDecals.Blood=blood;
+            Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance=new Il2CppSystems.Effects.Effects();
+            Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance.TexDecals.Blood=blood;
             var sharedMaterial=new Material(Shader.Find("Hidden/Rupture_Test_Decal"));
             try
             {
@@ -64,8 +64,8 @@ public static class ClothingSoakRuntimeTests
         }
         var appearance=ClothingSoakAppearanceTests.Run(blood,TextureDecalsPainter.Compositor,nativeProjection,output);
         int initialPixels=0,finalPixels=0;float downhill=0;
-        Comfort.Common.Singleton<Systems.Effects.Effects>.Instance=new Systems.Effects.Effects();
-        Comfort.Common.Singleton<Systems.Effects.Effects>.Instance.TexDecals.Blood=blood;
+        Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance=new Il2CppSystems.Effects.Effects();
+        Comfort.Common.Singleton<Il2CppSystems.Effects.Effects>.Instance.TexDecals.Blood=blood;
         var material=new Material(Shader.Find("Hidden/Rupture_Test_Decal"));
         var samples=new List<Sample>();
         foreach(int count in new[]{1,8,24})

@@ -52,8 +52,7 @@ internal static class ImpactStateService
     internal static VictimState Get(Player player)
     {
         if (player == null || string.IsNullOrEmpty(player.ProfileId)) return null;
-        if (!States.TryGetValue(player.ProfileId, out VictimState state) ||
-            !ReferenceEquals(state.Player, player))
+        if (!States.TryGetValue(player.ProfileId, out VictimState state) || state.Player != player)
         {
             state = new VictimState { Player = player,
                 AwaitingDeathSnapshot = RagdollCoordinator.IsNetworkAuthority && MultiplayerRuntime.Current.IsObservedPlayer(player) && !player.IsAI };
@@ -109,7 +108,7 @@ internal static class ImpactStateService
         if (index < 0 || delta <= 0 || !health.IsAlive) return;
         foreach (VictimState state in States.Values)
         {
-            if (state.Player == null || !ReferenceEquals(state.Player.HealthController, health)) continue;
+            if (state.Player == null || state.Player.HealthController?.Pointer != health.Pointer) continue;
             var value = health.GetBodyPartHealth(part, false);
             state.Limbs[index].Heal(true, delta, value.Current, value.Maximum);
             if (index >= 2) Health.BotSeverPolicy.Healed(state.LivingLegs[index - 2], true, value.Current - healthBeforeHealing);
@@ -144,7 +143,7 @@ internal static class ImpactStateService
 
     internal static bool IsTerminalDeath(Player player) => player != null &&
         !string.IsNullOrEmpty(player.ProfileId) && States.TryGetValue(player.ProfileId, out VictimState state) &&
-        ReferenceEquals(state.Player, player) && (state.TerminalDeathObserved || state.DeathApplied);
+        state.Player == player && (state.TerminalDeathObserved || state.DeathApplied);
 
     // OnDead runs inside health damage, before the damage postfix records the
     // lethal momentum. Let that path finish before supplying a lifecycle-only death.
@@ -200,7 +199,7 @@ internal static class ImpactStateService
         int leg = Health.BotSeverStateService.Leg(part);
         if (leg < 0 || !health.IsAlive) return;
         foreach (VictimState state in States.Values)
-            if (state.Player != null && ReferenceEquals(state.Player.HealthController, health))
+            if (state.Player != null && state.Player.HealthController?.Pointer == health.Pointer)
             { state.LivingLegs[leg].ResetBuildup(); break; }
     }
 
@@ -231,7 +230,7 @@ internal static class ImpactStateService
 
     internal static void CorpseImpact(EFT.Ballistics.Shot shot, ImpactData sample)
     {
-        if (shot == null || shot.HitCollider == null || shot.BlockedBy != null || shot.DeflectedBy != null || shot.Damage <= 0 || shot.AvoidAdditionalDamage || !shot.IsForwardHit) return;
+        if (shot == null || shot.HitCollider == null || shot.BlockedBy.HasValue || shot.DeflectedBy.HasValue || shot.Damage <= 0 || shot.AvoidAdditionalDamage || !shot.IsForwardHit) return;
         Corpse corpse = shot.HitCollider.GetComponentInParent<Corpse>();
         if (corpse == null) ShadowRagdollWorld.TryResolveHitCorpse(shot.HitCollider, out corpse);
         if (corpse == null || ShadowRagdollWorld.IsIndependentWeaponHit(corpse, shot.HitCollider) ||
@@ -278,7 +277,7 @@ internal static class ImpactStateService
         BodyPartCollider collider = shot.HittedBallisticCollider as BodyPartCollider;
         // Armor plates carry a deviation child shot that reaches the body part itself; a blocked or deflected shot does no damage.
         if (collider == null || collider is ArmorPlateCollider || string.IsNullOrEmpty(collider.PlayerProfileID) ||
-            shot.Damage <= 0f || shot.BlockedBy != null || shot.DeflectedBy != null) return;
+            shot.Damage <= 0f || shot.BlockedBy.HasValue || shot.DeflectedBy.HasValue) return;
         Player victim = Singleton<GameWorld>.Instance.GetAlivePlayerByProfileID(collider.PlayerProfileID);
         if (victim == null || victim.IsYourPlayer || victim.HealthController == null || !victim.HealthController.IsAlive) return;
         VictimState state = Get(victim);

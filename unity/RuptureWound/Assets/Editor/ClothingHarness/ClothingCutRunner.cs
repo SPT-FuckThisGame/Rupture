@@ -231,7 +231,7 @@ namespace Rupture.ClothingHarness
             RendererFixture fixture = work.Fixture;
             // WTT's 2022.3.43f2 bundles use the same decoded fixture channels; their
             // in-memory readability recovery is also load-tested in the f1 editor.
-            if (fixture.UnityVersion != "2022.3.43f1" && fixture.UnityVersion != "2022.3.43f2")
+            if (fixture.UnityVersion != "6000.5.7f1" && fixture.UnityVersion != "2022.3.43f2")
                 throw new InvalidDataException("Unexpected asset Unity version: " + fixture.UnityVersion);
             Transform space = NewObject(fixture.Renderer, view.transform).transform;
             view.LodSpaces.Add(space.gameObject, fixture.LodLevel);
@@ -240,7 +240,7 @@ namespace Rupture.ClothingHarness
                 space = NewObject("Prefab transform", space).transform;
                 space.localPosition = FixtureMesh.V(local.Position);
                 space.localRotation = new Quaternion(local.Rotation[0], local.Rotation[1], local.Rotation[2], local.Rotation[3]);
-                space.localScale = FixtureMesh.V(local.Scale);
+                // Not the scale: the game sizes a skinned mesh by its skeleton, and some garments carry 0.1 here.
             }
             work.Space = space;
             work.Source = fixture.Mesh.Create(); view.Owned.Add(work.Source);
@@ -299,7 +299,7 @@ namespace Rupture.ClothingHarness
             work.Report.Stage = "source-capture";
             var spec = new Cutter.CutSpec { ProximalStart = start, Joint = joint, DistalEnd = end,
                 LimbRoot = limbRoot, Level = level, IsLeg = leg, Seed = seed, IncludeAnatomicalDetails = false };
-            if (!Cutter.TryCaptureClassificationWork(work.Source, space, work.Bones, new[] { spec }, out work.Classification, out string failure))
+            if (!Cutter.TryCaptureClassificationWork(work.Source, work.Bones, new[] { spec }, out work.Classification, out string failure))
                 throw new InvalidDataException(failure);
             work.Classification.CaptureEnabled = true;
         }

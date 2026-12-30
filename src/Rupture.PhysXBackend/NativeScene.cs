@@ -32,14 +32,11 @@ internal sealed class NativeScene : IDisposable
 	private bool _requireResident;
 	internal int MaterialCount => _materials.Count;
 
-	internal NativeScene(NativeApi api, ExternalBackendOptions options, NativeApi.UnitySceneSettings sourceSceneSettings)
+	/// <summary>Owner thread; <paramref name="desc"/> is built on main because it reads Unity's physics settings.</summary>
+	internal NativeScene(NativeApi api, ExternalBackendOptions options, NativeApi.SceneDesc desc)
 	{
 		_api = api;
 		_options = options;
-		NativeApi.SceneDesc desc = NativeApi.SceneDesc.Create(options.DispatcherThreads, sourceSceneSettings);
-		// EFT's scene is PGS (the source reading hard-codes it); the solver is the one scene setting Rupture chooses itself.
-		desc.SolverType = (uint)options.Solver;
-		desc.GraphicalCasings = options.GraphicalCasings ? 1u : 0u;
 		_api.Check(_api.CreateScene(ref desc, out _handle), "rptpx_create_scene");
 	}
 
@@ -351,7 +348,7 @@ internal sealed class NativeScene : IDisposable
 			StructSize = (uint)Marshal.SizeOf<NativeApi.ShapeDesc>(), GeometryKind = shape.GeometryKind,
 			MeshHandle = geometryHandle, MaterialHandle = GetMaterial(material),
 			LocalPose = shape.LocalPose, Dimensions = new NativeApi.Vec3(shape.Dimensions),
-			MeshScale = new NativeApi.Vec3(shape.Mesh?.NativeScale ?? Vector3.one),
+			MeshScale = shape.Mesh != null ? new NativeApi.Vec3(shape.Mesh.NativeScale) : new NativeApi.Vec3 { X = 1f, Y = 1f, Z = 1f },
 			GeometryFlags = shape.GeometryFlags,
 			LayerBits = shape.LayerBits, CollidesWithBits = shape.CollidesWithBits,
 			OwnerGroup = shape.OwnerGroup, ShapeId = unchecked((uint)shape.ColliderId),
@@ -580,13 +577,13 @@ internal readonly struct MaterialKey : IEquatable<MaterialKey>
 {
 	internal readonly float StaticFriction, DynamicFriction, Bounciness;
 	internal readonly uint FrictionCombine, BounceCombine;
-	internal MaterialKey(PhysicMaterial material)
+	internal MaterialKey(PhysicsMaterial material)
 	{
 		StaticFriction = material?.staticFriction ?? 0.6f;
 		DynamicFriction = material?.dynamicFriction ?? 0.6f;
 		Bounciness = material?.bounciness ?? 0f;
-		FrictionCombine = MapCombine(material?.frictionCombine ?? PhysicMaterialCombine.Average);
-		BounceCombine = MapCombine(material?.bounceCombine ?? PhysicMaterialCombine.Average);
+		FrictionCombine = MapCombine(material?.frictionCombine ?? PhysicsMaterialCombine.Average);
+		BounceCombine = MapCombine(material?.bounceCombine ?? PhysicsMaterialCombine.Average);
 	}
 	internal MaterialKey(NativeApi.MaterialDesc material)
 	{
@@ -599,13 +596,13 @@ internal readonly struct MaterialKey : IEquatable<MaterialKey>
 	public bool Equals(MaterialKey other) => StaticFriction.Equals(other.StaticFriction) && DynamicFriction.Equals(other.DynamicFriction) && Bounciness.Equals(other.Bounciness) && FrictionCombine == other.FrictionCombine && BounceCombine == other.BounceCombine;
 	public override bool Equals(object value) => value is MaterialKey other && Equals(other);
 	public override int GetHashCode() => (((StaticFriction.GetHashCode() * 397) ^ DynamicFriction.GetHashCode()) * 397 ^ Bounciness.GetHashCode()) * 397 ^ (int)(FrictionCombine * 7 + BounceCombine);
-	private static uint MapCombine(PhysicMaterialCombine value)
+	private static uint MapCombine(PhysicsMaterialCombine value)
 	{
 		switch (value)
 		{
-		case PhysicMaterialCombine.Minimum: return 1;
-		case PhysicMaterialCombine.Multiply: return 2;
-		case PhysicMaterialCombine.Maximum: return 3;
+		case PhysicsMaterialCombine.Minimum: return 1;
+		case PhysicsMaterialCombine.Multiply: return 2;
+		case PhysicsMaterialCombine.Maximum: return 3;
 		default: return 0;
 		}
 	}
@@ -663,8 +660,8 @@ internal sealed class ActorSnapshot
 		snapshot.Body = new NativeApi.BodyDesc
 		{
 			StructSize = (uint)Marshal.SizeOf<NativeApi.BodyDesc>(), Kind = kinematic ? 2u : 1u,
-			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.velocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
-			Mass = body.mass, LinearDamping = body.drag, AngularDamping = body.angularDrag, SleepThreshold = body.sleepThreshold,
+			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.linearVelocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
+			Mass = body.mass, LinearDamping = body.linearDamping, AngularDamping = body.angularDamping, SleepThreshold = body.sleepThreshold,
 			MaxAngularVelocity = body.maxAngularVelocity, MaxDepenetrationVelocity = body.maxDepenetrationVelocity,
 			SolverPositionIterations = (uint)body.solverIterations, SolverVelocityIterations = (uint)body.solverVelocityIterations,
 			// EFT authority corpses use Discrete, but our elapsed-time steps can be
@@ -776,8 +773,8 @@ internal sealed class ActorSnapshot
 		snapshot.Body = new NativeApi.BodyDesc
 		{
 			StructSize = (uint)Marshal.SizeOf<NativeApi.BodyDesc>(), Kind = kinematic ? 2u : 1u,
-			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.velocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
-			Mass = mass, LinearDamping = body.drag, AngularDamping = body.angularDrag, SleepThreshold = body.sleepThreshold,
+			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.linearVelocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
+			Mass = mass, LinearDamping = body.linearDamping, AngularDamping = body.angularDamping, SleepThreshold = body.sleepThreshold,
 			MaxAngularVelocity = body.maxAngularVelocity, MaxDepenetrationVelocity = body.maxDepenetrationVelocity,
 			SolverPositionIterations = (uint)body.solverIterations, SolverVelocityIterations = (uint)body.solverVelocityIterations,
 			Flags = 1u | (!body.useGravity ? 2u : 0u),
@@ -814,8 +811,8 @@ internal sealed class ActorSnapshot
 		snapshot.Body = new NativeApi.BodyDesc
 		{
 			StructSize = (uint)Marshal.SizeOf<NativeApi.BodyDesc>(), Kind = kinematic ? 2u : 1u,
-			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.velocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
-			Mass = mass, LinearDamping = body.drag, AngularDamping = body.angularDrag, SleepThreshold = body.sleepThreshold,
+			Pose = new NativeApi.Pose(body.position, body.rotation), LinearVelocity = new NativeApi.Vec3(body.linearVelocity), AngularVelocity = new NativeApi.Vec3(body.angularVelocity),
+			Mass = mass, LinearDamping = body.linearDamping, AngularDamping = body.angularDamping, SleepThreshold = body.sleepThreshold,
 			MaxAngularVelocity = body.maxAngularVelocity, MaxDepenetrationVelocity = body.maxDepenetrationVelocity,
 			SolverPositionIterations = (uint)body.solverIterations, SolverVelocityIterations = (uint)body.solverVelocityIterations,
 			Flags = 1u | (!body.useGravity ? 2u : 0u),
@@ -863,7 +860,7 @@ internal sealed class ActorSnapshot
 		snapshot.Shapes.Add(new ShapeSnapshot
 		{
 			GeometryKind = 3, LocalPose = new NativeApi.Pose(Vector3.zero, Quaternion.identity),
-			Dimensions = new Vector3(0.06f, 0.1f, 0f), Material = new MaterialKey((PhysicMaterial)null),
+			Dimensions = new Vector3(0.06f, 0.1f, 0f), Material = new MaterialKey((PhysicsMaterial)null),
 			LayerBits = deadbodyBits, CollidesWithBits = (uint)environmentMask | deadbodyBits,
 			ContactOffset = 0.01f, Enabled = true
 		});
@@ -1074,14 +1071,14 @@ internal sealed class JointSnapshot
 	/// <summary>Throwaway limited D6 joint between two warmup actors; it carries the same descriptor shape as a corpse joint.</summary>
 	internal static JointSnapshot CreateWarmupD6(ulong body, ulong connected)
 	{
-		NativeApi.Pose identity = new NativeApi.Pose(Vector3.zero, Quaternion.identity);
+		NativeApi.Pose identity = NativeApi.Pose.Identity;
 		return new JointSnapshot
 		{
 			Kind = JointSnapshotKind.Character,
 			D6 = new NativeApi.D6JointDesc
 			{
 				StructSize = (uint)Marshal.SizeOf<NativeApi.D6JointDesc>(), Actor0 = body, Actor1 = connected,
-				LocalPose0 = identity, LocalPose1 = identity, LinearLimit = new NativeApi.Vec3(Vector3.zero),
+				LocalPose0 = identity, LocalPose1 = identity,
 				TwistLower = -0.35f, TwistUpper = 0.35f, SwingY = 0.5f, SwingZ = 0.5f,
 				BreakForce = float.MaxValue, BreakTorque = float.MaxValue, Projection = 1u,
 				ProjectionLinearTolerance = 0.01f, ProjectionAngularTolerance = 0.1f,

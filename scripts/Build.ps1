@@ -9,9 +9,9 @@ unless -Install is given.
 -Install refuses while EscapeFromTarkov runs, overwrites the payload files in BepInEx/plugins/rupture in place (no
 backup, nothing deleted) and writes artifacts/install-receipt.json.
 .PARAMETER SptInstallPath
-SPT install root. Default: $env:TARKOV_SPT_INSTALL.
-.PARAMETER FikaPluginPath
-Directory holding Fika.Core.dll. Default: the install's BepInEx/plugins/Fika.
+SPT install root. Default: $env:TARKOV_SPT5_INSTALL.
+.PARAMETER PhysXRepositoryPath
+Checkout of the pinned PhysX source. Default: artifacts/dependencies/PhysX-4.1.2.
 .PARAMETER Install
 Copy the packaged payload into the SPT install.
 .PARAMETER SkipBuild
@@ -20,8 +20,7 @@ Package the existing managed and native build output.
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL,
-    [string]$FikaPluginPath,
+    [string]$SptInstallPath = $env:TARKOV_SPT5_INSTALL,
     [string]$PhysXRepositoryPath,
     [switch]$Install,
     [switch]$SkipBuild
@@ -61,14 +60,13 @@ function Write-Utf8([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
 }
 
-if ([string]::IsNullOrWhiteSpace($SptInstallPath)) { throw 'SPT install path is empty. Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
+if ([string]::IsNullOrWhiteSpace($SptInstallPath)) { throw 'SPT install path is empty. Set TARKOV_SPT5_INSTALL or pass -SptInstallPath.' }
 $SptInstallPath = [IO.Path]::GetFullPath($SptInstallPath).TrimEnd('\', '/')
-foreach ($required in 'BepInEx\core\BepInEx.dll', 'EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll') {
-    if (!(Test-Path -LiteralPath (Join-Path $SptInstallPath $required) -PathType Leaf)) { throw "SPT install '$SptInstallPath' lacks $required." }
+foreach ($required in 'GameAssembly.dll', 'BepInEx\core\BepInEx.Unity.IL2CPP.dll') {
+    if (!(Test-Path -LiteralPath (Join-Path $SptInstallPath $required) -PathType Leaf)) { throw "SPT install '$SptInstallPath' is not an SPT 5.0 install: it lacks $required." }
 }
 
 $referenceArgs = @("-p:SptInstallPath=$SptInstallPath")
-if ($FikaPluginPath) { $referenceArgs += "-p:FikaPluginPath=$FikaPluginPath" }
 $propertyJson = & dotnet msbuild (Join-Path $repoRoot 'src/Rupture/Rupture.csproj') -nologo -getProperty:ModName -getProperty:Version -getProperty:SptLabel @referenceArgs
 if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate Directory.Build.props through MSBuild.' }
 $props = (($propertyJson -join "`n") | ConvertFrom-Json).Properties
@@ -97,12 +95,11 @@ if (!$?) { throw 'Wound bundle validation failed.' }
 $pluginEntry = 'BepInEx/plugins/rupture'
 $payload = [ordered]@{}
 foreach ($entry in @(
-    @("src/Rupture.Fika/bin/$Configuration/netstandard2.1/Rupture.Fika.dll", "Rupture.Fika.dll"),
-    @("src/Rupture/bin/$Configuration/netstandard2.1/Rupture.dll", "Rupture.dll"),
-    @("src/Rupture.PhysXBackend/bin/$Configuration/netstandard2.1/Rupture.PhysXBackend.dll", "Rupture.PhysXBackend.dll"),
+    @("src/Rupture/bin/$Configuration/net10.0/Rupture.dll", "Rupture.dll"),
+    @("src/Rupture.PhysXBackend/bin/$Configuration/net10.0/Rupture.PhysXBackend.dll", "Rupture.PhysXBackend.dll"),
     @("assets/bundles/rupture-wound.bundle", "rupture-wound.bundle"),
     @("assets/bundles/rupture-blood.bundle", "rupture-blood.bundle"),
-    @("src/Rupture/bin/$Configuration/netstandard2.1/AssetsTools.NET.dll", "AssetsTools.NET.dll"),
+    @("src/Rupture/bin/$Configuration/net10.0/AssetsTools.NET.dll", "AssetsTools.NET.dll"),
     @("src/Rupture/Clothing/AssetsTools.NET-LICENSE.txt", "AssetsTools.NET-LICENSE.txt"),
     @("src/Rupture.PhysXBackend/physx-backend.json", "physx-backend.json"),
     @("src/Rupture.PhysX.Native/PhysX-LICENSE.txt", "PhysX-LICENSE.txt")

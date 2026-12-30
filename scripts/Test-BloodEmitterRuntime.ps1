@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the production blood emitter, tracking, and human-head stream regressions in Unity.
 .DESCRIPTION
-Requires PowerShell and Unity 2022.3.43f1 (override -UnityEditorPath when needed).
+Requires PowerShell and Unity 6000.5.7f1 (override -UnityEditorPath when needed).
 The eligibility suite extracts current CanStartStream, typed standalone/Fika IsHumanPlayer
 methods, and the real StartOrReplace/Receive/ProcessPending/RestoreLivingVisuals bodies.
 Foreign player/network/render boundaries are fixtures; eligibility is never substituted.
@@ -21,12 +21,12 @@ Copy-Item src/Rupture/Dismemberment/Classes/BloodStreams/PulsatingBloodStreamSys
 # An existing frozen emitter performance comparison can still be added with -BaselineSource.
 #>
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe', [string]$BaselineSource, [string]$StartBaselineSource)
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe', [string]$BaselineSource, [string]$StartBaselineSource)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repo 'artifacts/BloodEmitterRuntimeUnity'
 foreach ($dir in @('Assets/Editor','ProjectSettings','Packages')) { New-Item -ItemType Directory -Force (Join-Path $project $dir) | Out-Null }
-Set-Content (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.physics":"1.0.0","com.unity.modules.jsonserialize":"1.0.0"}}'
 $runtimePath = Join-Path $repo 'src/Rupture/Dismemberment/Classes/BloodStreams/PulsatingBloodStreamSystem.cs'
 function Get-ProductionBlock([string]$source, [string]$marker) {

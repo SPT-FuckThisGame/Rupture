@@ -49,7 +49,7 @@ public sealed class ExternalTransientConvexShape
 	public uint[] Indices { get; set; }
 	public Vector3 LocalPosition { get; set; }
 	public Quaternion LocalRotation { get; set; } = Quaternion.identity;
-	public PhysicMaterial Material { get; set; }
+	public PhysicsMaterial Material { get; set; }
 	public float ContactOffset { get; set; } = 0.01f;
 }
 
@@ -120,7 +120,7 @@ public readonly struct ExternalStepResult
 
 public readonly struct ExternalBoxShape
 {
-	public ExternalBoxShape(Vector3 center, Vector3 size, PhysicMaterial material, float contactOffset)
+	public ExternalBoxShape(Vector3 center, Vector3 size, PhysicsMaterial material, float contactOffset)
 	{
 		Center = center;
 		Size = size;
@@ -131,7 +131,7 @@ public readonly struct ExternalBoxShape
 	}
 
 	// Oriented geometry in unscaled actor-local metres; scale is already baked by the fitter.
-	public ExternalBoxShape(Vector3 center, Vector3 size, Quaternion rotation, PhysicMaterial material, float contactOffset)
+	public ExternalBoxShape(Vector3 center, Vector3 size, Quaternion rotation, PhysicsMaterial material, float contactOffset)
 		: this(center, size, material, contactOffset)
 	{ Rotation = rotation; ActorSpace = true; }
 
@@ -139,13 +139,13 @@ public readonly struct ExternalBoxShape
 	public Vector3 Size { get; }
 	public Quaternion Rotation { get; }
 	public bool ActorSpace { get; }
-	public PhysicMaterial Material { get; }
+	public PhysicsMaterial Material { get; }
 	public float ContactOffset { get; }
 }
 
 public sealed class ExternalRoundedBoxShape
 {
-	public ExternalRoundedBoxShape(Vector3 center, Vector3 size, PhysicMaterial material, float contactOffset)
+	public ExternalRoundedBoxShape(Vector3 center, Vector3 size, PhysicsMaterial material, float contactOffset)
 	{
 		Center = center;
 		Size = size;
@@ -154,7 +154,7 @@ public sealed class ExternalRoundedBoxShape
 		Rotation = Quaternion.identity;
 	}
 
-	public ExternalRoundedBoxShape(Vector3 center, Vector3 size, Quaternion rotation, PhysicMaterial material, float contactOffset)
+	public ExternalRoundedBoxShape(Vector3 center, Vector3 size, Quaternion rotation, PhysicsMaterial material, float contactOffset)
 		: this(center, size, material, contactOffset)
 	{ Rotation = rotation; ActorSpace = true; }
 
@@ -162,7 +162,7 @@ public sealed class ExternalRoundedBoxShape
 	public Vector3 Size { get; }
 	public Quaternion Rotation { get; }
 	public bool ActorSpace { get; }
-	public PhysicMaterial Material { get; }
+	public PhysicsMaterial Material { get; }
 	public float ContactOffset { get; }
 }
 

@@ -54,8 +54,10 @@ internal static class CorpseRenderDiagnostics
 		{
 			Log($"{label}: body='{entry.body.name}', corpse={entry.corpse}, onScreen={entry.onScreen}, distance={entry.distance:F2}m.");
 			foreach (Renderer renderer in entry.renderers) LogRenderer(renderer, camera, frustum);
-			foreach (LODGroup group in entry.renderers.Select(renderer => renderer.GetComponentInParent<LODGroup>()).Where(group => group != null).Distinct())
-				LogLodGroup(group, camera);
+			// Grouped by instance id: two wrappers of one LODGroup are not equal.
+			foreach (var groups in entry.renderers.Select(renderer => renderer.GetComponentInParent<LODGroup>()).Where(group => group != null)
+				.GroupBy(group => group.GetInstanceID()))
+				LogLodGroup(groups.First(), camera);
 			if (apply == null) continue;
 			foreach (SkinnedMeshRenderer skin in entry.renderers.OfType<SkinnedMeshRenderer>()) apply(skin);
 		}
@@ -64,22 +66,24 @@ internal static class CorpseRenderDiagnostics
 	/// <summary>The body's clothing and head renderers plus everything sharing their LOD groups (sever sockets, fractures).</summary>
 	private static List<Renderer> CollectRenderers(PlayerBody body)
 	{
-		var renderers = new HashSet<Renderer>();
+		// Keyed by instance id: two wrappers of one renderer are not equal.
+		var renderers = new Dictionary<int, Renderer>();
 		foreach (var skin in body.BodySkins.Values)
 		{
-			if (skin == null) continue;
-			foreach (Renderer renderer in skin.GetRenderers() ?? Array.Empty<Renderer>())
+			var own = skin?.GetRenderers();
+			if (own == null) continue;
+			foreach (Renderer renderer in own)
 			{
 				if (renderer == null) continue;
-				renderers.Add(renderer);
+				renderers[renderer.GetInstanceID()] = renderer;
 				LODGroup group = renderer.GetComponentInParent<LODGroup>();
 				if (group == null) continue;
 				foreach (LOD lod in group.GetLODs())
 					foreach (Renderer member in lod.renderers)
-						if (member != null) renderers.Add(member);
+						if (member != null) renderers[member.GetInstanceID()] = member;
 			}
 		}
-		return renderers.ToList();
+		return renderers.Values.ToList();
 	}
 
 	private static Vector3 Anchor(PlayerBody body, List<Renderer> renderers)

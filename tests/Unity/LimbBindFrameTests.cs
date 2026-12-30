@@ -58,10 +58,10 @@ public static class LimbBindFrameTests
         Mesh mesh = Tube(partialBinds);
         var spec = new Cutter.CutSpec { ProximalStart = root, Joint = joint, DistalEnd = end,
             LimbRoot = root, Level = LimbSeverLevel.Proximal, IsLeg = true, Seed = 42 };
-        Check(Cutter.TryCaptureClassificationWork(mesh, space, partial, new[] { spec }, out var missing, out var failure), failure);
+        Check(Cutter.TryCaptureClassificationWork(mesh, partial, new[] { spec }, out var missing, out var failure), failure);
         Check(!missing.SetCandidate(0, LimbSeverLevel.Proximal, 0), "fixture reproduces the locked proximal eligibility failure");
         spec.ProximalBind = recovered;
-        Check(Cutter.TryCaptureClassificationWork(mesh, space, partial, new[] { spec }, out var work, out failure), failure);
+        Check(Cutter.TryCaptureClassificationWork(mesh, partial, new[] { spec }, out var work, out failure), failure);
         Check(work.SetCandidate(0, LimbSeverLevel.Proximal, 0) && work.TryPrime(out failure),
             "recovered endpoint classifies the original weighted partial palette: " + failure);
         var items = new[] {
@@ -80,7 +80,7 @@ public static class LimbBindFrameTests
 
         Cutter.ClassificationWork Capture()
         {
-            if (!Cutter.TryCaptureClassificationWork(mesh, space, partial, new[] { spec }, out var value, out string reason)) throw new Exception(reason);
+            if (!Cutter.TryCaptureClassificationWork(mesh, partial, new[] { spec }, out var value, out string reason)) throw new Exception(reason);
             return value;
         }
     }

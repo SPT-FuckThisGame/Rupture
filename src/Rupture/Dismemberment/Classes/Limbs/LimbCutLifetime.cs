@@ -14,6 +14,8 @@ internal sealed class LimbCutLifetime : MonoBehaviour
 	private readonly Dictionary<LODGroup, LOD[]> _originalLods = new Dictionary<LODGroup, LOD[]>();
 	private readonly Dictionary<Renderer, Renderer> _attachmentOwners = new Dictionary<Renderer, Renderer>();
 
+	public LimbCutLifetime(IntPtr pointer) : base(pointer) { }
+
 	internal void Initialize(Renderer[] nativeRenderers)
 	{
 		var native = new HashSet<Renderer>(nativeRenderers ?? Array.Empty<Renderer>());
@@ -37,21 +39,20 @@ internal sealed class LimbCutLifetime : MonoBehaviour
 		bool changed = false;
 		for (int level = 0; level < lods.Length; level++)
 		{
-			List<Renderer> renderers = (lods[level].renderers ?? Array.Empty<Renderer>())
-				.Where(renderer => renderer != null && !removed.Contains(renderer)).ToList();
+			// LOD holds a reference, so the array hands out a copy of the element: it has to be stored back.
+			LOD lod = lods[level];
+			Renderer[] existing = Renderers(lod);
+			List<Renderer> renderers = existing.Where(renderer => renderer != null && !removed.Contains(renderer)).ToList();
 			int nativeIndex = renderers.IndexOf(native);
 			if (nativeIndex < 0)
 			{
-				if (renderers.Count != (lods[level].renderers?.Length ?? 0))
-				{
-					lods[level].renderers = renderers.ToArray();
-					changed = true;
-				}
-				continue;
+				if (renderers.Count == existing.Length) continue;
 			}
-			for (int index = 0; index < added.Length; index++)
-				if (!renderers.Contains(added[index])) renderers.Insert(nativeIndex + 1 + index, added[index]);
-			lods[level].renderers = renderers.ToArray();
+			else
+				for (int index = 0; index < added.Length; index++)
+					if (!renderers.Contains(added[index])) renderers.Insert(nativeIndex + 1 + index, added[index]);
+			lod.renderers = renderers.ToArray();
+			lods[level] = lod;
 			changed = true;
 		}
 		if (!changed) return;
@@ -64,13 +65,22 @@ internal sealed class LimbCutLifetime : MonoBehaviour
 		LOD[] clone = new LOD[source?.Length ?? 0];
 		for (int index = 0; index < clone.Length; index++)
 		{
-			clone[index] = new LOD(source[index].screenRelativeTransitionHeight,
-				(source[index].renderers ?? Array.Empty<Renderer>()).ToArray())
+			LOD lod = source[index];
+			clone[index] = new LOD(lod.screenRelativeTransitionHeight, Renderers(lod))
 			{
-				fadeTransitionWidth = source[index].fadeTransitionWidth
+				fadeTransitionWidth = lod.fadeTransitionWidth
 			};
 		}
 		return clone;
+	}
+
+	private static Renderer[] Renderers(LOD lod)
+	{
+		var renderers = lod.renderers;
+		if (renderers == null) return Array.Empty<Renderer>();
+		Renderer[] copy = new Renderer[renderers.Length];
+		for (int index = 0; index < copy.Length; index++) copy[index] = renderers[index];
+		return copy;
 	}
 
 	internal void AddReplacement(Renderer renderer, Mesh mesh)
@@ -125,6 +135,9 @@ internal sealed class LimbCutLifetime : MonoBehaviour
 internal sealed class LimbGibMeshLifetime : MonoBehaviour
 {
 	private readonly List<Mesh> _meshes = new List<Mesh>();
+
+	public LimbGibMeshLifetime(IntPtr pointer) : base(pointer) { }
+
 	internal void Track(Mesh mesh)
 	{
 		if (mesh != null) _meshes.Add(mesh);

@@ -5,7 +5,7 @@ namespace Rupture;
 
 /// <summary>
 /// Single owner of the four EFT textures the wound surfaces sample (flesh and blood albedo/normal).
-/// They are read from the instantiated <c>Systems.Effects.Effects</c> prefab, never found by scanning
+/// They are read from the instantiated <c>Il2CppSystems.Effects.Effects</c> prefab, never found by scanning
 /// every loaded <see cref="Texture2D"/>: <c>decal_flesh2</c>/<c>decal_flesh2_nrm</c> are the
 /// <c>_MainTex</c>/<c>_BumpMap</c> of the <c>DecalSystem</c> "Decal Body" child material, and
 /// <c>blood_splash_d</c>/<c>blood_splash_n</c> are those of <c>DeferredDecalRenderer._bleedingDecal.DecalMaterial</c>.
@@ -41,8 +41,8 @@ internal static class EftWoundTextures
     /// </summary>
     internal static bool TryResolveFromEffects()
     {
-        if (!Singleton<Systems.Effects.Effects>.Instantiated) return false;
-        Systems.Effects.Effects effects = Singleton<Systems.Effects.Effects>.Instance;
+        if (!Singleton<Il2CppSystems.Effects.Effects>.Instantiated) return false;
+        Il2CppSystems.Effects.Effects effects = Singleton<Il2CppSystems.Effects.Effects>.Instance;
         if (effects == null) return false;
 
         if (!BloodReady)

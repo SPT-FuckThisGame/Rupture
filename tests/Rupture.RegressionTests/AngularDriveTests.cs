@@ -18,7 +18,7 @@ internal static class AngularDriveTests
         bool Calls(string type,string method,string target)=>module.GetType(type).Methods.Where(m=>m.Name==method&&m.HasBody)
             .SelectMany(m=>m.Body.Instructions).Any(i=>i.Operand is MethodReference called&&called.Name==target);
         Check(Calls(angular,"Select","Inherited") && Calls("Rupture.Ragdolls.Classes.RootVelocityExperiment","Select","get_Enabled") &&
-            Calls("Rupture.Ragdolls.Patches.RootVelocityHooks","After","Capture"),
+            Calls("Rupture.Ragdolls.Patches.RootVelocityHooks/StartPatch","Postfix","Capture"),
             "angular controls fix inherited velocity and capture the native Start pose");
         Check(Calls(world,"Simulate","BeforeExternalStep") && Calls(world,"CompleteExternalStep","ExternalStepCompleted") &&
             Calls(world,"MakeDormant","End") && Calls("Rupture.Ragdolls.Classes.LethalImpulseExperiment","End","End"),
@@ -29,9 +29,7 @@ internal static class AngularDriveTests
         Check(!methods.SelectMany(m=>m.Body.Instructions).Any(i=>i.Operand is MethodReference c&&
             (c.Name=="set_rotation"||c.Name=="set_angularVelocity"||c.Name=="AddTorque"||c.Name=="set_velocity"||c.Name=="WakeUp")),
             "angular experiment issues joint drives without writing body poses/velocities or waking bodies");
-        string backend=System.IO.Path.Combine(System.IO.Path.GetDirectoryName(assembly.Location),"Rupture.PhysXBackend.dll");
-        if(!System.IO.File.Exists(backend)) backend=System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(assembly.Location),"../../../../Rupture.PhysXBackend/bin/Release/netstandard2.1/Rupture.PhysXBackend.dll"));
-        using var native=ModuleDefinition.ReadModule(backend);
+        using var native=ModuleDefinition.ReadModule(Binaries.Backend.Location);
         var api=native.GetType("Rupture.PhysXBackend.NativeApi");
         Check(new[]{"SetD6Drives","GetD6Drives"}.All(name=>api.Methods.Where(m=>m.IsConstructor&&m.HasBody)
             .SelectMany(m=>m.Body.Instructions).Any(i=>i.Operand is FieldReference f&&f.Name==name &&

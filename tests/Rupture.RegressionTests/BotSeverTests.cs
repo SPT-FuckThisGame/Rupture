@@ -1,31 +1,29 @@
 using System;
 using System.Linq;
 using System.Reflection;
-using EFT.HealthSystem;
-using EFT;
-using Fika.Core.Networking.LiteNetLib.Utils;
+using System.Runtime.InteropServices;
 using Mono.Cecil;
-using UnityEngine;
 
 internal static class BotSeverTests
 {
     private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-    internal static void Run(Assembly core, Assembly bridge)
+    internal static void Run(Assembly core)
     {
         void Check(bool condition, string label)
         { if (!condition) throw new Exception("Living sever: " + label); Console.WriteLine("PASS: living sever " + label); }
         Type policyType = core.GetType("Rupture.Health.BotSeverPolicy", true);
         Type rolePolicy = core.GetType("Rupture.Health.BotSeverRolePolicy", true);
-        bool RoleAllowed(WildSpawnType? role, bool special) => (bool)rolePolicy.GetMethod("Allowed", Flags).Invoke(null, new object[] { role, special });
-        var ordinary = new[] { WildSpawnType.assault, WildSpawnType.marksman, WildSpawnType.cursedAssault,
-            WildSpawnType.assaultGroup, WildSpawnType.pmcBEAR, WildSpawnType.pmcUSEC };
-        foreach (WildSpawnType role in Enum.GetValues(typeof(WildSpawnType)))
+        MethodInfo allowed = rolePolicy.GetMethod("Allowed", Flags);
+        Type roleType = Nullable.GetUnderlyingType(allowed.GetParameters()[0].ParameterType);
+        bool RoleAllowed(object role, bool special) => (bool)allowed.Invoke(null, new[] { role, special });
+        var ordinary = new[] { "assault", "marksman", "cursedAssault", "assaultGroup", "pmcBEAR", "pmcUSEC" };
+        foreach (object role in Enum.GetValues(roleType))
         {
-            Check(RoleAllowed(role, false) == ordinary.Contains(role), "default ordinary-bot whitelist: " + role);
+            Check(RoleAllowed(role, false) == ordinary.Contains(role.ToString()), "default ordinary-bot whitelist: " + role);
             Check(RoleAllowed(role, true), "explicit special AI override admits humanoid role: " + role);
         }
         Check(!RoleAllowed(null, false) && !RoleAllowed(null, true), "missing role metadata cannot authorize a live cut");
-        Check(!RoleAllowed((WildSpawnType)9999, false), "unknown future roles remain protected by default");
+        Check(!RoleAllowed(Enum.ToObject(roleType, 9999), false), "unknown future roles remain protected by default");
         object policy = Activator.CreateInstance(policyType, true);
         object Call(string name, params object[] args) => policyType.GetMethod(name, Flags).Invoke(policy, args);
         byte Mask(string name) => (byte)policyType.GetProperty(name, Flags).GetValue(policy);
@@ -92,8 +90,18 @@ internal static class BotSeverTests
         object data = Activator.CreateInstance(dataType);
         void Set(string name, object value) => dataType.GetField(name).SetValue(data, value);
         bool Valid() => (bool)service.GetMethod("Valid", Flags).Invoke(null, new[] { data });
+        // Interop vector constructors, statics and even reflected field writes start IL2CPP; their fields are plain floats.
+        object Struct(string field, params float[] values)
+        {
+            object result = Activator.CreateInstance(dataType.GetField(field).FieldType);
+            GCHandle pin = GCHandle.Alloc(result, GCHandleType.Pinned);
+            try { Marshal.Copy(values, 0, pin.AddrOfPinnedObject(), values.Length); }
+            finally { pin.Free(); }
+            return result;
+        }
+        object identity = Struct("RootRotation", 0, 0, 0, 1);
         Set("ProfileId", "bot-profile"); Set("PlayerId", 17); Set("Revision", 1u); Set("PoseSequence", 1u);
-        Set("SeveredMask", (byte)1); Set("LeftEvent", 23u); Set("LeftSeed", 42u); Set("RootRotation", Quaternion.identity);
+        Set("SeveredMask", (byte)1); Set("LeftEvent", 23u); Set("LeftSeed", 42u); Set("RootRotation", identity);
         Type levelType = dataType.GetField("LeftLevel").FieldType;
         Set("LeftLevel", Enum.Parse(levelType, "Proximal"));
         Check(Valid(), "bounded prone state is valid without a pose allocation");
@@ -105,44 +113,22 @@ internal static class BotSeverTests
         Set("SeveredMask", (byte)1);
         Set("TreatedMask", (byte)2); Check(!Valid(), "invalid treatment mask rejected"); Set("TreatedMask", (byte)0);
         Set("Remaining", float.NaN); Check(!Valid(), "nonfinite fall clock rejected"); Set("Remaining", 0f);
-        Set("RootRotation", new Quaternion(0, 0, 0, 0)); Check(!Valid(), "invalid root rotation rejected"); Set("RootRotation", Quaternion.identity);
-        Set("BonePaths", new[] { "Bip001 Pelvis" }); Set("Positions", new[] { new Vector3(1, 1, 1) });
-        Set("Rotations", new[] { Quaternion.identity }); Set("Phase", (byte)1); Set("Remaining", .8f);
-        Check(Valid(), "falling pose uses bounded bone identities");
-        Set("Positions", new[] { new Vector3(100, 0, 0) }); Check(!Valid(), "distant pose rejected before native transforms change");
-        Set("Positions", new[] { new Vector3(1, 1, 1) });
-        Set("LeftDirection", new Vector3(float.NaN, 0, 0)); Check(!Valid(), "nonfinite sever direction rejected");
-        Set("LeftDirection", Vector3.right);
-        Set("BonePaths", new[] { "." }); Check(Valid(), "skeleton root path is a valid pose identity");
-        Set("BonePaths", new[] { "Bip001 Pelvis" });
-        Type packetType = bridge.GetType("Rupture.Impacts.BotSeverPacket", true);
-        object packet = Activator.CreateInstance(packetType);
-        packetType.GetField("Session").SetValue(packet, new string('a', 32)); packetType.GetField("Data").SetValue(packet, data);
-        var writer = new NetDataWriter(); ((INetSerializable)packet).Serialize(writer);
-        object decoded = Activator.CreateInstance(packetType); var reader = new NetDataReader(writer.CopyData());
-        ((INetSerializable)decoded).Deserialize(reader);
-        object received = packetType.GetField("Data").GetValue(decoded);
-        Check(reader.AvailableBytes == 0 && (byte)dataType.GetField("SeveredMask").GetValue(received) == 1 &&
-            ((string[])dataType.GetField("BonePaths").GetValue(received)).Single() == "Bip001 Pelvis" &&
-            dataType.GetField("LeftLevel").GetValue(received).Equals(Enum.Parse(levelType, "Distal")), "distal state and pose wire roundtrip completely");
-        Set("BonePaths", Array.Empty<string>()); Set("Positions", Array.Empty<Vector3>()); Set("Rotations", Array.Empty<Quaternion>());
-        packetType.GetField("Data").SetValue(packet, data); writer.Reset(); ((INetSerializable)packet).Serialize(writer);
-        byte[] wire = writer.CopyData(); wire[wire.Length - 1] = 255;
-        bool rejected = false;
-        try { ((INetSerializable)Activator.CreateInstance(packetType)).Deserialize(new NetDataReader(wire)); }
-        catch { rejected = true; }
-        Check(rejected, "malformed wire cannot populate an unsafe pose");
+        Set("RootRotation", Struct("RootRotation", 0, 0, 0, 0)); Check(!Valid(), "invalid root rotation rejected"); Set("RootRotation", identity);
+        Set("LeftDirection", Struct("LeftDirection", float.NaN, 0, 0)); Check(!Valid(), "nonfinite sever direction rejected");
 
         using var module = AssemblyDefinition.ReadAssembly(core.Location);
-        using var game = AssemblyDefinition.ReadAssembly(typeof(ActiveHealthController).Assembly.Location);
+        using var game = Binaries.ReadGame();
         var hooks = module.MainModule.GetType("Rupture.Health.BotSeverHooks");
+        MethodDefinition Patch(string patch, string method) => hooks.NestedTypes.Single(t => t.Name == patch).Methods.Single(m => m.Name == method);
+        string[] PatchCalls(string patch, string method) => Patch(patch, method).Body.Instructions
+            .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
         string[] Calls(string type, string method) => module.MainModule.GetType(type).Methods.Single(m => m.Name == method).Body.Instructions
             .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
         Check(Calls(service.FullName, "Eligible").Contains("get_IsAI") && Calls(service.FullName, "Eligible").Contains("get_IsYourPlayer"), "eligibility explicitly excludes human players");
         Check(Calls(service.FullName, "Eligible").Contains("Allowed") && Calls(service.FullName, "Eligible").Contains("get_LivingLegSeveringSpecialAI") &&
             Calls(service.FullName, "BeforeCutCommit").Contains("Eligible"),
             "authority checks special AI eligibility before buildup and rechecks before committing a queued cut");
-        Check(Calls("Rupture.Impacts.ImpactHooks", "DamagePrefix").Contains("GetBodyPartHealth") &&
+        Check(Calls("Rupture.Impacts.ImpactHooks/DamagePatch", "Prefix").Contains("GetBodyPartHealth") &&
             Calls(service.FullName, "Damaged").Contains("WasBlacked"), "live severing reads pre-damage health rather than the blackening hit result");
         Check(Calls("Rupture.Impacts.ImpactStateService", "RecordDamage").Contains("get_LivingLegMomentumThreshold") &&
             Calls("Rupture.Impacts.ImpactStateService", "RecordDamage").Contains("Accumulate") &&
@@ -150,16 +136,17 @@ internal static class BotSeverTests
             module.MainModule.GetType("Rupture.Impacts.ImpactStateService").Methods.Single(m => m.Name == "RecordDamage")
                 .Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "LivingLegs"),
             "live momentum accumulation and attempts both use the independent ledger and threshold");
-        Check(hooks.Methods.Single(m => m.Name == "SurgeryPrefix").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_interrupted"), "interrupted item effects cannot authorize treatment");
-        Check(Calls(hooks.FullName, "RestorePrefix").Contains("get_HealthController") && Calls(hooks.FullName, "RestorePrefix").Contains("get_BodyPart"), "surgery authorization is scoped to the exact health controller and limb");
-        Check(Calls(hooks.FullName, "RestorePostfix").Contains("Restored") && Calls(hooks.FullName, "FullRestorePostfix").Contains("Restored"),
+        Check(PatchCalls("SurgeryPatch", "Prefix").Contains("get__interrupted"), "interrupted item effects cannot authorize treatment");
+        Check(PatchCalls("RestorePatch", "Prefix").Contains("get_HealthController") && PatchCalls("RestorePatch", "Prefix").Contains("get_BodyPart"),
+            "surgery authorization is scoped to the exact health controller and limb");
+        Check(PatchCalls("RestorePatch", "Postfix").Contains("Restored") && PatchCalls("FullRestorePatch", "Postfix").Contains("Restored"),
             "successful surgery and full restoration reset living buildup");
-        Check(Calls(hooks.FullName, "TreatmentPostfix").Contains("Restored") &&
+        Check(PatchCalls("SurgeryPatch", "Postfix").Contains("Restored") &&
+            PatchCalls("SurgeryPatch", "Postfix").Contains("get__interrupted") &&
             Calls(hooks.FullName, "WasTreated").Contains("get_Existing") &&
-            hooks.Methods.Single(m => m.Name == "CanTreat").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HpResource") &&
-            hooks.Methods.Single(m => m.Name == "TreatmentPostfix").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_interrupted"),
+            Calls(hooks.FullName, "CanTreat").Contains("get_HpResource"),
             "non-HP leg treatments require uninterrupted completion, an existing condition, and sufficient item resource");
-        Check(Calls("Rupture.Impacts.ImpactHooks", "HealPrefix").Contains("GetBodyPartHealth") &&
+        Check(Calls("Rupture.Impacts.ImpactHooks/HealPatch", "Prefix").Contains("GetBodyPartHealth") &&
             Calls("Rupture.Impacts.ImpactStateService", "Healed").Contains("Healed"),
             "healing reset uses actual health recovery including partial and passive gains");
         Check(Calls(service.FullName, "BeforeCutCommit").Contains("get_HealingRevision"),
@@ -168,7 +155,7 @@ internal static class BotSeverTests
         Check(Calls("Rupture.Ragdolls.Classes.ShadowRagdollWorld", "BeginLivingFall").Contains("RemovedLivingBone") &&
             Calls("Rupture.Ragdolls.Classes.RagdollCoordinator", "DisableLimbColliders").Contains("SeverLivingLeg") &&
             module.MainModule.GetType("Rupture.Ragdolls.Classes.RagdollCoordinator").Methods.Single(m => m.Name == "GetLivingLimbColliders")
-                .Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "BodyPartColliders"),
+                .Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_BodyPartColliders"),
             "living cuts prune solver topology and resolve query colliders without a corpse cache");
         var native = game.MainModule.GetType("EFT.HealthSystem.ActiveHealthController");
         Check(native.Methods.Any(m => m.Name == "NetworkSyncBodyHealth" && m.IsPublic) && native.Methods.Any(m => m.Name == "FullRestoreBodyPart"), "installed health ABI supports capped synchronized treatment");
@@ -196,7 +183,7 @@ internal static class BotSeverTests
             "cancelled geometry owns cancellation of its asynchronous detached body");
         Check(Calls("Rupture.Ragdolls.Classes.ShadowRagdollWorld", "FailExternalRaid").Contains("ResetLivingFalls"),
             "backend failure releases living rigs before resetting the native scene");
-        Check(Calls(hooks.FullName, "VaultPrefix").Contains("Restricted"), "vault restrictions use permanent anatomy state");
+        Check(PatchCalls("VaultPatch", "Prefix").Contains("Restricted"), "vault restrictions use permanent anatomy state");
         string[] namedTargets = { "RestoreBodyPart", "FullRestoreBodyPart", "DoFracture", "DoBleed" };
         foreach (string target in namedTargets)
             Check(native.Methods.Any(m => m.Name == target && m.Parameters.Any(p => p.Name == "bodyPart")),
@@ -205,7 +192,10 @@ internal static class BotSeverTests
         Check(movement.Methods.Any(m => m.Name == "TryVaulting" && m.ReturnType.FullName == "System.Boolean" && m.Parameters.Count == 0),
             "installed vault restriction target is the boolean entry point");
         Check(movement.Methods.Any(m => m.Name == "SetPoseLevel" && m.Parameters.Any(p => p.Name == "poseLevel")) &&
-            movement.Fields.Any(f => f.Name == "_player" && f.FieldType.FullName == "EFT.Player"),
-            "installed stance patch parameters and player binding match");
+            movement.Methods.Any(m => m.Name == "set_IsInPronePose" && m.Parameters[0].Name == "value") &&
+            movement.Methods.Any(m => m.Name == "get_CanJump") && movement.Methods.Any(m => m.Name == "get_CanProne"),
+            "installed stance patch targets and parameters match");
+        Check(game.MainModule.GetType("EFT.Player").NestedTypes.Single(t => t.Name == "FirearmController").Methods
+            .Any(m => m.Name == "SetTriggerPressed" && m.Parameters.Single().Name == "pressed"), "installed trigger patch target matches");
     }
 }

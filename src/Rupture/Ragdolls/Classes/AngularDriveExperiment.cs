@@ -59,7 +59,7 @@ internal static class AngularDriveExperiment
         if (root == null || !root.Started || root.Evaluated ||
             (root.Production ? !root.Angular : !Enabled || !root.Inherited)) return;
         Expire(false);
-        foreach (var existing in Records) if (ReferenceEquals(existing.Root.Ragdoll, root.Ragdoll)) return;
+        foreach (var existing in Records) if (existing.Root.Ragdoll == root.Ragdoll) return;
         if (!root.Production && Records.Count >= 32) { _dropped++; return; }
         var targets = new List<Target>(16);
         foreach (var spawner in root.Ragdoll._jointSpawners ?? Array.Empty<CharacterJointSpawner>())
@@ -165,7 +165,7 @@ internal static class AngularDriveExperiment
     internal static void End(CorpseRagdoll ragdoll, string reason)
     {
         foreach (var record in Records)
-            if (ReferenceEquals(record.Root.Ragdoll, ragdoll))
+            if (record.Root.Ragdoll == ragdoll)
             {
                 if (record.Active) Stop(record, reason); else record.Closed = true;
                 if (!record.LifecycleEnded) { Event(record, "lifecycle-ended", reason); record.LifecycleEnded = true; }
@@ -187,7 +187,7 @@ internal static class AngularDriveExperiment
     {
         if (!Enabled && RuptureConfiguration.AngularResistance?.Value != true && Records.Count == 0) return;
         Record match = null;
-        foreach (var record in Records) if (ReferenceEquals(record.Root.Ragdoll, corpse?.Ragdoll)) { match = record; break; }
+        foreach (var record in Records) if (record.Root.Ragdoll == corpse?.Ragdoll) { match = record; break; }
         Event(match, "corpse-hit", $"hitProfile={corpse?.PlayerProfileID}, applied={applied}, magnitude={magnitude:F4}Ns, body={body}; ordinary postmortem route, acceptance is not isolated integration evidence");
     }
     private static void Event(Record record, string stage, string detail)

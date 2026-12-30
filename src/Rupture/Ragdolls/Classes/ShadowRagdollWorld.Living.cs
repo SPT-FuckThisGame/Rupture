@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using EFT;
 using EFT.AssetsManager;
 using EFT.Interactive;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Rupture.Dismemberment.Classes.Limbs;
 using Rupture.Health;
 using Rupture.Ragdolls.External;
@@ -53,6 +54,8 @@ internal static partial class ShadowRagdollWorld
     private sealed class LivingGibBody
     {
         internal Rigidbody Native;
+        /// <summary><see cref="Native"/>'s transform, held because presentation writes it every frame.</summary>
+        internal Transform Shell;
         internal Collider[] Colliders;
         internal ExternalTransientConvexShape[] Shapes;
         internal Vector3 Position, NativeVelocity, Velocity;
@@ -81,6 +84,9 @@ internal static partial class ShadowRagdollWorld
         internal Vector3 EnvironmentCenter, EnvironmentSweepEnd;
         internal EnvironmentWaitState CorridorWait;
     }
+    /// <summary>Living falls are ended by this class, never by the native ragdoll's own stillness test or stop callback.</summary>
+    private static Il2CppSystem.Func<bool, float, bool> _livingNeverStill;
+    private static Il2CppSystem.Action _livingRagdollStopped;
     private static readonly Dictionary<Player, LivingRig> LivingRigs = new Dictionary<Player, LivingRig>();
     private static readonly List<Player> LivingRemoved = new List<Player>();
     private static readonly List<LivingGib> LivingGibs = new List<LivingGib>();
@@ -125,10 +131,12 @@ internal static partial class ShadowRagdollWorld
             rig = FreezeLiving(player, false);
             if (rig.Pool.RigidbodySpawners.Length > 32) throw new InvalidOperationException("living skeleton exceeds 32 bodies");
             rig.Group = ++_externalGroupSequence;
+            _livingNeverStill ??= (Func<bool, float, bool>)((sleeping, elapsed) => false);
+            _livingRagdollStopped ??= (Action)(() => { });
             rig.NativeRagdoll = new CorpseRagdoll(rig.Pool.RigidbodySpawners, rig.Pool.JointSpawners,
                 rig.Pool.PlayerRigidbodySleepHierarchy, player.Velocity, EFTHardSettings.Instance.CorpseMaxDepenetrationVelocity,
-                CollisionDetectionMode.Discrete, player, (sleeping, elapsed) => false, player.PlayerBody,
-                player.PlayerBody.IsVisible, () => { }, false, false);
+                CollisionDetectionMode.Discrete, player, _livingNeverStill, player.PlayerBody,
+                (Func<bool>)player.PlayerBody.IsVisible, _livingRagdollStopped, false, false);
             Transform skeleton = player.PlayerBody.SkeletonRootJoint.transform;
             var byNative = new Dictionary<Rigidbody, LivingBody>();
             foreach (RigidbodySpawner spawner in rig.Pool.RigidbodySpawners)
@@ -363,6 +371,8 @@ internal static partial class ShadowRagdollWorld
             if (gib.Root == null || Time.realtimeSinceStartup > gib.ExpiresAt) { DestroyLivingGib(gib); LivingGibs.RemoveAt(i); }
         }
     }
+    private static Il2CppReferenceArray<Collider> _livingRecoveryOverlap;
+    private static Il2CppReferenceArray<Collider> LivingRecoveryOverlap => _livingRecoveryOverlap ??= new Il2CppReferenceArray<Collider>(1);
     internal static Vector3 ResolveLivingRecoveryRoot(Vector3 pelvis, Vector3 horizontalOffset)
     {
         Vector3 root = pelvis - new Vector3(horizontalOffset.x, 0f, horizontalOffset.z);
@@ -370,9 +380,10 @@ internal static partial class ShadowRagdollWorld
             _localEnvironmentMask, QueryTriggerInteraction.Ignore) && ground.normal.y > .25f)
             root.y = ground.point.y;
         else root.y -= .15f;
+        // Physics.CheckCapsule is not in this player; any one overlapping collider answers the same question.
         if (NavMesh.SamplePosition(root, out NavMeshHit hit, 1.5f, NavMesh.AllAreas) &&
-            Mathf.Abs(hit.position.y - root.y) <= .75f && !Physics.CheckCapsule(hit.position + Vector3.up * .3f,
-                hit.position + Vector3.up * .6f, .2f, _localEnvironmentMask, QueryTriggerInteraction.Ignore))
+            Mathf.Abs(hit.position.y - root.y) <= .75f && Physics.OverlapCapsuleNonAlloc(hit.position + Vector3.up * .3f,
+                hit.position + Vector3.up * .6f, .2f, LivingRecoveryOverlap, _localEnvironmentMask, QueryTriggerInteraction.Ignore) == 0)
             return hit.position;
         // Navmesh gaps or nearby obstructions must not teleport back to the shot.
         // The native prone controller resolves remaining local contact on resume.
@@ -397,7 +408,7 @@ internal static partial class ShadowRagdollWorld
             foreach (LivingGibBody body in gib.Bodies) if (body.Native != null && body.Body?.IsValid == true)
             {
                 PresentedPose.Sample(body.Body, alpha, out Vector3 gibPosition, out Quaternion gibRotation);
-                body.Native.transform.SetPositionAndRotation(gibPosition, gibRotation);
+                body.Shell.SetPositionAndRotation(gibPosition, gibRotation);
             }
         foreach (LivingRig rig in LivingRigs.Values)
             foreach (LivingBody body in rig.Bodies)
@@ -486,8 +497,9 @@ internal static partial class ShadowRagdollWorld
         for (int i = 0; i < bodies.Length; i++)
         {
             Rigidbody native = assembly.Segments[i].Body;
-            bodies[i] = new LivingGibBody { Native = native, Shapes = assembly.Segments[i].Shapes, Position = native.transform.position,
-                Rotation = native.transform.rotation, NativeVelocity = native.velocity };
+            Transform shell = native.transform;
+            bodies[i] = new LivingGibBody { Native = native, Shell = shell, Shapes = assembly.Segments[i].Shapes, Position = shell.position,
+                Rotation = shell.rotation, NativeVelocity = native.linearVelocity };
         }
         uint group = ++_externalGroupSequence;
         var gib = new LivingGib { Root = root, Bodies = bodies, Joint = assembly.Joint,

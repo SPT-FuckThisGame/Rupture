@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([string]$UnityEditorPath = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe',
-    [string]$SptInstallPath = $env:TARKOV_SPT_INSTALL, [switch]$FrameBenchmark, [string]$BaselineSource)
+param([string]$UnityEditorPath = 'C:\Program Files\Unity\Hub\Editor\6000.5.7f1\Editor\Unity.exe',
+    [string]$SptInstallPath = $env:TARKOV_SPT5_INSTALL, [switch]$FrameBenchmark, [string]$BaselineSource)
 $ErrorActionPreference = 'Stop'
-if (!$SptInstallPath) { throw 'Set TARKOV_SPT_INSTALL or pass -SptInstallPath.' }
+if (!$SptInstallPath) { throw 'Set TARKOV_SPT5_INSTALL or pass -SptInstallPath.' }
 $repo = Split-Path $PSScriptRoot -Parent
 $env:RPT_SOAK_GAME_ROOT = $SptInstallPath
 $env:RPT_SOAK_BUNDLE = Join-Path $repo 'assets/bundles/rupture-wound.bundle'
@@ -22,12 +22,13 @@ if (Test-Path -LiteralPath $settings) {
 foreach ($directory in @('Assets/Editor','ProjectSettings','Packages')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $project $directory) | Out-Null
 }
-Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 2022.3.43f1'
+Set-Content -LiteralPath (Join-Path $project 'ProjectSettings/ProjectVersion.txt') 'm_EditorVersion: 6000.5.7f1'
 Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"dependencies":{"com.unity.modules.assetbundle":"1.0.0","com.unity.modules.imageconversion":"1.0.0","com.unity.modules.jsonserialize":"1.0.0","com.unity.modules.physics":"1.0.0"}}'
 foreach ($source in @('unity/RuptureWound/Assets/Rupture/BloodStreams/ClothingSoakField.cs','tests/Unity/ClothingSoakTests.cs','tests/Unity/ClothingSoakSparseTests.cs',
-    'src/Rupture/Dismemberment/Classes/BloodStreams/ClothingSoakingSystem.cs','tests/Unity/ClothingRuntimeFixture.cs','tests/Unity/MainThreadTracingFixture.cs','tests/Unity/ClothingSoakRuntimeTests.cs','tests/Unity/ClothingSoakAppearanceTests.cs','tests/Unity/ClothingSoakGpuTests.cs','tests/Unity/ClothingSoakFrameBenchmark.cs','unity/RuptureWound/Assets/Rupture/BloodStreams/ClothingSoakGpu.cs')) {
+    'src/Rupture/Dismemberment/Classes/BloodStreams/ClothingSoakingSystem.cs','tests/Unity/ClothingRuntimeFixture.cs','tests/Unity/InteropFixture.cs','tests/Unity/MainThreadTracingFixture.cs','tests/Unity/ClothingSoakRuntimeTests.cs','tests/Unity/ClothingSoakAppearanceTests.cs','tests/Unity/ClothingSoakGpuTests.cs','tests/Unity/ClothingSoakFrameBenchmark.cs','unity/RuptureWound/Assets/Rupture/BloodStreams/ClothingSoakGpu.cs')) {
     if ($source -like '*/ClothingSoakingSystem.cs') {
-        $runtime = [IO.File]::ReadAllText((Join-Path $repo $source)).Replace('UnityEngine.Object.Destroy(', 'FixtureDestroy.Destroy(')
+        # The editor has no native object pointers; the fixture supplies the identity instead.
+        $runtime = [IO.File]::ReadAllText((Join-Path $repo $source)).Replace('UnityEngine.Object.Destroy(', 'FixtureDestroy.Destroy(') -replace '([\w.]+)\.Pointer\b', 'FixtureDestroy.Pointer($1)'
         [IO.File]::WriteAllText((Join-Path $project 'Assets/Editor/ClothingSoakingSystem.cs'), $runtime)
     } else { Copy-Item -LiteralPath (Join-Path $repo $source) -Destination (Join-Path $project 'Assets/Editor') -Force }
 }
@@ -37,19 +38,19 @@ foreach($shader in @('tests/Unity/BodyDecalProjection.shader','tests/Unity/Cloth
     Copy-Item -LiteralPath (Join-Path $repo $shader) -Destination (Join-Path $project 'Assets') -Force
 }
 $gpuLog = Join-Path $repo 'artifacts/clothing-soak-gpu.log'
-$process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakGpuTests.RunBatch','-logFile',('"'+$gpuLog+'"')) -WindowStyle Hidden -PassThru
+$process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakGpuTests.RunBatch','-logFile',('"'+$gpuLog+'"')) -WindowStyle Hidden -PassThru
 $process.WaitForExit()
 if ($process.ExitCode) { throw "GPU field equivalence failed: $gpuLog" }
 $gpuReport = Read-FreshReport (Join-Path $project 'SoakVerification/gpu-field.json')
 $log = Join-Path $repo 'artifacts/clothing-soak.log'
-$arguments = @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakTests.RunBatch','-logFile',('"'+$log+'"'))
+$arguments = @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakTests.RunBatch','-logFile',('"'+$log+'"'))
 $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
 $process.WaitForExit()
 if ($process.ExitCode) { throw "Clothing soak tests failed; see $log" }
 $report = Read-FreshReport (Join-Path $project 'SoakVerification/verification.json')
 if (!$report.passed) { throw 'Clothing soak report failed.' }
 $report | ConvertTo-Json -Depth 5
-$arguments = @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakRuntimeTests.RunBatch','-logFile',('"'+(Join-Path $repo 'artifacts/clothing-soak-runtime.log')+'"'))
+$arguments = @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakRuntimeTests.RunBatch','-logFile',('"'+(Join-Path $repo 'artifacts/clothing-soak-runtime.log')+'"'))
 $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
 $process.WaitForExit()
 if ($process.ExitCode) { throw 'Clothing runtime tests failed; see artifacts/clothing-soak-runtime.log' }
@@ -81,7 +82,7 @@ if ($FrameBenchmark) {
         [IO.File]::WriteAllText($baselineFile, $baseline)
     } elseif (Test-Path -LiteralPath $baselineFile) { Remove-Item -LiteralPath $baselineFile -Force }
     $benchmarkLog = Join-Path $repo 'artifacts/clothing-frame-benchmark.log'
-    $process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakFrameBenchmark.RunBatch','-logFile',('"'+$benchmarkLog+'"')) -WindowStyle Hidden -PassThru
+    $process = Start-Process -FilePath $UnityEditorPath -ArgumentList @('-batchmode','-force-d3d11','-projectPath',('"'+$project+'"'),'-executeMethod','ClothingSoakFrameBenchmark.RunBatch','-logFile',('"'+$benchmarkLog+'"')) -WindowStyle Hidden -PassThru
     $process.WaitForExit()
     if ($process.ExitCode) { throw "Clothing frame benchmark failed: $benchmarkLog" }
     $frameReport = Read-FreshReport (Join-Path $project 'SoakVerification/frame-benchmark.json')
@@ -95,7 +96,7 @@ try {
     [IO.File]::WriteAllText($settings, [regex]::Replace([IO.File]::ReadAllText($settings), 'm_ActiveColorSpace: \d+', 'm_ActiveColorSpace: 1'))
     foreach ($method in @('RunCommandComparisonBatch','RunSharedComparisonBatch')) {
         $comparisonLog = Join-Path $repo "artifacts/clothing-linear-$method.log"
-        $arguments = @('-batchmode','-quit','-projectPath',('"'+$project+'"'),'-executeMethod',"ClothingSoakRuntimeTests.$method",'-logFile',('"'+$comparisonLog+'"'))
+        $arguments = @('-batchmode','-force-d3d11','-quit','-projectPath',('"'+$project+'"'),'-executeMethod',"ClothingSoakRuntimeTests.$method",'-logFile',('"'+$comparisonLog+'"'))
         $process = Start-Process -FilePath $UnityEditorPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
         $process.WaitForExit()
         if ($process.ExitCode) { throw "Linear clothing comparison failed: $comparisonLog" }

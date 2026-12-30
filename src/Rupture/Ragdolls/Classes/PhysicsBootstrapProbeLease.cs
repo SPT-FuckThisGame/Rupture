@@ -26,6 +26,6 @@ internal sealed class PhysicsBootstrapProbeLease : IDisposable
 		else
 			// UnsupportRigidbody is a no-op while disabled. Still retire our private
 			// entry if teardown disabled the controller before disposing the backend.
-			PhysicsExtensions.UpdateController._rigidbodies.RemoveAll(entry => ReferenceEquals(entry.rigidbody, body));
+			PhysicsExtensions.UpdateController._rigidbodies.RemoveAll(entry => entry.rigidbody == body);
 	}
 }

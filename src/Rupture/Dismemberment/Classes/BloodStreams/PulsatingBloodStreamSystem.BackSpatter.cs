@@ -42,7 +42,8 @@ internal static partial class PulsatingBloodStreamSystem
 
 	private static readonly int[] BackTargetIds = new int[8];
 	private static readonly float[] BackTargetTimes = new float[8];
-	private static readonly List<ArmorComponent> BackArmor = new List<ArmorComponent>(8);
+	private static readonly Il2CppSystem.Collections.Generic.List<ArmorComponent> BackArmor =
+		new Il2CppSystem.Collections.Generic.List<ArmorComponent>(8);
 	private static int _backTargetWriteIndex;
 	private static bool _backSpatterFaulted;
 
@@ -52,7 +53,7 @@ internal static partial class PulsatingBloodStreamSystem
 		EnvironmentBlood.TryGetWriter(out _);
 
 	/// <summary>Emits entry back spatter for a body hit. Called from the ShotDelegate prefix.</summary>
-	/// <remarks>This is the Harmony boundary: failures disable the feature for the session.</remarks>
+	/// <remarks>This is the patch boundary: failures disable the feature for the session.</remarks>
 	internal static void EmitBackSpatter(EFT.Ballistics.Shot shot)
 	{
 		if (shot == null || !BackSpatterActive()) return;
@@ -118,7 +119,7 @@ internal static partial class PulsatingBloodStreamSystem
 		Vector3 gravity = Physics.gravity;
 		float spread = Mathf.Tan(BackConeDegrees * Mathf.Deg2Rad);
 		float speedScale = Mathf.Lerp(0.85f, 1.15f, energy);
-		uint seed = Hash(shot.PlayerProfileID, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
+		uint seed = Hash(shot.Player?.iPlayer?.ProfileId, (uint)shot.FireIndex, (uint)shot.FragmentIndex,
 			BackSeedSalt ^ (uint)shot.RandomSeed ^ HashPoint(hitPoint));
 		int queued = CountQueuedExitImpacts();
 		// The visible mark: a small fine spray where the bulk of the blowback comes down. Armor holds the mist back.

@@ -1,26 +1,24 @@
 using System;
 using System.Reflection;
 using EFT.Interactive;
-using SPT.Reflection.Patching;
+using SPTushonka.Reflection.Patching;
+using Rupture.Hooks;
 using Rupture.Ragdolls.Classes;
 
 namespace Rupture.Ragdolls.Patches;
 
-public sealed class ObservedCorpseSleepPatch : ModulePatch
+internal sealed class ObservedCorpseSleepPatch : RupturePatch
 {
-	protected override MethodBase GetTargetMethod()
-	{
-		return typeof(ObservedCorpse).GetMethod(
-			nameof(ObservedCorpse.CheckCorpseIsStill),
-			BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
-			null,
-			new[] { typeof(bool), typeof(float) },
-			null);
-	}
+	private static readonly HookProbe Probe = new HookProbe(nameof(ObservedCorpseSleepPatch));
+
+	protected override MethodBase GetTargetMethod() =>
+		Target(typeof(ObservedCorpse), nameof(ObservedCorpse.CheckCorpseIsStill), typeof(bool), typeof(float));
 
 	[PatchPostfix]
 	private static void Postfix(ObservedCorpse __instance, bool sleeping, float timePass, ref bool __result)
 	{
-		__result = RagdollCoordinator.ShouldStop(__instance, __result, sleeping, timePass);
+		Probe.Hit();
+		try { __result = RagdollCoordinator.ShouldStop(__instance, __result, sleeping, timePass); }
+		catch (Exception exception) { Probe.Fail(exception); }
 	}
 }

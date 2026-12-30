@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using EFT;
 using Rupture.Dismemberment.Classes.Packets;
@@ -11,17 +12,18 @@ internal static partial class PulsatingBloodStreamSystem
     private sealed class LivingStump
     {
         internal CorpseInteractionTarget Target;
+        internal Player Player;
         internal Transform Anchor;
         internal Vector3 Point, Axis;
         internal uint Sequence;
     }
-    private static readonly Dictionary<(Player Player, EBodyPart Part), LivingStump> LivingStumps =
-        new Dictionary<(Player, EBodyPart), LivingStump>();
-    private static readonly List<(Player Player, EBodyPart Part)> RetiredStumps = new List<(Player, EBodyPart)>();
+    private static readonly Dictionary<(IntPtr Player, EBodyPart Part), LivingStump> LivingStumps =
+        new Dictionary<(IntPtr, EBodyPart), LivingStump>();
+    private static readonly List<(IntPtr Player, EBodyPart Part)> RetiredStumps = new List<(IntPtr, EBodyPart)>();
     private static void RegisterLivingStump(CorpseInteractionTarget target, Transform anchor, Vector3 point, Vector3 axis, EBodyPart part, uint sequence)
     {
         if (MultiplayerRuntime.Current.IsHeadless || target.Player == null || anchor == null) return;
-        LivingStumps[(target.Player, part)] = new LivingStump { Target = target, Anchor = anchor,
+        LivingStumps[(target.Player.Pointer, part)] = new LivingStump { Target = target, Player = target.Player, Anchor = anchor,
             Point = anchor.InverseTransformPoint(point), Axis = anchor.InverseTransformDirection(axis), Sequence = sequence };
     }
     private static void RestoreLivingStumps()
@@ -30,12 +32,12 @@ internal static partial class PulsatingBloodStreamSystem
         foreach (var pair in LivingStumps)
         {
             LivingStump stump = pair.Value;
-            if (stump.Anchor == null || !Health.BotSeverStateService.Untreated(pair.Key.Player, pair.Key.Part) ||
-                pair.Key.Player?.HealthController?.IsAlive != true)
+            if (stump.Anchor == null || !Health.BotSeverStateService.Untreated(stump.Player, pair.Key.Part) ||
+                stump.Player?.HealthController?.IsAlive != true)
             { RetiredStumps.Add(pair.Key); continue; }
             bool active = false;
             foreach (StreamEmitter emitter in Emitters)
-                if (emitter.Active && emitter.Player == pair.Key.Player && emitter.Descriptor.BodyPart == pair.Key.Part &&
+                if (emitter.Active && emitter.Player == stump.Player && emitter.Descriptor.BodyPart == pair.Key.Part &&
                     emitter.Descriptor.TriggerKind == BloodStreamTriggerKind.LivingSeverStump) { active = true; break; }
             if (active) continue;
             StartLocalProceduralStream(stump.Target, stump.Anchor, stump.Anchor.TransformPoint(stump.Point),

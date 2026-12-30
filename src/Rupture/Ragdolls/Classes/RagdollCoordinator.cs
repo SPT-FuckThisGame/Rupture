@@ -584,7 +584,7 @@ internal static partial class RagdollCoordinator
 		// Start clears provisional bindings before the normal update reattaches
 		// the retained corpse. Preserve only this lifetime while it is unbound.
 		if (ReferenceEquals(state.Corpse, null)) return true;
-		if (!ReferenceEquals(state.Corpse, corpse)) return false;
+		if (state.Corpse != corpse) return false;
 		target = CreateInteractionTarget(state);
 		return true;
 	}
@@ -1155,7 +1155,7 @@ internal static partial class RagdollCoordinator
 				{
 					SendReactivationWake(state);
 				}
-				if (ReferenceEquals(awakenedCorpse, corpse))
+				if (awakenedCorpse == corpse)
 				{
 					directPrepared = true;
 					target = CreateInteractionTarget(state);
@@ -1189,7 +1189,7 @@ internal static partial class RagdollCoordinator
 			}
 			ReactivateState(state, duration);
 			SendReactivationWake(state);
-			directPrepared |= ReferenceEquals(awakenedCorpse, corpse);
+			directPrepared |= awakenedCorpse == corpse;
 		}
 		ImpactWakeCorpses.Clear();
 		return directPrepared;
@@ -2451,7 +2451,7 @@ internal static partial class RagdollCoordinator
 			if (body == null) continue;
 			if (!body.isKinematic)
 			{
-				body.velocity = Vector3.zero;
+				body.linearVelocity = Vector3.zero;
 				body.angularVelocity = Vector3.zero;
 				body.Sleep();
 				body.collisionDetectionMode = CollisionDetectionMode.Discrete;
@@ -3012,7 +3012,7 @@ internal static partial class RagdollCoordinator
 				poses[index].BodyIndex = checked((byte)index);
 				poses[index].Position = transform.position;
 				poses[index].Rotation = transform.rotation;
-				poses[index].Velocity = body != null ? body.velocity : Vector3.zero;
+				poses[index].Velocity = body != null ? body.linearVelocity : Vector3.zero;
 				poses[index].AngularVelocity = body != null ? body.angularVelocity : Vector3.zero;
 				poses[index].IsSleeping = body != null && body.IsSleeping() ? (byte)1 : (byte)0;
 			}
@@ -3024,7 +3024,7 @@ internal static partial class RagdollCoordinator
 			poses[weaponIndex].Kind = RagdollMotionKind.Weapon;
 			poses[weaponIndex].Position = weapon.position;
 			poses[weaponIndex].Rotation = weapon.rotation;
-			poses[weaponIndex].Velocity = weapon.velocity;
+			poses[weaponIndex].Velocity = weapon.linearVelocity;
 			poses[weaponIndex].AngularVelocity = weapon.angularVelocity;
 			poses[weaponIndex].IsSleeping = weapon.IsSleeping() ? (byte)1 : (byte)0;
 		}
@@ -3643,7 +3643,7 @@ internal static partial class RagdollCoordinator
 		// binding Player on a native-corpse registration whose sequence is still zero.
 		// Only a completed death registration can suppress allocation and SendStart.
 		return state != null && state.DeathSequence != 0 &&
-			ReferenceEquals(state.Player, player) && !state.ObservedAliveAfterDeath;
+			state.Player == player && !state.ObservedAliveAfterDeath;
 	}
 
 	private static object DetachStateForDeathRegistration(RagdollState state, Player player)
@@ -3652,7 +3652,7 @@ internal static partial class RagdollCoordinator
 		// that provisional registration is not victim teardown: retain the lethal
 		// momentum (or imported owner snapshot), projectile deduplication and death flags.
 		bool provisional = state.DeathSequence == 0 && !state.ObservedAliveAfterDeath &&
-			(ReferenceEquals(state.Player, null) || ReferenceEquals(state.Player, player));
+			(ReferenceEquals(state.Player, null) || state.Player == player);
 		DetachState(state, removeImpactState: !provisional);
 		return provisional ? state.ImpactLifetime : null;
 	}
