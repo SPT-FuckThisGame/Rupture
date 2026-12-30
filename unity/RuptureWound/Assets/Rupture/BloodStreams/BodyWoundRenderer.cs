@@ -112,6 +112,7 @@ internal struct BodyWound
 internal sealed class BodyWoundMesh : IDisposable
 {
     private static readonly List<int> TriangleScratch = new List<int>();
+    private static Vector4[] _uploadScratch = Array.Empty<Vector4>();
     private GraphicsBuffer _restBuffer;
 
     internal readonly Vector3[] Positions;
@@ -175,14 +176,16 @@ internal sealed class BodyWoundMesh : IDisposable
         get
         {
             if (_restBuffer != null) return _restBuffer;
-            var rest = new Vector4[Positions.Length];
-            for (int i = 0; i < rest.Length; i++)
+            int count = Positions.Length;
+            if (_uploadScratch.Length < count) _uploadScratch = new Vector4[count];
+            Vector4[] rest = _uploadScratch;
+            for (int i = 0; i < count; i++)
             {
                 Vector3 p = Positions[i];
                 rest[i] = new Vector4(p.x, p.y, p.z, PackNormal(Normals[i]));
             }
-            _restBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, rest.Length, 16);
-            _restBuffer.SetData(rest);
+            _restBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, 16);
+            _restBuffer.SetData(rest, 0, 0, count);
             return _restBuffer;
         }
     }

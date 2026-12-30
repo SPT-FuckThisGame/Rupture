@@ -98,6 +98,7 @@ sources into the isolated editor assembly:
 
 - `ProceduralLimbCutGeometry.cs`
 - `ProceduralLimbCutBoundaries.cs`
+- `ProceduralLimbCutWorkspace.cs`
 - `ProceduralLimbCutBatch.cs`
 - `LimbCutCaptureSession.cs`
 - `ProceduralLimbWoundGeometry.cs`

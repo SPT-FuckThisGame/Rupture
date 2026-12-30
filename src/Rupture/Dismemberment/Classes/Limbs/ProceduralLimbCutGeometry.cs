@@ -25,7 +25,7 @@ internal static partial class ProceduralLimbCutGeometry
 	private static readonly Dictionary<int, SourceData> SourceCache = new Dictionary<int, SourceData>();
 	private static readonly HashSet<Mesh> UnreadableSources = new HashSet<Mesh>();
 
-	internal static void ResetCaches() { SourceCache.Clear(); UnreadableSources.Clear(); ResetFailureCache(); }
+	internal static void ResetCaches() { SourceCache.Clear(); UnreadableSources.Clear(); ResetFailureCache(); Workspace.Clear(); }
 
 	// Main-thread source classification. Unreadable native assets are terminal for
 	// this cache lifetime: never attempt data reads or positional retries on them.
@@ -442,15 +442,14 @@ internal static partial class ProceduralLimbCutGeometry
 		internal Color[] Colors;
 		internal BoneWeight[] Weights;
 		internal List<SourceTriangle> Triangles;
-		internal readonly Dictionary<float, List<int>[]> AdjacencyByTolerance =
-			new Dictionary<float, List<int>[]>();
+		internal readonly Dictionary<float, TriangleAdjacency> AdjacencyByTolerance =
+			new Dictionary<float, TriangleAdjacency>();
 		internal readonly Dictionary<string, BindCut> BindCutCache = new Dictionary<string, BindCut>(StringComparer.Ordinal);
 		internal readonly object CacheGate = new object();
 		internal BlendShapeFrame[] BlendShapes;
 		internal string DiagnosticIdentity;
 		internal readonly Dictionary<float, int[]> CanonicalByTolerance = new Dictionary<float, int[]>();
-		internal readonly Dictionary<float, Dictionary<BoundaryEdge, List<int>>> EdgeOwnersByTolerance =
-			new Dictionary<float, Dictionary<BoundaryEdge, List<int>>>();
+		internal readonly Dictionary<float, EdgeOwners> EdgeOwnersByTolerance = new Dictionary<float, EdgeOwners>();
 
 		internal int[] GetCanonical(float tolerance)
 		{
@@ -462,34 +461,22 @@ internal static partial class ProceduralLimbCutGeometry
 			}
 		}
 
-		internal Dictionary<BoundaryEdge, List<int>> GetEdgeOwners(float tolerance)
+		internal EdgeOwners GetEdgeOwners(float tolerance)
 		{
 			lock (CacheGate)
 			{
-				if (EdgeOwnersByTolerance.TryGetValue(tolerance, out Dictionary<BoundaryEdge, List<int>> cached)) return cached;
-				int[] canonical = GetCanonical(tolerance);
-				cached = new Dictionary<BoundaryEdge, List<int>>();
-				foreach (SourceTriangle triangle in Triangles)
-				{
-					if (canonical[triangle.A] == canonical[triangle.B] || canonical[triangle.B] == canonical[triangle.C] || canonical[triangle.C] == canonical[triangle.A]) continue;
-					AddOwner(cached, new BoundaryEdge(canonical[triangle.A], canonical[triangle.B]), triangle.Index);
-					AddOwner(cached, new BoundaryEdge(canonical[triangle.B], canonical[triangle.C]), triangle.Index);
-					AddOwner(cached, new BoundaryEdge(canonical[triangle.C], canonical[triangle.A]), triangle.Index);
-				}
-				EdgeOwnersByTolerance[tolerance] = cached;
-				return cached;
+				if (!EdgeOwnersByTolerance.TryGetValue(tolerance, out EdgeOwners owners))
+					EdgeOwnersByTolerance[tolerance] = owners = new EdgeOwners(Triangles, GetCanonical(tolerance), skipDegenerate: true);
+				return owners;
 			}
 		}
 
-		internal List<int>[] GetAdjacency(float tolerance)
+		internal TriangleAdjacency GetAdjacency(float tolerance)
 		{
 			lock (CacheGate)
 			{
-				if (!AdjacencyByTolerance.TryGetValue(tolerance, out List<int>[] adjacency))
-				{
-					adjacency = BuildTriangleAdjacency(Triangles, Positions, tolerance, GetCanonical(tolerance));
-					AdjacencyByTolerance[tolerance] = adjacency;
-				}
+				if (!AdjacencyByTolerance.TryGetValue(tolerance, out TriangleAdjacency adjacency))
+					AdjacencyByTolerance[tolerance] = adjacency = new TriangleAdjacency(Triangles, GetCanonical(tolerance));
 				return adjacency;
 			}
 		}
@@ -547,20 +534,46 @@ internal static partial class ProceduralLimbCutGeometry
 
 	private sealed class IndexedBuilder
 	{
-		private readonly SourceData _source;
-		private readonly bool _requiresGeneratedSurfaceAttributes;
+		private readonly Stack<List<int>> _spareSubmeshes = new Stack<List<int>>();
+		private SourceData _source;
+		private bool _requiresGeneratedSurfaceAttributes;
 		private readonly Dictionary<int, int> _originals = new Dictionary<int, int>();
 		private readonly Dictionary<EdgeKey, int> _crossings = new Dictionary<EdgeKey, int>();
 		internal readonly List<VertexData> Vertices = new List<VertexData>();
-		internal readonly List<List<int>> Submeshes;
+		internal readonly List<List<int>> Submeshes = new List<List<int>>();
+		/// <summary>Scratch of <see cref="ClipTriangle"/>.</summary>
+		internal readonly int[] ClipSources = new int[3];
+		internal readonly float[] ClipDistances = new float[3];
+		internal readonly List<int> ClipPolygon = new List<int>(4), ClipPlaneVertices = new List<int>(4);
+
+		internal IndexedBuilder() { }
 
 		internal IndexedBuilder(SourceData source, int submeshCount,
-			bool requiresGeneratedSurfaceAttributes = false)
+			bool requiresGeneratedSurfaceAttributes = false) => Begin(source, submeshCount, requiresGeneratedSurfaceAttributes);
+
+		/// <summary>Starts an empty mesh and keeps the storage of the previous one.</summary>
+		internal void Begin(SourceData source, int submeshCount, bool requiresGeneratedSurfaceAttributes = false)
 		{
+			Release();
 			_source = source;
 			_requiresGeneratedSurfaceAttributes = requiresGeneratedSurfaceAttributes;
-			Submeshes = new List<List<int>>(submeshCount);
-			for (int index = 0; index < submeshCount; index++) Submeshes.Add(new List<int>());
+			for (int index = 0; index < submeshCount; index++)
+				Submeshes.Add(_spareSubmeshes.Count > 0 ? _spareSubmeshes.Pop() : new List<int>());
+		}
+
+		/// <summary>Forgets the source, so that a pooled builder does not keep it alive.</summary>
+		internal void Release()
+		{
+			_source = null;
+			_originals.Clear();
+			_crossings.Clear();
+			Vertices.Clear();
+			foreach (List<int> submesh in Submeshes)
+			{
+				submesh.Clear();
+				_spareSubmeshes.Push(submesh);
+			}
+			Submeshes.Clear();
 		}
 
 		internal int Original(int sourceIndex)
@@ -608,14 +621,21 @@ internal static partial class ProceduralLimbCutGeometry
 		internal MeshBuffers BuildBuffers(string name, Matrix4x4[] bindposes)
 		{
 			int count = Vertices.Count;
+			bool hasUv0 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv0);
+			bool hasUv1 = SourceHasUv(_source.Uv1);
+			bool hasUv2 = SourceHasUv(_source.Uv2);
+			// Generated wound vertices carry their anatomy layer in TEXCOORD3; the channel is otherwise
+			// unused by EFT's limb shaders, and source vertices keep zero there when the source had none.
+			bool hasUv3 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv3);
+			bool hasColors = _requiresGeneratedSurfaceAttributes || SourceHasColors;
 			Vector3[] positions = new Vector3[count];
 			Vector3[] normals = new Vector3[count];
 			Vector4[] tangents = new Vector4[count];
-			Vector2[] uv0 = new Vector2[count];
-			Vector2[] uv1 = new Vector2[count];
-			Vector2[] uv2 = new Vector2[count];
-			Vector2[] uv3 = new Vector2[count];
-			Color[] colors = new Color[count];
+			Vector2[] uv0 = hasUv0 ? new Vector2[count] : null;
+			Vector2[] uv1 = hasUv1 ? new Vector2[count] : null;
+			Vector2[] uv2 = hasUv2 ? new Vector2[count] : null;
+			Vector2[] uv3 = hasUv3 ? new Vector2[count] : null;
+			Color[] colors = hasColors ? new Color[count] : null;
 			BoneWeight[] weights = new BoneWeight[count];
 			for (int index = 0; index < count; index++)
 			{
@@ -623,11 +643,11 @@ internal static partial class ProceduralLimbCutGeometry
 				positions[index] = vertex.Position;
 				normals[index] = vertex.Normal;
 				tangents[index] = vertex.Tangent;
-				uv0[index] = vertex.Uv0;
-				uv1[index] = vertex.Uv1;
-				uv2[index] = vertex.Uv2;
-				uv3[index] = vertex.Uv3;
-				colors[index] = vertex.Color;
+				if (hasUv0) uv0[index] = vertex.Uv0;
+				if (hasUv1) uv1[index] = vertex.Uv1;
+				if (hasUv2) uv2[index] = vertex.Uv2;
+				if (hasUv3) uv3[index] = vertex.Uv3;
+				if (hasColors) colors[index] = vertex.Color;
 				weights[index] = vertex.Weight;
 			}
 			int[][] submeshes = new int[Submeshes.Count][];
@@ -648,13 +668,11 @@ internal static partial class ProceduralLimbCutGeometry
 				Bindposes = bindposes,
 				Submeshes = submeshes,
 				BlendShapes = MapBlendShapes(_source, Vertices),
-				HasUv0 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv0),
-				HasUv1 = SourceHasUv(_source.Uv1),
-				HasUv2 = SourceHasUv(_source.Uv2),
-				// Generated wound vertices carry their anatomy layer in TEXCOORD3; the channel is otherwise
-				// unused by EFT's limb shaders, and source vertices keep zero there when the source had none.
-				HasUv3 = _requiresGeneratedSurfaceAttributes || SourceHasUv(_source.Uv3),
-				HasColors = _requiresGeneratedSurfaceAttributes || SourceHasColors
+				HasUv0 = hasUv0,
+				HasUv1 = hasUv1,
+				HasUv2 = hasUv2,
+				HasUv3 = hasUv3,
+				HasColors = hasColors
 			};
 		}
 
@@ -975,16 +993,36 @@ internal static partial class ProceduralLimbCutGeometry
 		double sourceCaptureMilliseconds, double classificationMilliseconds,
 		out Result result, out string failure, CutBoundaryTrace trace = null)
 	{
+		Workspace workspace = Workspace.Rent();
+		try
+		{
+			return TryBuildCore(workspace, data, cuts, activeCuts, newCutIndex, buildDebugOverlay, analysisOnly, buildDistal,
+				worldScale, sourceCacheHit, sourceCaptureMilliseconds, classificationMilliseconds, out result, out failure, trace);
+		}
+		finally
+		{
+			// The result holds only arrays copied out of the workspace.
+			Workspace.Return(workspace);
+		}
+	}
+
+	private static bool TryBuildCore(Workspace workspace, SourceData data, IReadOnlyList<BindCut> cuts,
+		IReadOnlyList<CutSpec> activeCuts, int newCutIndex, bool buildDebugOverlay,
+		bool analysisOnly, bool buildDistal, float worldScale, bool sourceCacheHit,
+		double sourceCaptureMilliseconds, double classificationMilliseconds,
+		out Result result, out string failure, CutBoundaryTrace trace)
+	{
 		result = null;
 		failure = null;
-		IndexedBuilder body = new IndexedBuilder(data, data.SubmeshCount);
+		IndexedBuilder body = workspace.Body;
+		body.Begin(data, data.SubmeshCount);
 		// Descriptor-only LOD analysis needs the distal side only when that tier can
 		// actually contribute to the LOD0 gib. Lower-detail body LODs still validate
 		// and build their proximal seam, but never spend CPU constructing geometry
 		// which the transaction must discard.
 		bool needDistal = buildDistal;
-		IndexedBuilder distal = needDistal ? new IndexedBuilder(data, data.SubmeshCount + 1,
-			requiresGeneratedSurfaceAttributes: true) : null;
+		IndexedBuilder distal = needDistal ? workspace.Distal : null;
+		distal?.Begin(data, data.SubmeshCount + 1, requiresGeneratedSurfaceAttributes: true);
 		List<List<BoundaryEdge>> bodySegments = new List<List<BoundaryEdge>>(cuts.Count);
 		for (int index = 0; index < cuts.Count; index++) bodySegments.Add(new List<BoundaryEdge>());
 		List<BoundaryEdge> gibSegments = new List<BoundaryEdge>();
@@ -1040,11 +1078,12 @@ internal static partial class ProceduralLimbCutGeometry
 		double clippingMilliseconds = ElapsedMilliseconds(clippingStarted);
 		// Validate the actual retained exterior, including anatomical-selection
 		// interfaces. Plane segments alone cannot describe holes made by selection.
-		if (!TryCompleteCutBoundaries(data, body, cuts, bodySegments, -1, worldScale, trace, out failure)) return false;
-		if (needDistal && !TryCompleteCutBoundaries(data, distal, cuts,
+		if (!TryCompleteCutBoundaries(workspace, data, body, cuts, bodySegments, -1, worldScale, trace, out failure)) return false;
+		if (needDistal && !TryCompleteCutBoundaries(workspace, data, distal, cuts,
 			new List<List<BoundaryEdge>> { gibSegments }, newCutIndex, worldScale, trace, out failure)) return false;
 
-		IndexedBuilder socket = new IndexedBuilder(data, 1, requiresGeneratedSurfaceAttributes: true);
+		IndexedBuilder socket = workspace.Socket;
+		socket.Begin(data, 1, requiresGeneratedSurfaceAttributes: true);
 		int bodyLoopCount = 0;
 		int newBodyLoopCount = 0;
 		float primaryLoopScore = float.NegativeInfinity;
@@ -1116,7 +1155,7 @@ internal static partial class ProceduralLimbCutGeometry
 				cordCount += wound.CordCount;
 				maximumProtrusion = Mathf.Max(maximumProtrusion, wound.MaximumProtrusionWorld);
 				decorationsClosed &= wound.DecorationsClosed;
-				if (cutIndex == newCutIndex)
+				if (cutIndex == newCutIndex && buildDebugOverlay)
 				{
 					int markerStep = Mathf.Max(1, loops[loopIndex].Count / 24);
 					for (int marker = 0; marker < loops[loopIndex].Count; marker += markerStep)
@@ -1283,19 +1322,26 @@ internal static partial class ProceduralLimbCutGeometry
 		return data;
 	}
 
+	/// <summary>Main-thread scratch of <see cref="ReadSource"/>.</summary>
+	private static readonly List<int> SourceIndexScratch = new List<int>();
+
 	private static SourceData ReadSource(Mesh source)
 	{
-		List<SourceTriangle> triangles = new List<SourceTriangle>();
+		int triangleCount = 0;
+		for (int submesh = 0; submesh < source.subMeshCount; submesh++) triangleCount += (int)source.GetIndexCount(submesh) / 3;
+		List<SourceTriangle> triangles = new List<SourceTriangle>(triangleCount);
+		List<int> indices = SourceIndexScratch;
 		for (int submesh = 0; submesh < source.subMeshCount; submesh++)
 		{
-			int[] indices = source.GetTriangles(submesh);
-			for (int index = 0; index + 2 < indices.Length; index += 3)
+			source.GetTriangles(indices, submesh);
+			for (int index = 0; index + 2 < indices.Count; index += 3)
 				triangles.Add(new SourceTriangle(indices[index], indices[index + 1], indices[index + 2], submesh, triangles.Count));
 		}
 		List<BlendShapeFrame> blendShapes = new List<BlendShapeFrame>();
-		Vector3[] deltaVertices = new Vector3[source.vertexCount];
-		Vector3[] deltaNormals = new Vector3[source.vertexCount];
-		Vector3[] deltaTangents = new Vector3[source.vertexCount];
+		int deltaCount = source.blendShapeCount > 0 ? source.vertexCount : 0;
+		Vector3[] deltaVertices = new Vector3[deltaCount];
+		Vector3[] deltaNormals = new Vector3[deltaCount];
+		Vector3[] deltaTangents = new Vector3[deltaCount];
 		for (int shape = 0; shape < source.blendShapeCount; shape++)
 		{
 			string shapeName = source.GetBlendShapeName(shape);
@@ -1545,7 +1591,7 @@ internal static partial class ProceduralLimbCutGeometry
 
 	private static Classification ClassifyTriangles(Vector3[] positions, List<SourceTriangle> triangles,
 		float[] limbWeights, float[] seedWeights, List<Segment3> capsule, float capsuleRadius,
-		Vector3 cutCenter, Vector3 cutAxis, float halfBand, List<int>[] adjacency, float[] otherWeights = null)
+		Vector3 cutCenter, Vector3 cutAxis, float halfBand, TriangleAdjacency adjacency, float[] otherWeights = null)
 	{
 		// Triangle corners share vertices. Evaluate the identical finite-capsule
 		// distance at most once per vertex, and only if spatial gating is needed.
@@ -1599,15 +1645,20 @@ internal static partial class ProceduralLimbCutGeometry
 		for (int index = 0; index < eligible.Length; index++)
 			eligible[index] = candidate[index] && !protectedByOtherBones[index];
 		bool[] anatomical = BuildAnatomicalMask(eligible, triangleLimb, triangleSeed, adjacency);
-		bool[] visited = new bool[triangles.Count];
+		// The connected component of every visited triangle, counted from one.
+		int[] componentOf = new int[triangles.Count];
+		int components = 0;
+		bool[] reached = new bool[triangles.Count];
+		List<int> component = new List<int>();
+		Queue<int> queue = new Queue<int>();
 		HashSet<int> selected = new HashSet<int>();
 		for (int start = 0; start < triangles.Count; start++)
 		{
-			if (!anatomical[start] || visited[start]) continue;
-			List<int> component = new List<int>();
-			Queue<int> queue = new Queue<int>();
+			if (!anatomical[start] || componentOf[start] != 0) continue;
+			components++;
+			component.Clear();
 			queue.Enqueue(start);
-			visited[start] = true;
+			componentOf[start] = components;
 			float maximumProjection = float.NegativeInfinity;
 			float minimumProjection = float.PositiveInfinity;
 			float maximumSeed = 0f;
@@ -1620,36 +1671,36 @@ internal static partial class ProceduralLimbCutGeometry
 				minimumProjection = Mathf.Min(minimumProjection, projection[triangle]);
 				maximumSeed = Mathf.Max(maximumSeed, triangleSeed[triangle]);
 				maximumLimb = Mathf.Max(maximumLimb, triangleLimb[triangle]);
-				foreach (int neighbor in adjacency[triangle])
+				for (int entry = adjacency.First[triangle]; entry < adjacency.First[triangle + 1]; entry++)
 				{
-					if (!anatomical[neighbor] || visited[neighbor]) continue;
-					visited[neighbor] = true;
+					int neighbor = adjacency.Neighbors[entry];
+					if (!anatomical[neighbor] || componentOf[neighbor] != 0) continue;
+					componentOf[neighbor] = components;
 					queue.Enqueue(neighbor);
 				}
 			}
 
 			if (maximumProjection <= halfBand || (maximumSeed < StrongSeedWeight && maximumLimb < StrongLimbWeight)) continue;
 			float distalSeedWindow = Mathf.Max(0.04f, (maximumProjection - minimumProjection) * 0.15f);
-			Queue<int> flood = new Queue<int>();
-			HashSet<int> componentSet = new HashSet<int>(component);
-			HashSet<int> reached = new HashSet<int>();
 			foreach (int triangle in component)
 			{
 				if (triangleSeed[triangle] < StrongSeedWeight &&
 					(projection[triangle] < maximumProjection - distalSeedWindow || triangleLimb[triangle] < StrongLimbWeight)) continue;
-				reached.Add(triangle);
-				flood.Enqueue(triangle);
+				reached[triangle] = true;
+				queue.Enqueue(triangle);
 			}
-			while (flood.Count > 0)
+			while (queue.Count > 0)
 			{
-				int triangle = flood.Dequeue();
-				foreach (int neighbor in adjacency[triangle])
+				int triangle = queue.Dequeue();
+				selected.Add(triangle);
+				for (int entry = adjacency.First[triangle]; entry < adjacency.First[triangle + 1]; entry++)
 				{
-					if (!componentSet.Contains(neighbor) || !reached.Add(neighbor)) continue;
-					flood.Enqueue(neighbor);
+					int neighbor = adjacency.Neighbors[entry];
+					if (componentOf[neighbor] != components || reached[neighbor]) continue;
+					reached[neighbor] = true;
+					queue.Enqueue(neighbor);
 				}
 			}
-			selected.UnionWith(reached);
 		}
 		return new Classification
 		{
@@ -1663,7 +1714,7 @@ internal static partial class ProceduralLimbCutGeometry
 	}
 
 	private static bool[] BuildAnatomicalMask(bool[] candidate, float[] triangleLimb,
-		float[] triangleSeed, List<int>[] adjacency)
+		float[] triangleSeed, TriangleAdjacency adjacency)
 	{
 		bool[] anatomical = new bool[candidate.Length];
 		bool[] weakVisited = new bool[candidate.Length];
@@ -1675,20 +1726,23 @@ internal static partial class ProceduralLimbCutGeometry
 		// when they form a tiny bridge between two target-weighted regions. A
 		// terminal weak branch (the red crotch/torso spill seen in the overlay)
 		// has only one weighted side and is deliberately excluded.
+		List<int> weakComponent = new List<int>();
+		HashSet<int> weightedNeighbors = new HashSet<int>();
+		Queue<int> queue = new Queue<int>();
 		for (int start = 0; start < candidate.Length; start++)
 		{
 			if (!candidate[start] || anatomical[start] || weakVisited[start]) continue;
-			List<int> weakComponent = new List<int>();
-			HashSet<int> weightedNeighbors = new HashSet<int>();
-			Queue<int> queue = new Queue<int>();
+			weakComponent.Clear();
+			weightedNeighbors.Clear();
 			queue.Enqueue(start);
 			weakVisited[start] = true;
 			while (queue.Count > 0)
 			{
 				int triangle = queue.Dequeue();
 				weakComponent.Add(triangle);
-				foreach (int neighbor in adjacency[triangle])
+				for (int entry = adjacency.First[triangle]; entry < adjacency.First[triangle + 1]; entry++)
 				{
+					int neighbor = adjacency.Neighbors[entry];
 					if (!candidate[neighbor]) continue;
 					if (anatomical[neighbor]) weightedNeighbors.Add(neighbor);
 					else if (!weakVisited[neighbor])
@@ -1801,80 +1855,25 @@ internal static partial class ProceduralLimbCutGeometry
 		destination.Add(triangle.C);
 	}
 
-	private static List<int>[] BuildTriangleAdjacency(List<SourceTriangle> triangles, Vector3[] positions,
-		float connectivityTolerance, int[] canonical = null)
-	{
-		List<int>[] adjacency = new List<int>[triangles.Count];
-		for (int index = 0; index < adjacency.Length; index++) adjacency[index] = new List<int>();
-		canonical ??= BuildCanonicalPositionMap(positions, connectivityTolerance);
-		Dictionary<BoundaryEdge, List<int>> owners = new Dictionary<BoundaryEdge, List<int>>();
-		for (int index = 0; index < triangles.Count; index++)
-		{
-			SourceTriangle triangle = triangles[index];
-			AddOwner(owners, new BoundaryEdge(canonical[triangle.A], canonical[triangle.B]), index);
-			AddOwner(owners, new BoundaryEdge(canonical[triangle.B], canonical[triangle.C]), index);
-			AddOwner(owners, new BoundaryEdge(canonical[triangle.C], canonical[triangle.A]), index);
-		}
-		foreach (List<int> edgeOwners in owners.Values)
-		{
-			for (int left = 0; left < edgeOwners.Count; left++)
-				for (int right = left + 1; right < edgeOwners.Count; right++)
-				{
-					adjacency[edgeOwners[left]].Add(edgeOwners[right]);
-					adjacency[edgeOwners[right]].Add(edgeOwners[left]);
-				}
-		}
-		return adjacency;
-	}
+	private static TriangleAdjacency BuildTriangleAdjacency(List<SourceTriangle> triangles, Vector3[] positions, float connectivityTolerance) =>
+		new TriangleAdjacency(triangles, BuildCanonicalPositionMap(positions, connectivityTolerance));
 
 	private static int[] BuildCanonicalPositionMap(Vector3[] positions, float tolerance)
 	{
-		float cellSize = Mathf.Max(0.0000001f, tolerance);
-		float toleranceSquared = cellSize * cellSize;
-		Dictionary<PositionKey, List<int>> buckets = new Dictionary<PositionKey, List<int>>();
 		int[] canonical = new int[positions.Length];
-		for (int vertex = 0; vertex < positions.Length; vertex++)
-		{
-			Vector3 position = positions[vertex];
-			PositionKey key = new PositionKey(position, cellSize);
-			int representative = -1;
-			for (int x = -1; x <= 1 && representative < 0; x++)
-				for (int y = -1; y <= 1 && representative < 0; y++)
-					for (int z = -1; z <= 1 && representative < 0; z++)
-					{
-						PositionKey neighbor = new PositionKey(key.X + x, key.Y + y, key.Z + z);
-						if (!buckets.TryGetValue(neighbor, out List<int> candidates)) continue;
-						foreach (int candidate in candidates)
-						{
-							if ((positions[candidate] - position).sqrMagnitude > toleranceSquared) continue;
-							representative = candidate;
-							break;
-						}
-					}
-			if (representative < 0)
-			{
-				representative = vertex;
-				if (!buckets.TryGetValue(key, out List<int> bucket)) buckets[key] = bucket = new List<int>();
-				bucket.Add(vertex);
-			}
-			canonical[vertex] = representative;
-		}
+		new PositionWelder().Weld(positions, positions.Length, tolerance, canonical);
 		return canonical;
-	}
-
-	private static void AddOwner(Dictionary<BoundaryEdge, List<int>> owners, BoundaryEdge edge, int triangle)
-	{
-		if (edge.A == edge.B) return;
-		if (!owners.TryGetValue(edge, out List<int> list)) owners[edge] = list = new List<int>(2);
-		list.Add(triangle);
 	}
 
 	private static bool ClipTriangle(SourceData data, SourceTriangle triangle, Vector3 planePoint, Vector3 planeNormal,
 		bool keepPositive, IndexedBuilder builder, int planeId, List<BoundaryEdge> boundary, out string failure)
 	{
 		failure = null;
-		int[] sources = { triangle.A, triangle.B, triangle.C };
-		float[] distances = new float[3];
+		int[] sources = builder.ClipSources;
+		sources[0] = triangle.A;
+		sources[1] = triangle.B;
+		sources[2] = triangle.C;
+		float[] distances = builder.ClipDistances;
 		for (int index = 0; index < 3; index++)
 		{
 			distances[index] = Vector3.Dot(data.Positions[sources[index]] - planePoint, planeNormal);
@@ -1886,8 +1885,10 @@ internal static partial class ProceduralLimbCutGeometry
 			return false;
 		}
 
-		List<int> polygon = new List<int>(4);
-		List<int> planeVertices = new List<int>(2);
+		List<int> polygon = builder.ClipPolygon;
+		List<int> planeVertices = builder.ClipPlaneVertices;
+		polygon.Clear();
+		planeVertices.Clear();
 		for (int index = 0; index < 3; index++)
 		{
 			int next = (index + 1) % 3;
@@ -2307,44 +2308,38 @@ internal static partial class ProceduralLimbCutGeometry
 			List<int> indices = retained.Submeshes[submesh];
 			for (int triangle = 0; triangle + 2 < indices.Count; triangle += 3)
 			{
-				int[] corners = { indices[triangle], indices[triangle + 1], indices[triangle + 2] };
-				int foundA = -1;
-				int foundB = -1;
-				for (int corner = 0; corner < 3; corner++)
-				{
-					Vector3 position = retained.Vertices[corners[corner]].Position;
-					if (foundA < 0 && (corners[corner] == boundaryA || (position - positionA).sqrMagnitude <= toleranceSquared))
-						foundA = corner;
-					if (foundB < 0 && (corners[corner] == boundaryB || (position - positionB).sqrMagnitude <= toleranceSquared))
-						foundB = corner;
-				}
-				if (foundA < 0 || foundB < 0 || foundA == foundB) continue;
+				int ia = indices[triangle], ib = indices[triangle + 1], ic = indices[triangle + 2];
+				int foundA = FindCorner(retained.Vertices, ia, ib, ic, boundaryA, positionA, toleranceSquared);
+				if (foundA < 0) continue;
+				int foundB = FindCorner(retained.Vertices, ia, ib, ic, boundaryB, positionB, toleranceSquared);
+				if (foundB < 0 || foundA == foundB) continue;
+				a = foundA == 0 ? ia : foundA == 1 ? ib : ic;
+				b = foundB == 0 ? ia : foundB == 1 ? ib : ic;
 				int foundC = 3 - foundA - foundB;
-				a = corners[foundA];
-				b = corners[foundB];
-				c = corners[foundC];
+				c = foundC == 0 ? ia : foundC == 1 ? ib : ic;
 				return true;
 			}
 		}
 		return false;
 	}
 
+	/// <summary>The first corner of a triangle that is <paramref name="vertex"/> or lies on it; -1 for none.</summary>
+	private static int FindCorner(List<VertexData> vertices, int a, int b, int c, int vertex, Vector3 position, float toleranceSquared)
+	{
+		if (a == vertex || (vertices[a].Position - position).sqrMagnitude <= toleranceSquared) return 0;
+		if (b == vertex || (vertices[b].Position - position).sqrMagnitude <= toleranceSquared) return 1;
+		return c == vertex || (vertices[c].Position - position).sqrMagnitude <= toleranceSquared ? 2 : -1;
+	}
+
 	private static BoneWeight BlendWeights(BoneWeight a, BoneWeight b, BoneWeight c, Vector3 barycentric)
 	{
-		Dictionary<int, float> weights = new Dictionary<int, float>();
-		AddWeight(weights, a.boneIndex0, a.weight0 * barycentric.x);
-		AddWeight(weights, a.boneIndex1, a.weight1 * barycentric.x);
-		AddWeight(weights, a.boneIndex2, a.weight2 * barycentric.x);
-		AddWeight(weights, a.boneIndex3, a.weight3 * barycentric.x);
-		AddWeight(weights, b.boneIndex0, b.weight0 * barycentric.y);
-		AddWeight(weights, b.boneIndex1, b.weight1 * barycentric.y);
-		AddWeight(weights, b.boneIndex2, b.weight2 * barycentric.y);
-		AddWeight(weights, b.boneIndex3, b.weight3 * barycentric.y);
-		AddWeight(weights, c.boneIndex0, c.weight0 * barycentric.z);
-		AddWeight(weights, c.boneIndex1, c.weight1 * barycentric.z);
-		AddWeight(weights, c.boneIndex2, c.weight2 * barycentric.z);
-		AddWeight(weights, c.boneIndex3, c.weight3 * barycentric.z);
-		return CreateWeight(weights);
+		Span<int> bones = stackalloc int[WeightSum.Capacity];
+		Span<float> values = stackalloc float[WeightSum.Capacity];
+		WeightSum sum = new WeightSum(bones, values);
+		sum.Add(a, barycentric.x);
+		sum.Add(b, barycentric.y);
+		sum.Add(c, barycentric.z);
+		return sum.ToBoneWeight();
 	}
 
 	private static int FindPrimaryLoop(List<List<int>> loops, List<VertexData> vertices,
@@ -2528,55 +2523,12 @@ internal static partial class ProceduralLimbCutGeometry
 
 	private static BoneWeight LerpWeights(BoneWeight a, BoneWeight b, float t)
 	{
-		Dictionary<int, float> weights = new Dictionary<int, float>();
-		AddWeight(weights, a.boneIndex0, a.weight0 * (1f - t));
-		AddWeight(weights, a.boneIndex1, a.weight1 * (1f - t));
-		AddWeight(weights, a.boneIndex2, a.weight2 * (1f - t));
-		AddWeight(weights, a.boneIndex3, a.weight3 * (1f - t));
-		AddWeight(weights, b.boneIndex0, b.weight0 * t);
-		AddWeight(weights, b.boneIndex1, b.weight1 * t);
-		AddWeight(weights, b.boneIndex2, b.weight2 * t);
-		AddWeight(weights, b.boneIndex3, b.weight3 * t);
-		return CreateWeight(weights);
-	}
-
-	private static BoneWeight AverageWeights(IEnumerable<BoneWeight> source)
-	{
-		Dictionary<int, float> weights = new Dictionary<int, float>();
-		int count = 0;
-		foreach (BoneWeight weight in source)
-		{
-			count++;
-			AddWeight(weights, weight.boneIndex0, weight.weight0);
-			AddWeight(weights, weight.boneIndex1, weight.weight1);
-			AddWeight(weights, weight.boneIndex2, weight.weight2);
-			AddWeight(weights, weight.boneIndex3, weight.weight3);
-		}
-		if (count > 1)
-		{
-			int[] keys = weights.Keys.ToArray();
-			foreach (int key in keys) weights[key] /= count;
-		}
-		return CreateWeight(weights);
-	}
-
-	private static void AddWeight(Dictionary<int, float> weights, int bone, float value)
-	{
-		if (value <= 0f) return;
-		weights[bone] = weights.TryGetValue(bone, out float existing) ? existing + value : value;
-	}
-
-	private static BoneWeight CreateWeight(Dictionary<int, float> source)
-	{
-		KeyValuePair<int, float>[] ordered = source.OrderByDescending(item => item.Value).Take(4).ToArray();
-		float total = ordered.Sum(item => item.Value);
-		if (ordered.Length == 0 || total <= 0.000001f) return default;
-		BoneWeight result = new BoneWeight();
-		if (ordered.Length > 0) { result.boneIndex0 = ordered[0].Key; result.weight0 = ordered[0].Value / total; }
-		if (ordered.Length > 1) { result.boneIndex1 = ordered[1].Key; result.weight1 = ordered[1].Value / total; }
-		if (ordered.Length > 2) { result.boneIndex2 = ordered[2].Key; result.weight2 = ordered[2].Value / total; }
-		if (ordered.Length > 3) { result.boneIndex3 = ordered[3].Key; result.weight3 = ordered[3].Value / total; }
-		return result;
+		Span<int> bones = stackalloc int[WeightSum.Capacity];
+		Span<float> values = stackalloc float[WeightSum.Capacity];
+		WeightSum sum = new WeightSum(bones, values);
+		sum.Add(a, 1f - t);
+		sum.Add(b, t);
+		return sum.ToBoneWeight();
 	}
 
 	private static MappedBlendShapeFrame[] MapBlendShapes(SourceData source, List<VertexData> vertices)

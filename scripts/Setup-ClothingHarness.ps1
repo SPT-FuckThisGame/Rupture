@@ -51,6 +51,7 @@ foreach ($obsolete in @('ClothingCaseView.cs', 'ClothingCaseView.cs.meta')) {
 $paths = @(
     'src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCutGeometry.cs',
     'src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCutBoundaries.cs',
+    'src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCutWorkspace.cs',
     'src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbCutBatch.cs',
     'src\Rupture\Dismemberment\Classes\Limbs\LimbCutCaptureSession.cs',
     'src\Rupture\Dismemberment\Classes\Limbs\ProceduralLimbClothIntegration.cs',

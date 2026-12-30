@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -10,6 +11,7 @@ namespace Rupture.Clothing
 {
     internal static class ClothingBundleDecompression
     {
+        private const int ChunkSize = 64 * 1024;
         private static readonly object Initialization = new object();
         private static bool _initialized;
         private static IntPtr _module;
@@ -55,55 +57,94 @@ namespace Rupture.Clothing
                 (b.GetCompressionType() == 0 || b.GetCompressionType() == 1) && b.DecompressedSize > 0);
             if (native)
             {
-                long total = blocks.Sum(b => (long)b.DecompressedSize);
-                if (total > int.MaxValue) throw new InvalidDataException("clothing bundle exceeds the in-memory decoder limit");
-                var output = new MemoryStream((int)total);
-                try
-                {
-                    file.DataReader.Position = 0;
-                    foreach (var block in blocks)
-                    {
-                        cancellation.ThrowIfCancellationRequested();
-                        byte[] input = file.DataReader.ReadBytes(checked((int)block.CompressedSize));
-                        if (input.Length != block.CompressedSize) throw new InvalidDataException("truncated clothing compression block");
-                        byte[] data = block.GetCompressionType() == 1
-                            ? Decode(decode, input, checked((int)block.DecompressedSize)) : input;
-                        if (data.Length != block.DecompressedSize) throw new InvalidDataException("clothing block size mismatch");
-                        output.Write(data, 0, data.Length);
-                    }
-                    output.Position = 0;
-                    file.DataReader.Close();
-                    file.DataReader = new AssetsFileReader(output);
-                    file.DataIsCompressed = false;
-                }
-                catch { output.Dispose(); throw; }
+                UnpackNative(file, decode, cancellation);
+                return;
             }
-            else
-            {
-                // Buffer above SegmentStream: its inherited ReadByte allocates and
-                // routes every compressed byte through a separate segmented Read.
-                file.DataReader = new AssetsFileReader(new BufferedStream(file.DataReader.BaseStream, 64 * 1024));
-            }
-            cancellation.ThrowIfCancellationRequested();
+            // Buffer above SegmentStream: its inherited ReadByte allocates and
+            // routes every compressed byte through a separate segmented Read.
+            file.DataReader = new AssetsFileReader(new BufferedStream(file.DataReader.BaseStream, 64 * 1024));
             bundle.file = BundleHelper.UnpackBundle(file);
         }
 
-        private static byte[] Decode(DecodeDelegate decode, byte[] input, int size)
+        /// <summary>
+        /// Decodes the data into native memory and points <paramref name="file"/> at it. A garment's several megabytes
+        /// would otherwise pass through the managed heap once per copy.
+        /// </summary>
+        private static void UnpackNative(AssetBundleFile file, DecodeDelegate decode, CancellationToken cancellation)
         {
-            var output = new byte[size];
-            var source = GCHandle.Alloc(input, GCHandleType.Pinned);
+            var blocks = file.BlockAndDirInfo.BlockInfos;
+            Stream source = file.DataReader.BaseStream;
+            source.Position = 0;
+            byte[] chunk = ArrayPool<byte>.Shared.Rent(ChunkSize);
+            var output = new NativeBuffer(blocks.Sum(b => (long)b.DecompressedSize));
             try
             {
-                var destination = GCHandle.Alloc(output, GCHandleType.Pinned);
-                try
+                IntPtr destination = output.DangerousGetHandle();
+                foreach (var block in blocks)
                 {
-                    int result = decode(source.AddrOfPinnedObject(), (uint)input.Length, destination.AddrOfPinnedObject(), (uint)size);
-                    if (result != 0) throw new InvalidDataException("native clothing LZMA decode failed: " + result);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (block.GetCompressionType() == 1)
+                    {
+                        using (var input = new NativeBuffer(block.CompressedSize))
+                        {
+                            Copy(source, input.DangerousGetHandle(), block.CompressedSize, chunk);
+                            int result = decode(input.DangerousGetHandle(), block.CompressedSize, destination, block.DecompressedSize);
+                            if (result != 0) throw new InvalidDataException("native clothing LZMA decode failed: " + result);
+                        }
+                    }
+                    else
+                    {
+                        if (block.CompressedSize != block.DecompressedSize) throw new InvalidDataException("clothing block size mismatch");
+                        Copy(source, destination, block.CompressedSize, chunk);
+                    }
+                    destination = new IntPtr(destination.ToInt64() + block.DecompressedSize);
                 }
-                finally { destination.Free(); }
+                file.Close();
+                file.Reader = file.DataReader = new AssetsFileReader(new NativeStream(output));
+                file.DataIsCompressed = false;
             }
-            finally { source.Free(); }
-            return output;
+            catch { output.Dispose(); throw; }
+            finally { ArrayPool<byte>.Shared.Return(chunk); }
+        }
+
+        private static void Copy(Stream source, IntPtr destination, long count, byte[] chunk)
+        {
+            for (long copied = 0; copied < count;)
+            {
+                int read = source.Read(chunk, 0, (int)Math.Min(chunk.Length, count - copied));
+                if (read <= 0) throw new InvalidDataException("truncated clothing compression block");
+                Marshal.Copy(chunk, 0, new IntPtr(destination.ToInt64() + copied), read);
+                copied += read;
+            }
+        }
+
+        private sealed class NativeBuffer : SafeBuffer
+        {
+            internal NativeBuffer(long size) : base(true)
+            {
+                SetHandle(Marshal.AllocHGlobal(new IntPtr(size)));
+                Initialize((ulong)size);
+            }
+
+            protected override bool ReleaseHandle()
+            {
+                Marshal.FreeHGlobal(handle);
+                return true;
+            }
+        }
+
+        /// <summary>Reads a <see cref="NativeBuffer"/> and frees it when closed.</summary>
+        private sealed class NativeStream : UnmanagedMemoryStream
+        {
+            private readonly NativeBuffer _buffer;
+
+            internal NativeStream(NativeBuffer buffer) : base(buffer, 0, (long)buffer.ByteLength) => _buffer = buffer;
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing) _buffer.Dispose();
+            }
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

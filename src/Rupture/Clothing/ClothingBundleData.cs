@@ -89,64 +89,146 @@ namespace Rupture.Clothing
             cancellation.ThrowIfCancellationRequested();
             if (HashFile(target.Source.Path) != target.Hash) throw new InvalidDataException("bundle changed since clothing discovery");
             var manager = new AssetsManager();
+            var objects = new ClothingObjectReader(manager);
             try
             {
-                var bundle = LoadBuffered(manager, target.Source.Path, cancellation);
+                var bundle = LoadUnpacked(manager, target.Source.Path, cancellation);
+                var entries = bundle.file.BlockAndDirInfo.DirectoryInfos;
+                // Offsets of the flags to set, counted from the start of the written entries.
+                var flags = new List<long>();
                 foreach (var group in target.Meshes.GroupBy(m => m.File))
                 {
                     int index = bundle.file.GetFileIndex(group.Key);
                     if (index < 0) throw new InvalidDataException("owning serialized file is missing");
                     var file = manager.LoadAssetsFileFromBundle(bundle, index, false);
+                    long entryStart = 0;
+                    for (int i = 0; i < index; i++) entryStart += entries[i].DecompressedSize;
                     foreach (var mesh in group)
                     {
                         cancellation.ThrowIfCancellationRequested();
                         var info = file.file.GetAssetInfo(mesh.PathId);
                         if (info == null || info.TypeId != (int)AssetClassID.Mesh) throw new InvalidDataException("mesh identity no longer matches");
-                        var field = manager.GetBaseField(file, info);
-                        if (field["m_Name"].AsString != mesh.Name) throw new InvalidDataException("mesh name changed at the identified object");
-                        if (field["m_IsReadable"].IsDummy) throw new InvalidDataException("mesh has no readability field");
-                        if (field["m_IsReadable"].AsBool) continue;
-                        file.file.Reader.Position = info.GetAbsoluteByteOffset(file.file);
-                        byte[] original = file.file.Reader.ReadBytes(checked((int)info.ByteSize));
-                        field["m_IsReadable"].AsBool = true;
-                        byte[] updated = field.WriteToByteArray(file.file.Header.Endianness);
-                        // Require a literal one-byte false -> true change. Geometry, references and padding
-                        // must all survive the serializer unchanged, otherwise use the original bundle.
-                        if (original.Length != updated.Length) throw new InvalidDataException("mesh serialization changed size");
-                        int changes = 0;
-                        for (int i = 0; i < original.Length; i++)
-                            if (original[i] != updated[i])
-                            {
-                                if (original[i] != 0 || updated[i] != 1) throw new InvalidDataException("mesh serialization changed data outside readability");
-                                changes++;
-                            }
-                        if (changes != 1) throw new InvalidDataException("mesh rewrite was not exactly one readability byte");
-                        info.SetNewData(updated);
+                        objects.ReadReadability(file, info, out string name, out bool readable, out long position);
+                        if (name != mesh.Name) throw new InvalidDataException("mesh name changed at the identified object");
+                        if (!readable) flags.Add(entryStart + position);
                     }
-                    bundle.file.BlockAndDirInfo.DirectoryInfos[index].SetNewData(file.file);
                 }
-                using (var output = new MemoryStream())
+                cancellation.ThrowIfCancellationRequested();
+                // Setting the flag in the copied bytes leaves every other byte of the entries as it was, by construction.
+                long dataLength = entries.Sum(entry => entry.DecompressedSize);
+                byte[] bytes = Write(bundle.file, dataLength);
+                foreach (long flag in flags)
                 {
-                    cancellation.ThrowIfCancellationRequested();
-                    bundle.file.Write(new AssetsFileWriter(output));
-                    return output.ToArray();
+                    long position = bytes.Length - dataLength + flag;
+                    if (bytes[position] != 0) throw new InvalidDataException("the readability flag is not where the type tree puts it");
+                    bytes[position] = 1;
                 }
+                return bytes;
             }
             finally { manager.UnloadAll(true); }
         }
 
-        internal static BundleFileInstance LoadBuffered(AssetsManager manager, string path, CancellationToken cancellation = default)
+        /// <summary>Writes the uncompressed bundle into one array of exactly its size.</summary>
+        private static byte[] Write(AssetBundleFile file, long dataLength)
         {
-            // The LZMA decoder reads compressed input one byte at a time. On Unity
-            // Mono, doing that through FileStream dominates decompression time.
-            var input = new MemoryStream(System.IO.File.ReadAllBytes(path), false);
-            try
+            // Everything AssetBundleFile.Write puts in front of the entries, measured by writing it once.
+            var header = new AssetsFileWriter(new MemoryStream());
+            file.Header.Write(header);
+            if (file.Header.Version >= 7) header.Align16();
+            new AssetBundleBlockAndDirInfo { BlockInfos = new[] { new AssetBundleBlockInfo() }, DirectoryInfos = file.BlockAndDirInfo.DirectoryInfos }.Write(header);
+            if ((file.Header.FileStreamHeader.Flags & AssetBundleFSHeaderFlags.BlockInfoNeedPaddingAtStart) != 0) header.Align16();
+
+            var output = new MemoryStream(checked((int)(header.Position + dataLength)));
+            file.Write(new AssetsFileWriter(output));
+            return output.Length == output.Capacity ? output.GetBuffer() : output.ToArray();
+        }
+
+        internal static BundleFileInstance LoadUnpacked(AssetsManager manager, string path, CancellationToken cancellation = default)
+        {
+            var bundle = manager.LoadBundleFile(path, false);
+            ClothingBundleDecompression.Unpack(bundle, cancellation);
+            return bundle;
+        }
+    }
+
+    /// <summary>
+    /// Deserializes objects with templates built once per type. <see cref="AssetsManager.GetBaseField(AssetsFileInstance, AssetFileInfo, AssetReadFlags)"/>
+    /// builds them per object and decodes the type's whole name table twice for every field.
+    /// </summary>
+    internal sealed class ClothingObjectReader
+    {
+        private const uint AlignFlag = 0x4000;
+        private readonly AssetsManager _manager;
+        private readonly Dictionary<TypeTreeType, AssetTypeTemplateField> _templates = new Dictionary<TypeTreeType, AssetTypeTemplateField>();
+
+        internal ClothingObjectReader(AssetsManager manager)
+        {
+            _manager = manager;
+            manager.UseRefTypeManagerCache = true;
+        }
+
+        internal AssetTypeValueField Read(AssetsFileInstance file, AssetFileInfo info) =>
+            Template(file, info).MakeValue(file.file.Reader, info.GetAbsoluteByteOffset(file.file), _manager.GetRefTypeManager(file));
+
+        /// <summary>
+        /// Reads the start of a serialized mesh up to <c>m_IsReadable</c>, so its vertex and index data never become arrays.
+        /// </summary>
+        /// <param name="position">Offset of the flag's byte in the serialized file.</param>
+        internal void ReadReadability(AssetsFileInstance file, AssetFileInfo info, out string name, out bool readable, out long position)
+        {
+            name = null;
+            var reader = file.file.Reader;
+            var template = Template(file, info);
+            reader.Position = info.GetAbsoluteByteOffset(file.file);
+            foreach (var child in template.Children)
             {
-                var bundle = manager.LoadBundleFile(input, path, false);
-                ClothingBundleDecompression.Unpack(bundle, cancellation);
-                return bundle;
+                position = reader.Position;
+                var value = child.MakeValue(reader);
+                if (child.Name == "m_Name") name = value.AsString;
+                if (child.Name != "m_IsReadable" || name == null) continue;
+                readable = value.AsBool;
+                return;
             }
-            catch { input.Dispose(); throw; }
+            throw new InvalidDataException("mesh type tree lacks readability or name");
+        }
+
+        internal AssetTypeTemplateField Template(AssetsFileInstance file, AssetFileInfo info)
+        {
+            var type = file.file.Metadata.TypeTreeEnabled
+                ? file.file.Metadata.FindTypeTreeTypeByID(info.TypeId, file.file.GetScriptIndex(info)) : null;
+            if (type == null || type.Nodes.Count == 0) throw new InvalidDataException("clothing object has no type tree");
+            if (!_templates.TryGetValue(type, out var template))
+            {
+                int index = 0;
+                _templates.Add(type, template = Build(type, type.StringBuffer, ref index));
+            }
+            return template;
+        }
+
+        /// <summary>
+        /// Same result as <see cref="AssetTypeTemplateField.FromTypeTree"/>. Leaves <paramref name="index"/> behind the node's last descendant.
+        /// </summary>
+        private static AssetTypeTemplateField Build(TypeTreeType type, string names, ref int index)
+        {
+            var node = type.Nodes[index++];
+            var field = new AssetTypeTemplateField { Name = node.GetNameString(names), Type = node.GetTypeString(names) };
+            field.ValueType = AssetTypeValueField.GetValueTypeByTypeName(field.Type);
+            field.HasValue = field.ValueType != AssetValueType.None;
+            field.IsArray = (node.TypeFlags & TypeTreeNodeFlags.Array) != 0;
+            field.IsAligned = (node.MetaFlags & AlignFlag) != 0;
+            int children = 0;
+            for (int i = index; i < type.Nodes.Count && type.Nodes[i].Level > node.Level; i++)
+                if (type.Nodes[i].Level == node.Level + 1) children++;
+            field.Children = new List<AssetTypeTemplateField>(children);
+            while (index < type.Nodes.Count && type.Nodes[index].Level > node.Level) field.Children.Add(Build(type, names, ref index));
+            if (field.ValueType == AssetValueType.String && !field.Children[0].IsArray && field.Children[0].ValueType != AssetValueType.None)
+            {
+                field.Type = field.Children[0].Type;
+                field.ValueType = field.Children[0].ValueType;
+                field.Children.Clear();
+            }
+            if (field.IsArray) field.ValueType = field.Children[1].ValueType == AssetValueType.UInt8 ? AssetValueType.ByteArray : AssetValueType.Array;
+            return field;
         }
     }
 
@@ -161,13 +243,14 @@ namespace Rupture.Clothing
         }
 
         private readonly AssetsManager _manager = new AssetsManager();
+        private readonly ClothingObjectReader _objects;
         private readonly ClothingBundleSource _root;
         private readonly IDictionary<string, ClothingBundleSource> _sources;
         private readonly Dictionary<string, BundleFileInstance> _bundles = new Dictionary<string, BundleFileInstance>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<AssetsFileInstance, ClothingBundleSource> _owners = new Dictionary<AssetsFileInstance, ClothingBundleSource>();
 
         internal ClothingBundleReader(ClothingBundleSource root, IDictionary<string, ClothingBundleSource> sources)
-        { _root = root; _sources = sources; }
+        { _root = root; _sources = sources; _objects = new ClothingObjectReader(_manager); }
 
         private BundleFileInstance Bundle(ClothingBundleSource source)
         {
@@ -181,11 +264,7 @@ namespace Rupture.Clothing
         private AssetsFileInstance FileAt(ClothingBundleSource source, int index)
         {
             var bundle = Bundle(source);
-            if (bundle.file.DataIsCompressed)
-            {
-                _manager.UnloadBundleFile(bundle);
-                _bundles[source.Key] = bundle = ClothingBundlePlan.LoadBuffered(_manager, source.Path);
-            }
+            ClothingBundleDecompression.Unpack(bundle);
             var file = _manager.LoadAssetsFileFromBundle(bundle, index, false);
             _owners[file] = source;
             return file;
@@ -234,7 +313,7 @@ namespace Rupture.Clothing
         {
             if (depth > 4) throw new InvalidDataException("recursive skin reference");
             var skin = Resolve(context, pointer);
-            var data = _manager.GetBaseField(skin.Item1, skin.Item2);
+            var data = _objects.Read(skin.Item1, skin.Item2);
             if (!data["_skinnedMeshRenderer"].IsDummy) return Resolve(skin.Item1, data["_skinnedMeshRenderer"]);
             // TorsoSkin swaps meshes as armor/vest/backpack equipment changes. All three
             // are clothing even when the prefab renderer initially references only _base.
@@ -262,7 +341,7 @@ namespace Rupture.Clothing
                 var file = FileAt(_root, index);
                 foreach (var info in file.file.GetAssetsOfType(AssetClassID.MonoBehaviour))
                 {
-                    var data = _manager.GetBaseField(file, info);
+                    var data = _objects.Read(file, info);
                     if (data["_lods"].IsDummy) continue;
                     foreach (var pointer in data["_lods"]["Array"].Children) renderers.Add(SkinRenderer(file, pointer, meshes));
                 }
@@ -272,7 +351,7 @@ namespace Rupture.Clothing
             foreach (var renderer in renderers)
             {
                 if (renderer.Item2.TypeId != (int)AssetClassID.SkinnedMeshRenderer) throw new InvalidDataException("skin references a non-skinned renderer");
-                var data = _manager.GetBaseField(renderer.Item1, renderer.Item2);
+                var data = _objects.Read(renderer.Item1, renderer.Item2);
                 meshes.Add(Resolve(renderer.Item1, data["m_Mesh"]));
             }
             foreach (var mesh in meshes)
@@ -280,20 +359,9 @@ namespace Rupture.Clothing
                 if (mesh.Item2.TypeId != (int)AssetClassID.Mesh) throw new InvalidDataException("renderer references a non-mesh object");
                 if (!result.Any(m => m.File == mesh.Item1.name && m.PathId == mesh.Item2.PathId))
                 {
-                    // Read only the serialized prefix through m_IsReadable; do not allocate
-                    // vertex/UV/index arrays for hundreds of already-readable garments.
-                    var template = _manager.GetTemplateBaseField(mesh.Item1, mesh.Item2);
-                    mesh.Item1.file.Reader.Position = mesh.Item2.GetAbsoluteByteOffset(mesh.Item1.file);
-                    string name = null; bool? readable = null;
-                    foreach (var child in template.Children)
-                    {
-                        var value = child.MakeValue(mesh.Item1.file.Reader);
-                        if (child.Name == "m_Name") name = value.AsString;
-                        if (child.Name == "m_IsReadable") { readable = value.AsBool; break; }
-                    }
-                    if (!readable.HasValue || name == null) throw new InvalidDataException("mesh type tree lacks readability or name");
+                    _objects.ReadReadability(mesh.Item1, mesh.Item2, out string name, out bool readable, out _);
                     result.Add(new MeshReference { Owner = _owners[mesh.Item1], File = mesh.Item1.name,
-                        PathId = mesh.Item2.PathId, Name = name, Readable = readable.Value });
+                        PathId = mesh.Item2.PathId, Name = name, Readable = readable });
                 }
             }
             return result;

@@ -36,6 +36,7 @@ Set-Content -LiteralPath (Join-Path $project 'Packages/manifest.json') '{"depend
 foreach ($relative in @(
     'src/Rupture/Dismemberment/Classes/Limbs/ProceduralLimbCutGeometry.cs',
     'src/Rupture/Dismemberment/Classes/Limbs/ProceduralLimbCutBoundaries.cs',
+    'src/Rupture/Dismemberment/Classes/Limbs/ProceduralLimbCutWorkspace.cs',
     'src/Rupture/Dismemberment/Classes/Limbs/ProceduralLimbCutBatch.cs',
     'src/Rupture/Dismemberment/Classes/Limbs/LimbCutCaptureSession.cs',
     'src/Rupture/Dismemberment/Classes/Limbs/ProceduralLimbClothIntegration.cs',

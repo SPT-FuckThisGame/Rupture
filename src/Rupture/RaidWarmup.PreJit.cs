@@ -57,7 +57,7 @@ internal static partial class RaidWarmup
         new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.LethalImpulseExperiment"),
         // Its throw sequence is the generic HeadgearThrowSequence<T>, collected as the closed base of the nested PendingDetach.
         new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.LethalHeadgearDetach"),
-        // ProceduralLimbCutBatch and ProceduralLimbCutBoundaries are partial declarations of ProceduralLimbCutGeometry.
+        // ProceduralLimbCutBatch, ProceduralLimbCutBoundaries and ProceduralLimbCutWorkspace are partial declarations of ProceduralLimbCutGeometry.
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.Limbs.LimbDismembermentSystem"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.Limbs.ProceduralLimbCutGeometry"),
         new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.Limbs.LimbCutLifetime"),

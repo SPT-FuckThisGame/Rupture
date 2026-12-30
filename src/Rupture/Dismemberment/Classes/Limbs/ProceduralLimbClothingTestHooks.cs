@@ -45,7 +45,7 @@ internal static partial class ProceduralLimbCutGeometry
 				cut.Axis, gib, output, 1, edges, out string clipFailure)) return clipFailure;
 		}
 		CutBoundaryTrace trace = new CutBoundaryTrace();
-		if (!TryCompleteCutBoundaries(source, output, new[] { cut }, new List<List<BoundaryEdge>> { edges },
+		if (!TryCompleteCutBoundaries(new Workspace(), source, output, new[] { cut }, new List<List<BoundaryEdge>> { edges },
 			gib ? 0 : -1, 1f, trace, out string failure)) return failure;
 		Vector3 normal = gib ? -cut.Axis : cut.Axis;
 		if (!TryOrderClosedLoops(edges, output.Vertices, normal, BoundaryWeldToleranceWorld, cut.CapsuleRadius * 2f,

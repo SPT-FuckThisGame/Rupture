@@ -118,15 +118,19 @@ internal static class Program
             {
                 var bundle = manager.LoadBundleFile(new MemoryStream(input, false), path, mode == 0);
                 if (mode != 0) ClothingBundleDecompression.Unpack(bundle, allowNative: mode == 2);
-                bundle.file.Reader.Position = 0;
-                return bundle.file.Reader.ReadBytes(checked((int)bundle.file.Reader.BaseStream.Length));
+                bundle.file.DataReader.Position = 0;
+                return bundle.file.DataReader.ReadBytes(checked((int)bundle.DataStream.Length));
             }
             finally { manager.UnloadAll(true); }
         }
         byte[] original = Load(0);
         Check(original.SequenceEqual(Load(1)) && original.SequenceEqual(Load(2)),
-            "buffered managed and native decompression preserve complete bundle bytes: " + Path.GetFileName(path));
+            "buffered managed and native decompression preserve the complete bundle data: " + Path.GetFileName(path));
     }
+
+    private static bool SameTemplate(AssetTypeTemplateField a, AssetTypeTemplateField b) =>
+        a.Name == b.Name && a.Type == b.Type && a.ValueType == b.ValueType && a.IsArray == b.IsArray && a.IsAligned == b.IsAligned &&
+        a.HasValue == b.HasValue && a.Children.Count == b.Children.Count && a.Children.Zip(b.Children, SameTemplate).All(same => same);
 
     private static void VerifyObjects(ClothingBundleTarget target, byte[] rewritten)
     {
@@ -147,6 +151,9 @@ internal static class Program
                 }
                 var af = originalManager.LoadAssetsFileFromBundle(a, i, false); var bf = updatedManager.LoadAssetsFileFromBundle(b, i, false);
                 Check(af.file.AssetInfos.Count == bf.file.AssetInfos.Count, "asset object count preserved");
+                var objects = new ClothingObjectReader(originalManager);
+                Check(af.file.AssetInfos.All(info => SameTemplate(objects.Template(af, info), originalManager.GetTemplateBaseField(af, info))),
+                    "object templates match the library's");
                 foreach (var ai in af.file.AssetInfos)
                 {
                     var bi = bf.file.GetAssetInfo(ai.PathId);
