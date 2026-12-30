@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using Comfort.Common;
+using EFT;
 using Rupture.Dismemberment.Classes.BloodStreams;
 using Rupture.Dismemberment.Classes.Fractures;
 using Rupture.Dismemberment.Classes.HeadWounds;
@@ -13,8 +15,8 @@ namespace Rupture;
 /// Moves every one-time wound-effect cost out of the kill window. At the raid boundary it resolves the EFT wound
 /// textures from the Effects prefab, then creates the limb-sever, blood-stream and head-wound materials and warms
 /// the GPU program variants of the three bundle shaders, compiles the heavy first-use methods and runs the first
-/// fracture on a throwaway rig (<see cref="FractureWarmup"/>), one step per frame, so the first kill and the first
-/// broken limb find all of it ready.
+/// fracture (<see cref="FractureWarmup"/>) and the first head wound (<see cref="HeadWoundSystem.StepWoundWarmup"/>) on
+/// throwaway rigs, one step per frame, so the first kill and the first broken limb find all of it ready.
 /// Steps run after the heavy physics stages, only in deferrable frames, and are charged to <see cref="FrameWorkBudget"/>.
 /// </summary>
 internal static partial class RaidWarmup
@@ -29,6 +31,7 @@ internal static partial class RaidWarmup
         ShaderVariants,
         PreJit,
         FractureFirstUse,
+        HeadWoundFirstUse,
         Done
     }
 
@@ -157,6 +160,7 @@ internal static partial class RaidWarmup
     {
         _step = Step.Idle;
         FractureWarmup.Abort();
+        HeadWoundSystem.AbortWoundWarmup();
         EftWoundTextures.Reset();
     }
 
@@ -171,6 +175,7 @@ internal static partial class RaidWarmup
         case Step.ShaderVariants: return StepShaderVariants();
         case Step.PreJit: return StepPreJit();
         case Step.FractureFirstUse: return StepFractureFirstUse();
+        case Step.HeadWoundFirstUse: return StepHeadWoundFirstUse();
         default: return true;
         }
     }
@@ -238,6 +243,27 @@ internal static partial class RaidWarmup
         catch (Exception exception)
         {
             RupturePlugin.Log.LogWarning($"RPT raid warmup: the fracture first-use warmup failed and is skipped for this session: {exception}");
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Runs the first head wound's one-time work on a throwaway head, one stage per call, once per process. Skipped
+    /// where no head wound is ever built (headless host, dismemberment off).
+    /// </summary>
+    private static bool StepHeadWoundFirstUse()
+    {
+        if (_headless || HeadWoundSystem.WoundWarmupFinished || RuptureConfiguration.EnableDismemberment?.Value != true) return true;
+        // An unavailable material was already reported by its own step, and then no head wound is built either.
+        if (!HeadWoundMaterialProvider.TryGet(out Material material, out _)) return !WoundResources.IsLoading;
+        try
+        {
+            GameWorld world = Singleton<GameWorld>.Instance;
+            return HeadWoundSystem.StepWoundWarmup(world?.MainPlayer?.PlayerBody, material);
+        }
+        catch (Exception exception)
+        {
+            RupturePlugin.Log.LogWarning($"RPT raid warmup: the head wound first-use warmup failed and is skipped for this session: {exception}");
             return true;
         }
     }

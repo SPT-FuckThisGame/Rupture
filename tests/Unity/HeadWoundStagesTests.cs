@@ -13,6 +13,8 @@ internal static partial class BenchmarkRuptureHeadWound
     private static IEnumerator StagedPipelineChecks()
     {
         ResourceWarmupChecks();
+        var warmup = WoundWarmupChecks();
+        while (warmup.MoveNext()) yield return warmup.Current;
         foreach (string stage in new[] { "Acquire", "WaitForGeometry", "UploadHead", "UploadCavity", "PrepareSkin", "PrepareCavity", "TransferDecals", "Commit" })
         foreach (string action in new[] { "reset", "remove" })
         {
@@ -51,6 +53,43 @@ internal static partial class BenchmarkRuptureHeadWound
         {
             RupturePlugin.Log.IsDebugEnabled = false;
             HeadWoundSystem.Reset(); UnityEngine.Object.DestroyImmediate(material);
+        }
+    }
+
+    private static IEnumerator WoundWarmupChecks()
+    {
+        const string rig = "RPT head wound warmup";
+        HeadWoundSystem.Reset();
+        LimbDecalTextureTransfer.Prepared.Clear();
+        var material = new Material(Shader.Find("Standard"));
+        var active = (IList)typeof(HeadWoundSystem).GetField("ActiveWounds", Hidden).GetValue(null);
+        int Leftovers() => Resources.FindObjectsOfTypeAll<Mesh>().Count(m => m.name == rig || m.name == "RPT Head Capture" || m.name.EndsWith("rupture-warmup")) +
+            Resources.FindObjectsOfTypeAll<Transform>().Count(t => t.root.name == rig);
+        RupturePlugin.Log.IsDebugEnabled = true; RupturePlugin.Log.Infos.Clear();
+        try
+        {
+            for (int i = 0; i < 12; i++) { HeadWoundSystem.StepWoundWarmup(null, material); yield return null; }
+            Require(!HeadWoundSystem.WoundWarmupFinished && Leftovers() > 0, "head wound warmup spreads over frames");
+            HeadWoundSystem.AbortWoundWarmup();
+            yield return null;
+            Require(Leftovers() == 0, "an aborted head wound warmup leaves nothing behind");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (!HeadWoundSystem.StepWoundWarmup(null, material))
+            {
+                Require(timer.Elapsed.TotalSeconds < 15, "head wound warmup finishes");
+                Require(active.Count == 0, "the warmup replacement never outlives the step that commits it");
+                yield return null;
+            }
+            Require(HeadWoundSystem.WoundWarmupFinished && RupturePlugin.Log.Infos.Any(s => s.Contains("profile=rupture-warmup") &&
+                s.Contains("status=Applied") && s.Contains("Commit=")), "head wound warmup reaches the production commit");
+            yield return null;
+            Require(Leftovers() == 0 && active.Count == 0, "a finished head wound warmup leaves nothing behind");
+        }
+        finally
+        {
+            RupturePlugin.Log.IsDebugEnabled = false;
+            LimbDecalTextureTransfer.Prepared.Clear();
+            UnityEngine.Object.DestroyImmediate(material);
         }
     }
 

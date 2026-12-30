@@ -129,7 +129,14 @@ internal static partial class HeadWoundSystem
                  build.Stage >= HeadStage.TransferDecals && build.Cavity == null))
             { failure = "prepared head renderers were destroyed before adoption"; return ApplyResult.Rejected; }
         }
+        return RunHeadStage(work, key, state, out failure);
+    }
 
+    /// <summary>Runs the build's current stage once, without the checks that bind it to a live corpse.</summary>
+    private static ApplyResult RunHeadStage(WoundWorkItem work, string key, CorpseWounds state, out string failure)
+    {
+        failure = null;
+        HeadBuild build = work.Build;
         switch (build.Stage)
         {
             case HeadStage.Resources:
