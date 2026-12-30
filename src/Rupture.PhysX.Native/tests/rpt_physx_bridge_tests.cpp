@@ -208,6 +208,84 @@ void test_corpse_floor(bool ccd, bool triangles, float dt, bool transition)
     rptpx_destroy_scene(scene);
 }
 
+RptPxVec3 to_world(const RptPxPose& pose, float x)
+{
+    const RptPxQuat& q = pose.rotation;
+    return { pose.position.x + x * (1.f - 2.f * (q.y * q.y + q.z * q.z)),
+        pose.position.y + x * 2.f * (q.x * q.y + q.w * q.z), pose.position.z + x * 2.f * (q.x * q.z - q.w * q.y) };
+}
+
+// A forearm that lands before its upper arm. Swept CCD stops the landing body on its own and leaves the rest of the
+// limb falling for the step, which opened the elbow by up to 7 cm in raids.
+void test_jointed_landing(float speed, float largest_gap)
+{
+    RptPxSceneDesc desc{};
+    desc.struct_size = sizeof(desc);
+    // EFT's own flags: CCD and PCM. Without PCM the older box-against-mesh contacts let a limb through at 10 m/s.
+    desc.scene_flags = 1u << 1 | 1u << 6;
+    desc.gravity = { 0.f, -9.81f, 0.f };
+    desc.bounce_threshold_velocity = 2.f;
+    float worst = 0.f, lowest = 1.f;
+    bool valid = true;
+    for (int height = 0; height < 12; ++height)
+    {
+        void* scene{};
+        valid &= create_scene(&desc, &scene) == RPTPX_OK;
+        RptPxMaterialDesc material_desc{};
+        material_desc.struct_size = sizeof(material_desc);
+        const RptPxVec3 vertices[] = { {-4.f,0.f,-4.f}, {-4.f,0.f,4.f}, {4.f,0.f,4.f}, {4.f,0.f,-4.f} };
+        const uint32_t indices[] = { 0, 1, 2, 0, 2, 3 };
+        RptPxMeshDesc mesh{};
+        mesh.struct_size = sizeof(mesh); mesh.vertices = vertices; mesh.vertex_count = 4; mesh.indices = indices; mesh.index_count = 6;
+        uint64_t material{}, mesh_handle{}, floor{}, floor_shape{}, limb[2]{}, shape[2]{}, joint{};
+        valid &= rptpx_create_material(scene, &material_desc, &material) == RPTPX_OK && rptpx_create_mesh(scene, &mesh, &mesh_handle) == RPTPX_OK;
+        auto floor_body = body(RPTPX_ACTOR_STATIC, 0.f, 0.f, 0.f);
+        auto floor_geometry = box_shape(material, 1.f, 1.f, 1.f, 1);
+        floor_geometry.geometry_kind = RPTPX_GEOMETRY_TRIANGLE_MESH;
+        floor_geometry.mesh_handle = mesh_handle;
+        valid &= rptpx_create_actor(scene, &floor_body, &floor) == RPTPX_OK && rptpx_attach_shape(scene, floor, &floor_geometry, &floor_shape) == RPTPX_OK;
+        const float lean = 1.1f; // the limb falls elbow-last, forearm first
+        for (int part = 0; part < 2; ++part)
+        {
+            const float along = .16f + .32f * part;
+            auto falling = body(RPTPX_ACTOR_DYNAMIC, along * std::cos(lean), .9f + .01f * height - along * std::sin(lean), 0.f);
+            falling.pose.rotation = { 0.f, 0.f, -std::sin(lean * .5f), std::cos(lean * .5f) };
+            falling.flags = 1u;
+            falling.mass = part == 0 ? 6.f : 2.5f;
+            falling.inertia_tensor = { .01f, .03f, .03f };
+            falling.max_angular_velocity = 7.f;
+            falling.max_depenetration_velocity = 4.f;
+            falling.solver_position_iterations = 8;
+            falling.solver_velocity_iterations = 2;
+            falling.linear_velocity = { 0.f, -speed, 0.f };
+            auto geometry = box_shape(material, .13f, .04f, .04f, 2u + part);
+            geometry.collides_with_bits = geometry.layer_bits;
+            valid &= rptpx_create_actor(scene, &falling, &limb[part]) == RPTPX_OK && rptpx_attach_shape(scene, limb[part], &geometry, &shape[part]) == RPTPX_OK;
+        }
+        valid &= rptpx_ignore_shape_pair(scene, shape[0], shape[1]) == RPTPX_OK;
+        RptPxD6JointDesc d6{};
+        d6.struct_size = sizeof(d6);
+        d6.actor0 = limb[1]; d6.actor1 = limb[0];
+        d6.local_pose0 = pose(-.16f, 0.f, 0.f); d6.local_pose1 = pose(.16f, 0.f, 0.f);
+        d6.twist_lower = -.7f; d6.twist_upper = .7f; d6.swing_y = d6.swing_z = 1.2f;
+        d6.mass_scale = d6.connected_mass_scale = 1.f; d6.enable_preprocessing = 1;
+        valid &= rptpx_create_d6_joint(scene, &d6, &joint) == RPTPX_OK;
+        std::vector<RptPxBodyState> states;
+        for (int index = 0; index < 60 && valid; ++index)
+        {
+            valid &= step(scene, 1.f / 60.f, states);
+            const auto upper = find(states, limb[0]).pose, lower = find(states, limb[1]).pose;
+            const auto a = to_world(upper, .16f), b = to_world(lower, -.16f);
+            worst = std::max(worst, std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)));
+            lowest = std::min(lowest, std::min(upper.position.y, lower.position.y));
+        }
+        rptpx_destroy_scene(scene);
+    }
+    std::cout << "Jointed landing: speed=" << speed << " worstGapMm=" << worst * 1000.f << " lowestY=" << lowest << '\n';
+    check(valid && worst < largest_gap, "a limb that lands forearm first keeps its elbow closed");
+    check(valid && lowest > 0.f, "a jointed limb does not fall through a triangle floor");
+}
+
 void test_handle_churn(void* scene, uint64_t material)
 {
     std::vector<uint64_t> actors(5000), shapes(5000);
@@ -708,6 +786,9 @@ int main(int argc, char** argv)
     test_ccd(true, false, false);
     test_ccd(false, true, false);
     test_ccd(false, false, true);
+    test_jointed_landing(3.f, .04f);
+    test_jointed_landing(5.f, .04f);
+    test_jointed_landing(10.f, .06f);
     for (bool triangles : { false, true })
     {
         test_corpse_floor(false, triangles, .1f, false);
