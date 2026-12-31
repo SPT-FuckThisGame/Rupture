@@ -39,14 +39,9 @@ internal static class ExternalPhysicsBackendLoader
 		try
 		{
 			string backendRoot = WoundResources.PluginRoot;
-			string managedPath = Path.Combine(backendRoot, ManagedAssemblyName);
-			if (!File.Exists(managedPath))
-			{
-				throw new FileNotFoundException("The opt-in external backend is not installed.", managedPath);
-			}
+			Assembly assembly = LoadAssembly();
 			options.BackendRoot = backendRoot;
 			options.CacheRoot = ResolveCacheRoot(backendRoot);
-			Assembly assembly = Assembly.LoadFrom(managedPath);
 			Type runtimeType = assembly.GetType(RuntimeTypeName, throwOnError: true, ignoreCase: false);
 			if (!typeof(IExternalPhysicsRuntime).IsAssignableFrom(runtimeType))
 			{
@@ -69,6 +64,14 @@ internal static class ExternalPhysicsBackendLoader
 			failure = _failure;
 			return false;
 		}
+	}
+
+	/// <summary>The backend's assembly; loading it again returns the same one. Starts nothing.</summary>
+	internal static Assembly LoadAssembly()
+	{
+		string path = Path.Combine(WoundResources.PluginRoot, ManagedAssemblyName);
+		if (!File.Exists(path)) throw new FileNotFoundException("The opt-in external backend is not installed.", path);
+		return Assembly.LoadFrom(path);
 	}
 
 	/// <summary>

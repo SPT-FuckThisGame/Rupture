@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Rupture.Ragdolls.External;
 
 namespace Rupture;
 
@@ -17,8 +18,6 @@ internal static partial class RaidWarmup
     {
         internal readonly string AssemblyName;
         internal readonly string TypeName;
-        /// <summary>The assembly once found; the backend assembly is loaded lazily, so a miss is not cached.</summary>
-        internal Assembly Assembly;
         /// <summary>True once the type was found and every method was attempted; survives raids because compiled code stays.</summary>
         internal bool Done;
         /// <summary>Index of the next method to compile when a raid ended in the middle of this target; survives raids.</summary>
@@ -102,7 +101,29 @@ internal static partial class RaidWarmup
         // Shots fired reach the casing world's main-thread stage before any kill does.
         new JitTarget(MainAssemblyName, "Rupture.Casings.CasingWorld"),
         new JitTarget(MainAssemblyName, "Rupture.Casings.CasingImpactQuery"),
-        // Loaded lazily by the physics bootstrap, so a pass may not find them; the next raid's Begin retries.
+        // Found by recording which methods the first hits, kills and cuts of a raid still compiled.
+        new JitTarget(MainAssemblyName, "Rupture.Health.BotSeverStateService"),
+        new JitTarget(MainAssemblyName, "Rupture.Impacts.LivingExplosionEvents"),
+        new JitTarget(MainAssemblyName, "Rupture.CommitTransaction"),
+        new JitTarget(MainAssemblyName, "Rupture.CharacterMotion"),
+        new JitTarget(MainAssemblyName, "Rupture.Interop.EngineBuffers"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.RootVelocityExperiment"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.AngularDriveExperiment"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.CorpseHeadContext"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.CorpseLimbContext"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.ExternalShadowBodyProxy"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.DetachedGibAssembly"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.GrenadePhysics"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.HeadgearDiagnostics"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.Classes.HeadgearPhysicsLifetime"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.External.HumanJointAnatomy"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.External.DyingPhase"),
+        new JitTarget(MainAssemblyName, "Rupture.Ragdolls.External.ExternalBackendOptions"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.ClothingSoakGpuGeometry"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.ClothingSoakGpuTarget"),
+        new JitTarget(MainAssemblyName, "Rupture.Dismemberment.Classes.BloodStreams.ClothingSoakGpuField"),
+        new JitTarget(MainAssemblyName, "Rupture.Casings.CasingAudio"),
+        new JitTarget(MainAssemblyName, "Rupture.Casings.CasingGeometry"),
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.ExternalPhysXRuntime"),
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.NativeScene"),
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.ActorSnapshot"),
@@ -111,12 +132,18 @@ internal static partial class RaidWarmup
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.UnityPhysXMeshGeometrySource"),
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.UnityPhysXShapeUnavailableException"),
         new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.MeshGeometry"),
-        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.MeshGeometryRepository")
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.MeshGeometryRepository"),
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.NativeApi"),
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.ExternalBody"),
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.ExternalJoint"),
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.EnvironmentHierarchyFilter"),
+        new JitTarget(BackendAssemblyName, "Rupture.PhysXBackend.MeshGeometryReader")
     };
 
     private const BindingFlags JitMemberFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
         BindingFlags.Static | BindingFlags.DeclaredOnly;
 
+    private static Assembly _backendAssembly;
     private static int _jitTarget;
     private static List<MethodBase> _jitQueue;
     private static int _jitQueueIndex;
@@ -268,15 +295,9 @@ internal static partial class RaidWarmup
 
     private static Type ResolveType(JitTarget target)
     {
-        if (target.Assembly == null)
-        {
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (!string.Equals(assembly.GetName().Name, target.AssemblyName, StringComparison.Ordinal)) continue;
-                target.Assembly = assembly;
-                break;
-            }
-        }
-        return target.Assembly?.GetType(target.TypeName, false);
+        if (target.AssemblyName == MainAssemblyName) return typeof(RaidWarmup).Assembly.GetType(target.TypeName, false);
+        // The physics bootstrap loads the backend when the raid starts, which is after the first pass of a session.
+        try { return (_backendAssembly ??= ExternalPhysicsBackendLoader.LoadAssembly()).GetType(target.TypeName, false); }
+        catch (Exception) { return null; } // the bootstrap reports why the backend is unavailable
     }
 }

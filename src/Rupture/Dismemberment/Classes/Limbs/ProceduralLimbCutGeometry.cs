@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -1326,6 +1327,8 @@ internal static partial class ProceduralLimbCutGeometry
 	/// <summary>Main-thread scratch of <see cref="ReadSource"/>.</summary>
 	private static readonly List<int> SourceIndexScratch = new List<int>();
 
+	// Fully compiled up front: otherwise its loops are recompiled in the middle of the first large mesh, see RaidWarmup.
+	[MethodImpl((MethodImplOptions)512)] // AggressiveOptimization, which the Unity fixtures lack by name
 	private static SourceData ReadSource(Mesh source)
 	{
 		int triangleCount = 0;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -99,6 +100,8 @@ internal sealed class MeshGeometry
 	/// Digest of the little-endian vertex floats then indices. It is the <c>.pxc</c> cache identity, so the byte stream is
 	/// fixed; it is fed through a bounded chunk instead of one buffer sized to the whole mesh.
 	/// </summary>
+	// Fully compiled up front: otherwise its loops are recompiled in the middle of the first large mesh, see RaidWarmup.
+	[MethodImpl((MethodImplOptions)512)] // AggressiveOptimization, which the Unity fixtures lack by name
 	internal static string HashGeometry(Vector3[] vertices, uint[] indices)
 	{
 		using SHA256 hash = SHA256.Create();

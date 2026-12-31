@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Il2CppInterop.Runtime;
@@ -250,6 +251,8 @@ internal sealed class UnityPhysXMeshGeometrySource : IMeshGeometrySource
 		MaybeLogPending(fixedSeconds);
 	}
 
+	// Fully compiled up front: otherwise its loops are recompiled in the middle of the first large mesh, see RaidWarmup.
+	[MethodImpl((MethodImplOptions)512)] // AggressiveOptimization, which the Unity fixtures lack by name
 	public MeshGeometry Read(MeshCollider collider)
 	{
 		AssertMainThread();
