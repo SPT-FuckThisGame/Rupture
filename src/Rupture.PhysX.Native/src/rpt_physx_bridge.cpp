@@ -665,6 +665,21 @@ PxRigidActor* actor_for_joint(SceneContext& ctx, uint64_t handle)
     return handle == 0 ? nullptr : ctx.actors.get(handle);
 }
 
+// Swept CCD stops a body at its first impact and drops the rest of its step, while the bodies jointed to it finish
+// theirs: a landing forearm opened the elbow by up to 7 cm for a step. Jointed bodies use speculative CCD instead, which
+// adds the coming contact to the solver, so contact and joints are solved together. Loose bodies keep swept CCD.
+void apply_ccd(SceneContext& ctx, PxRigidActor* actor)
+{
+    auto* body = actor ? actor->is<PxRigidDynamic>() : nullptr;
+    if (!body) return;
+    const bool wanted = ctx.ccd_actors.count(body) != 0 && !body->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC);
+    const bool jointed = body->getNbConstraints() != 0;
+    // PhysX rejects a body that asks for both.
+    if (!wanted || jointed) body->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD, false);
+    body->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD, wanted && jointed);
+    if (wanted && !jointed) body->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD, true);
+}
+
 void configure_joint(PxJoint& joint, float break_force, float break_torque, bool projection,
     float mass_scale, float connected_mass_scale, bool enable_preprocessing)
 {
@@ -1240,8 +1255,8 @@ int32_t RPTPX_CALL rptpx_create_actor(void* scene, const RptPxBodyDesc* desc, ui
             dynamic->setLinearVelocity(to_px(desc->linear_velocity), false);
             dynamic->setAngularVelocity(to_px(desc->angular_velocity), false);
             dynamic->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, desc->kind == RPTPX_ACTOR_KINEMATIC);
-            dynamic->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD, (desc->flags & 1u) != 0 && desc->kind == RPTPX_ACTOR_DYNAMIC);
 			if ((desc->flags & 1u) != 0) ctx->ccd_actors.insert(dynamic);
+            apply_ccd(*ctx, dynamic);
             dynamic->setActorFlag(PxActorFlag::eDISABLE_GRAVITY, (desc->flags & 2u) != 0);
             PxRigidDynamicLockFlags locks;
             if (desc->flags & 4u) locks |= PxRigidDynamicLockFlag::eLOCK_LINEAR_X;
@@ -1364,7 +1379,11 @@ int32_t RPTPX_CALL rptpx_destroy_joint(void* scene, uint64_t handle)
         if (ctx->tone_joints[i].joint == handle) ctx->tone_joints.erase(ctx->tone_joints.begin() + i);
     PxJoint* joint = ctx->joints.remove(handle);
     if (!joint) return fail(RPTPX_INVALID_HANDLE, "Joint handle is stale");
+    PxRigidActor *actor0{}, *actor1{};
+    joint->getActors(actor0, actor1);
     joint->release();
+    apply_ccd(*ctx, actor0);
+    apply_ccd(*ctx, actor1);
     return RPTPX_OK;
 }
 
@@ -1422,7 +1441,7 @@ int32_t RPTPX_CALL rptpx_set_actor_state(void* scene, uint64_t handle, const Rpt
     }
 	if (will_be_kinematic) actor->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD, false);
     actor->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, will_be_kinematic);
-	if (!will_be_kinematic) actor->setRigidBodyFlag(PxRigidBodyFlag::eENABLE_CCD, ctx->ccd_actors.count(actor) != 0);
+	apply_ccd(*ctx, actor);
     if (was_kinematic != will_be_kinematic && !will_be_kinematic)
     {
         // PhysX resets its velocity-modification state on this transition. Clear
@@ -1586,6 +1605,8 @@ int32_t RPTPX_CALL rptpx_create_d6_joint(void* scene, const RptPxD6JointDesc* de
     joint->setProjectionAngularTolerance(std::max(0.f, desc->projection_angular_tolerance));
     configure_joint(*joint, desc->break_force, desc->break_torque, desc->projection != 0,
 		desc->mass_scale, desc->connected_mass_scale, desc->enable_preprocessing != 0);
+    apply_ccd(*ctx, actor0);
+    apply_ccd(*ctx, actor1);
     *output = ctx->joints.add(joint);
     if (desc->tone_frequency > 0.f || desc->end_feel_frequency > 0.f)
     {
@@ -1693,6 +1714,8 @@ int32_t RPTPX_CALL rptpx_create_fixed_joint(void* scene, const RptPxFixedJointDe
     if (!joint) return fail(RPTPX_PHYSX_ERROR, "Fixed joint creation failed");
     configure_joint(*joint, desc->break_force, desc->break_torque, desc->projection != 0,
 		desc->mass_scale, desc->connected_mass_scale, desc->enable_preprocessing != 0);
+    apply_ccd(*ctx, actor0);
+    apply_ccd(*ctx, actor1);
     *output = ctx->joints.add(joint);
     return RPTPX_OK;
 }
@@ -1717,6 +1740,8 @@ int32_t RPTPX_CALL rptpx_create_distance_joint(void* scene, const RptPxDistanceJ
     joint->setDistanceJointFlag(PxDistanceJointFlag::eSPRING_ENABLED, desc->stiffness > 0.f || desc->damping > 0.f);
     configure_joint(*joint, desc->break_force, desc->break_torque, false,
 		desc->mass_scale, desc->connected_mass_scale, desc->enable_preprocessing != 0);
+    apply_ccd(*ctx, actor0);
+    apply_ccd(*ctx, actor1);
     *output = ctx->joints.add(joint);
     return RPTPX_OK;
 }

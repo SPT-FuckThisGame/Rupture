@@ -669,7 +669,8 @@ internal sealed class ActorSnapshot
 			SolverPositionIterations = (uint)body.solverIterations, SolverVelocityIterations = (uint)body.solverVelocityIterations,
 			// EFT authority corpses use Discrete, but our elapsed-time steps can be
 			// much longer than EFT's fixed step (especially on headless). Always
-			// enable swept CCD on the external actor so it cannot skip thin floors.
+			// enable CCD on the external actor so it cannot skip thin floors; the bridge
+			// uses the speculative kind while a joint holds the body.
 			// The native shell and its fallback collision mode remain EFT-owned.
 			Flags = 1u,
 			CenterOfMass = new NativeApi.Vec3(body.centerOfMass), InertiaTensor = new NativeApi.Vec3(body.inertiaTensor), InertiaRotation = new NativeApi.Quat(body.inertiaTensorRotation)
