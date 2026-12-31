@@ -120,6 +120,11 @@ internal sealed class CasingWorld
     /// wedged casing never re-arms it, while a real bounce or a kicked casing does.
     /// </summary>
     private const float RearmSpeed = .75f;
+    /// <summary>
+    /// A casing this far (m) below its ejection point left the map: nothing stops it any more, and it would keep the scene
+    /// awake and request new environment cells every step for the rest of the raid.
+    /// </summary>
+    private const float LostDepth = 50f;
     private static readonly IComparer<CasingContact> SpeedDescending = new SpeedDescendingComparer();
     private sealed class SpeedDescendingComparer : IComparer<CasingContact>
     {
@@ -513,6 +518,13 @@ internal sealed class CasingWorld
                     entry.Committed = true;
                 }
                 if (!CasingGeometry.Finite(state.Pose.Position) || !CasingGeometry.Finite(state.Velocity)) { Release(entry, false); continue; }
+                if (state.Pose.Position.y < entry.Descriptor.Pose.Position.y - LostDepth)
+                {
+                    if (RupturePlugin.Log.IsDebugEnabled)
+                        RupturePlugin.Log.LogInfo($"RPT casing lost: ejected at {entry.Descriptor.Pose.Position:F2}, fell to {state.Pose.Position:F2}.");
+                    Release(entry, false);
+                    continue;
+                }
                 bool sleeping = (state.Flags & 1) != 0;
                 if (sleeping != entry.Sleeping) _awake += sleeping ? -1 : 1;
                 entry.PreviousPosition = entry.Position; entry.PreviousRotation = entry.Rotation;

@@ -141,6 +141,20 @@ public static class CasingRuntimeTests
         var destroyed = Spawn(true); Tick(); Tick(); UnityEngine.Object.DestroyImmediate(destroyed.gameObject); Tick();
         Check(runtime.LastRemoves > 0, "destroyed presentation retires native casing");
         manager.Reset();
+        var falling = Spawn(true); Tick(); Tick(); manager.ReceiveCompleted(runtime);
+        void FallTo(float depth)
+        {
+            runtime.InjectState(new CasingState { Id = runtime.LastDescriptor.Id, Velocity = Vector3.down * 30f,
+                Pose = new CasingPose(runtime.LastDescriptor.Pose.Position + Vector3.down * depth, Quaternion.identity) });
+            manager.ReceiveCompleted(runtime);
+        }
+        FallTo(30f);
+        Check(IsOwned(falling) && falling.gameObject.activeSelf && manager.HasWork(), "a casing dropped from a height keeps falling");
+        FallTo(51f);
+        Check(!falling.gameObject.activeSelf, "a casing that fell out of the map is retired");
+        Tick(); Tick(); manager.ReceiveCompleted(runtime);
+        Check(falling.Returns == 1 && !manager.HasWork(), "a lost casing goes back to its pool and no longer keeps the scene awake");
+        manager.Reset();
         var disabled = Spawn(true); Tick(); Tick();
         RuptureConfiguration.MaximumCasings.Value = 0; Tick(); Tick();
         Check(disabled.Returns == 1 && !manager.HasWork(), "zero capacity disables and drains takeover");
@@ -302,7 +316,7 @@ namespace Rupture
         public static TestSetting<int> MaximumCasings = new TestSetting<int>(4096);
     }
     public static class RupturePlugin { public static TestLog Log = new TestLog(); }
-    public class TestLog { public void LogInfo(object message) { Debug.Log(message); } public void LogWarning(object message) { Debug.LogWarning(message); } public void LogError(object message) { Debug.LogError(message); } }
+    public class TestLog { public bool IsDebugEnabled => true; public void LogInfo(object message) { Debug.Log(message); } public void LogWarning(object message) { Debug.LogWarning(message); } public void LogError(object message) { Debug.LogError(message); } }
 }
 namespace Rupture.Casings
 {
