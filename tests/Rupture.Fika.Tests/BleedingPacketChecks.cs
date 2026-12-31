@@ -2,7 +2,6 @@ using System;
 using System.Reflection;
 using Fika.Core.Networking.LiteNetLib.Utils;
 
-/// <summary>Moved out of BleedingTests until the Fika adapter is built again.</summary>
 internal static class BleedingPacketChecks
 {
     private static void Check(bool ok, string label) { if (!ok) throw new Exception(label); Console.WriteLine("PASS: " + label); }

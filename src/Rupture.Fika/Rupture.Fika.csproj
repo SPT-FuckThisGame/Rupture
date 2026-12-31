@@ -1,65 +1,42 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>Rupture.Fika</AssemblyName>
-    <TargetFramework>netstandard2.1</TargetFramework>
+    <RootNamespace>Rupture.Fika</RootNamespace>
+    <SptProjectKind>Client</SptProjectKind>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../Rupture/Rupture.csproj" /></ItemGroup>
   <ItemGroup>
-    <Reference Include="UnityEngine">
-      <HintPath>$(GameManagedPath)\UnityEngine.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="BepInEx">
-      <HintPath>$(BepInExCorePath)\BepInEx.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.AssetBundleModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.AssetBundleModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.CoreModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Unity.Collections">
-      <HintPath>$(GameManagedPath)\Unity.Collections.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Assembly-CSharp">
-      <HintPath>$(GameManagedPath)\Assembly-CSharp.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.PhysicsModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.PhysicsModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Fika.Core">
-      <HintPath>$(FikaPluginPath)\Fika.Core.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="spt-reflection">
-      <HintPath>$(SptPluginPath)\spt-reflection.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="bsg.console.core">
-      <HintPath>$(GameManagedPath)\bsg.console.core.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Comfort">
-      <HintPath>$(GameManagedPath)\Comfort.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="Newtonsoft.Json">
-      <HintPath>$(GameManagedPath)\Newtonsoft.Json.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="0Harmony">
-      <HintPath>$(BepInExCorePath)\0Harmony.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
-    <Reference Include="UnityEngine.ParticleSystemModule">
-      <HintPath>$(GameManagedPath)\UnityEngine.ParticleSystemModule.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
+    <ProjectReference Include="..\Rupture\Rupture.csproj" />
   </ItemGroup>
+  <!-- Compile-only references: the game folder already has all of these, so none may reach the output.
+       SPTushonka.Analyzers.IL2CPP (the SPTxxxx warnings) comes in through GameLibs. -->
+  <ItemGroup Condition="'$(SptUseLocalRefs)' != 'true'">
+    <PackageReference Include="BepInEx.Unity.IL2CPP" Version="[$(BepInExVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="EscapeFromTushonka.GameLibs" Version="[$(GameLibsVersion)]" PrivateAssets="all" />
+    <PackageReference Include="SPTushonka.Modules" Version="[$(SptModulesVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- Fallback for a client build the feed does not have yet: -p:SptUseLocalRefs=true -->
+  <ItemDefinitionGroup>
+    <Reference>
+      <Private>false</Private>
+    </Reference>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(SptUseLocalRefs)' == 'true'">
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Core.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Unity.Common.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/BepInEx.Unity.IL2CPP.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/0Harmony.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/Il2CppInterop.Common.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/core/Il2CppInterop.Runtime.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/interop/*.dll" Exclude="$(SptInstallPath)/BepInEx/interop/__Generated.dll" />
+    <Reference Include="$(SptInstallPath)/BepInEx/plugins/sptushonka/SPTushonka.*.dll" />
+    <PackageReference Include="SPTushonka.Analyzers.IL2CPP" Version="[$(GameLibsVersion)]" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="$(FikaPluginPath)/Fika.Core.dll" />
+  </ItemGroup>
+  <Target Name="RequireFika" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(FikaPluginPath)/Fika.Core.dll')" Text="Fika.Core.dll was not found in '$(FikaPluginPath)'. Unpack the Fika $(FikaVersion) release into .refs/Fika-$(FikaVersion), install Fika, or pass -p:FikaPluginPath=..." />
+  </Target>
 </Project>

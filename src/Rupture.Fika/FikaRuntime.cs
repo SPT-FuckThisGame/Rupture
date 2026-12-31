@@ -14,6 +14,7 @@ using Fika.Core.Networking;
 using Fika.Core.Networking.LiteNetLib;
 using Rupture.Dismemberment.Classes.BloodStreams;
 using Fika.Core.Main.Components;
+using Rupture.Fika.Ragdolls;
 
 namespace Rupture.Fika;
 
@@ -41,7 +42,7 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
     {
         if (player == null) return "Fika player retired";
         if (!(player is FikaPlayer fika) || !CoopHandler.TryGetCoopHandler(out var handler) ||
-            !handler.Players.TryGetValue(fika.NetId, out var registered) || !ReferenceEquals(registered, player))
+            !handler.Players.TryGetValue(fika.NetId, out var registered) || registered != fika)
             return "Fika player is no longer network-addressable";
         if (player is ObservedPlayer) return "observed inventory has no authoritative throw sender";
         return IsNetworkAuthority ? null : "peer does not own headgear detachment";
@@ -51,6 +52,7 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
         FikaImpactNetwork.Subscribe();
         FikaEventDispatcher.SubscribeEvent<FikaNetworkManagerCreatedEvent>(Created);
         FikaImpactHooks.Install();
+        ObservedCorpseHooks.Install();
         HeadgearNetworkDiagnostics.Install();
     }
     public void Update() => FikaImpactNetwork.Update();
@@ -64,8 +66,12 @@ internal sealed class FikaRuntime : IMultiplayerRuntime
             try { HeadgearNetworkDiagnostics.Shutdown(); }
             finally
             {
-                try { FikaImpactHooks.Shutdown(); }
-                finally { FikaImpactNetwork.Shutdown(); }
+                try { ObservedCorpseHooks.Shutdown(); }
+                finally
+                {
+                    try { FikaImpactHooks.Shutdown(); }
+                    finally { FikaImpactNetwork.Shutdown(); }
+                }
             }
         }
     }

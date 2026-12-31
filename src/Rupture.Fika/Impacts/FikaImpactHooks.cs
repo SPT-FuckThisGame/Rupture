@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
-using System.Reflection.Emit;
 using EFT;
-using EFT.HealthSystem;
+using EFT.Ballistics;
+using EFT.Interactive;
 using Fika.Core.Main.ClientClasses;
 using Fika.Core.Main.Players;
 using Fika.Core.Networking;
@@ -12,100 +10,212 @@ using Fika.Core.Networking.LiteNetLib;
 using Fika.Core.Networking.Packets.Backend;
 using Fika.Core.Networking.Packets.Player.Common.SubPackets;
 using HarmonyLib;
+using Rupture.Hooks;
+using Rupture.Ragdolls.Classes;
+using SPTushonka.Reflection.Patching;
+using UnityEngine;
 
 namespace Rupture.Impacts;
 
+/// <summary>
+/// Hooks on Fika's own classes. Those are ordinary .NET code, also where they derive from a game class, so unlike game
+/// methods they are never inlined into native callers.
+/// </summary>
 internal static class FikaImpactHooks
 {
-    private static readonly Harmony Patches = new Harmony("com.rootdarkarchon.rupture.fika.impacts");
-    private static readonly MethodInfo InformationCallback = typeof(FikaServer).GetMethod("OnInformationPacketReceived",
-        BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { typeof(InformationPacket), typeof(NetPeer) }, null) ??
+    private static readonly MethodInfo InformationCallback = AccessTools.DeclaredMethod(typeof(FikaServer), "OnInformationPacketReceived",
+        new[] { typeof(InformationPacket), typeof(NetPeer) }) ??
         throw new MissingMethodException(typeof(FikaServer).FullName, "OnInformationPacketReceived");
+    private static HookSet _hooks, _lethalImpulse;
+
     internal static void Install()
     {
-        MethodInfo shot = typeof(FikaClientGameWorld).GetMethod(nameof(GameWorld.ShotDelegate), BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly,
-            null, new[] { typeof(EFT.Ballistics.Shot) }, null);
-        if (shot == null) throw new MissingMethodException(typeof(FikaClientGameWorld).FullName, nameof(GameWorld.ShotDelegate));
-        Patches.Patch(shot, prefix: new HarmonyMethod(typeof(ImpactHooks), nameof(ImpactHooks.ShotPrefix)),
-            finalizer: new HarmonyMethod(typeof(ImpactHooks), nameof(ImpactHooks.ShotFinally)));
-        int sites = 0;
-        // Patch concrete DamagePacket call sites, leaving every other player packet
-        // and the shared generic network sender untouched.
-        foreach (Type type in new[] { typeof(ObservedPlayer), typeof(FikaPlayer), typeof(FikaBot) })
-        foreach (MethodInfo method in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        _hooks = HookSet.TryStart("Fika integration", "Rupture cannot run next to this Fika version.", () => new ModulePatch[]
         {
-            if (method.GetMethodBody() == null || method.ContainsGenericParameters) continue;
-            if (!OriginalInstructions(method).Any(IsDamageSend)) continue;
-            Patches.Patch(method, transpiler: Method(nameof(WrapDamageSend)));
-            sites++;
-        }
-        if (sites == 0) throw new MissingMethodException("Fika DamagePacket send sites are unavailable.");
-        Patches.Patch(InformationCallback, prefix: Method(nameof(BeforeInformation)));
-        // Skipping prefixes are the point here: they consume Rupture's raw handshake so the stock receive switch never sees it.
-        // Priority.First hands the message to Rupture before any other prefix can touch it.
-        HarmonyMethod server = Method(nameof(BeforeServerReceive)); server.priority = Priority.First;
-        HarmonyMethod client = Method(nameof(BeforeClientReceive)); client.priority = Priority.First;
-        Patches.Patch(ReceiveCallback(typeof(FikaServer)), prefix: server);
-        Patches.Patch(ReceiveCallback(typeof(FikaClient)), prefix: client);
-        RupturePlugin.Log.LogInfo($"RPT impact hooks installed; Fika damage packet send methods={sites}.");
+            new ClientShotPatch(), new DamageSendPatch(), new DamageReceivePatch(), new RaidStartPatch(), new ServerReceivePatch(), new ClientReceivePatch()
+        }) ?? throw new InvalidOperationException("The hooks on Fika could not be applied; the warning above names the reason.");
+        _lethalImpulse = HookSet.TryStart("Lethal impulse correction for Fika players", "existing impulses are unchanged.",
+            () => new ModulePatch[] { new CorpseImpulseQueuePatch() });
     }
-    private static IEnumerable<CodeInstruction> OriginalInstructions(MethodInfo method)
+
+    internal static void Shutdown()
     {
-        return (IEnumerable<CodeInstruction>)ResolveInstructionReader().Invoke(null, new object[] { method, null });
+        _lethalImpulse?.Stop();
+        _hooks?.Stop();
+        _lethalImpulse = _hooks = null;
     }
-    private static MethodInfo ResolveInstructionReader()
-    {
-        // The installed Harmony overload exposes a framework ILGenerator optional argument.
-        // Reflection avoids a netstandard/framework facade mismatch at compile time.
-        return typeof(PatchProcessor).GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(candidate => candidate.Name == "GetOriginalInstructions" &&
-                candidate.GetParameters().Length == 2 &&
-                candidate.GetParameters()[0].ParameterType == typeof(MethodBase) &&
-                candidate.GetParameters()[1].ParameterType.FullName == "System.Reflection.Emit.ILGenerator");
-    }
-    internal static void Shutdown() => Patches.UnpatchSelf();
-    private static HarmonyMethod Method(string name) => new HarmonyMethod(typeof(FikaImpactHooks), name);
-    private static MethodInfo ReceiveCallback(Type manager) => manager.GetMethod("OnNetworkReceive", BindingFlags.Instance | BindingFlags.Public,
-        null, new[] { typeof(NetPeer), typeof(NetPacketReader), typeof(byte), typeof(DeliveryMethod) }, null) ??
-        throw new MissingMethodException(manager.FullName, "OnNetworkReceive");
-    private static void BeforeInformation(FikaServer __instance, ref InformationPacket packet, NetPeer peer) =>
-        FikaImpactNetwork.BeforeInformation(__instance, ref packet, peer);
-    /// <summary>
-    /// Skipping prefix on <c>FikaServer.OnNetworkReceive</c>, run for every message the host receives: two bounds-checked byte reads
-    /// and no allocation unless the message is Rupture's. A client message is [relay flag][EPacketType]; the marker sits in the type position.
-    /// </summary>
-    private static bool BeforeServerReceive(NetPeer peer, NetPacketReader reader, bool __runOriginal)
-    {
-        if (!__runOriginal || reader.AvailableBytes < 2 || reader.RawData[reader.Position + 1] != FikaImpactNetwork.HandshakeMarker) return true;
-        reader.SkipBytes(2);
-        FikaImpactNetwork.ReceiveRaw(peer, reader);
-        return false;
-    }
-    /// <summary>Skipping prefix on <c>FikaClient.OnNetworkReceive</c>. A server message is just [EPacketType].</summary>
-    private static bool BeforeClientReceive(NetPeer peer, NetPacketReader reader, bool __runOriginal)
-    {
-        if (!__runOriginal || reader.AvailableBytes < 1 || reader.PeekByte() != FikaImpactNetwork.HandshakeMarker) return true;
-        reader.SkipBytes(1);
-        FikaImpactNetwork.ReceiveRaw(peer, reader);
-        return false;
-    }
-    // Replay only the start flag. Readiness counts and peer identity were already
-    // processed by the original callback when the start request was deferred.
+
+    /// <summary>Replays only the start flag; readiness counts and peer identity were processed when the request was deferred.</summary>
     internal static void ReleaseRaidStart(FikaServer server, NetPeer peer) =>
         InformationCallback.Invoke(server, new object[] { new InformationPacket { RequestStart = true }, peer });
-    internal static bool IsDamageSend(CodeInstruction instruction) => instruction.operand is MethodInfo method &&
-        method.DeclaringType == typeof(IFikaNetworkManager) && method.Name == nameof(IFikaNetworkManager.SendPlayerPacket) && method.IsGenericMethod &&
-        method.GetGenericArguments().Length == 1 && method.GetGenericArguments()[0] == typeof(DamagePacket);
-    internal static IEnumerable<CodeInstruction> WrapDamageSend(IEnumerable<CodeInstruction> instructions)
+
+    /// <summary>
+    /// Takes a Rupture handshake out of the host's receive path: two bounds-checked byte reads for every other message.
+    /// A client message is [relay flag][EPacketType]; the marker sits in the type position.
+    /// </summary>
+    internal static bool TakeFromClient(NetPeer peer, NetPacketReader reader)
     {
-        foreach (CodeInstruction instruction in instructions)
+        if (reader.AvailableBytes < 2 || reader.RawData[reader.Position + 1] != FikaImpactNetwork.HandshakeMarker) return false;
+        reader.SkipBytes(2);
+        FikaImpactNetwork.ReceiveRaw(peer, reader);
+        return true;
+    }
+
+    /// <summary>The same for a client. A server message is just [EPacketType].</summary>
+    internal static bool TakeFromServer(NetPeer peer, NetPacketReader reader)
+    {
+        if (reader.AvailableBytes < 1 || reader.PeekByte() != FikaImpactNetwork.HandshakeMarker) return false;
+        reader.SkipBytes(1);
+        FikaImpactNetwork.ReceiveRaw(peer, reader);
+        return true;
+    }
+
+    /// <summary>Fika's client world replaces the game's shot handling without calling it.</summary>
+    private sealed class ClientShotPatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaClientShotPatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(FikaClientGameWorld), nameof(GameWorld.ShotDelegate), typeof(Shot));
+
+        [PatchPrefix]
+        private static void Prefix(Shot shotResult, out ImpactHooks.ShotScope __state)
         {
-            if (IsDamageSend(instruction))
-            {
-                instruction.opcode = OpCodes.Call;
-                instruction.operand = typeof(FikaImpactNetwork).GetMethod(nameof(FikaImpactNetwork.SendDamage), BindingFlags.Static | BindingFlags.NonPublic);
-            }
-            yield return instruction;
+            Probe.Hit();
+            __state = default;
+            try { ImpactHooks.EnterShot(shotResult, ref __state); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchFinalizer]
+        private static Exception Finalizer(Exception __exception, ImpactHooks.ShotScope __state)
+        {
+            try { ImpactHooks.LeaveShot(__state); }
+            catch (Exception exception) { Probe.Fail(exception); }
+            return __exception;
+        }
+    }
+
+    /// <summary>
+    /// Fika builds a damage packet only to send it at once, on the same ordered channel, so what is sent here arrives
+    /// right before it.
+    /// </summary>
+    private sealed class DamageSendPatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaDamageSendPatch");
+
+        protected override MethodBase GetTargetMethod() => AccessTools.DeclaredConstructor(typeof(DamagePacket), new[]
+        {
+            typeof(int), typeof(DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType), typeof(EArmorPlateCollider), typeof(MaterialType), typeof(float)
+        }) ?? throw new MissingMethodException(typeof(DamagePacket).FullName, ".ctor");
+
+        [PatchPrefix]
+        private static void Prefix(int netId, DamageInfo damageInfo)
+        {
+            Probe.Hit();
+            try { FikaImpactNetwork.SendDamageContext(netId, damageInfo); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+    }
+
+    /// <summary>The owner of the victim applies the damage here; observers never do.</summary>
+    private sealed class DamageReceivePatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaDamageReceivePatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(FikaPlayer), nameof(FikaPlayer.HandleDamagePacket), typeof(DamagePacket));
+
+        [PatchPrefix]
+        private static void Prefix(FikaPlayer __instance, DamagePacket packet, out ImpactData __state)
+        {
+            Probe.Hit();
+            __state = ImpactStateService.Current;
+            try { ImpactStateService.Current = FikaImpactNetwork.TakeDamageContext(__instance.NetId, packet.DamageType, packet.Point); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchFinalizer]
+        private static Exception Finalizer(Exception __exception, ImpactData __state)
+        {
+            ImpactStateService.Current = __state;
+            return __exception;
+        }
+    }
+
+    private sealed class RaidStartPatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaRaidStartPatch");
+
+        protected override MethodBase GetTargetMethod() => InformationCallback;
+
+        [PatchPrefix]
+        private static void Prefix(FikaServer __instance, ref InformationPacket packet, NetPeer peer)
+        {
+            Probe.Hit();
+            try { FikaImpactNetwork.BeforeInformation(__instance, ref packet, peer); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+    }
+
+    // Skipping prefixes are the point of the next two: they consume Rupture's raw handshake before Fika's switch or any other prefix sees it.
+    private sealed class ServerReceivePatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaServerReceivePatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(FikaServer), nameof(FikaServer.OnNetworkReceive),
+            typeof(NetPeer), typeof(NetPacketReader), typeof(byte), typeof(DeliveryMethod));
+
+        [PatchPrefix, HarmonyPriority(Priority.First)]
+        private static bool Prefix(NetPeer peer, NetPacketReader reader, bool __runOriginal)
+        {
+            Probe.Hit();
+            try { return !__runOriginal || !TakeFromClient(peer, reader); }
+            catch (Exception exception) { Probe.Fail(exception); return true; }
+        }
+    }
+
+    private sealed class ClientReceivePatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaClientReceivePatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(FikaClient), nameof(FikaClient.OnNetworkReceive),
+            typeof(NetPeer), typeof(NetPacketReader), typeof(byte), typeof(DeliveryMethod));
+
+        [PatchPrefix, HarmonyPriority(Priority.First)]
+        private static bool Prefix(NetPeer peer, NetPacketReader reader, bool __runOriginal)
+        {
+            Probe.Hit();
+            try { return !__runOriginal || !TakeFromServer(peer, reader); }
+            catch (Exception exception) { Probe.Fail(exception); return true; }
+        }
+    }
+
+    /// <summary>
+    /// The death push of Fika's players. They override <c>Player.ApplyCorpseImpulse</c>, which the core hooks, and call this
+    /// game method instead; the game itself has it inlined everywhere.
+    /// </summary>
+    private sealed class CorpseImpulseQueuePatch : RupturePatch
+    {
+        private static readonly HookProbe Probe = new HookProbe("FikaCorpseImpulseQueuePatch");
+
+        protected override MethodBase GetTargetMethod() => Target(typeof(CorpseRagdoll), nameof(CorpseRagdoll.ApplyImpulse),
+            typeof(Collider), typeof(Vector3), typeof(Vector3), typeof(float));
+
+        [PatchPrefix]
+        private static void Prefix(CorpseRagdoll __instance, out LethalImpulseExperiment.QueueState __state)
+        {
+            Probe.Hit();
+            __state = default;
+            try { __state = LethalImpulseExperiment.BeforeStockQueue(__instance); }
+            catch (Exception exception) { Probe.Fail(exception); }
+        }
+
+        [PatchPostfix]
+        private static void Postfix(CorpseRagdoll __instance, Collider collider, Vector3 direction, Vector3 point, float thrust,
+            LethalImpulseExperiment.QueueState __state, bool __runOriginal)
+        {
+            if (!__state.Observed) return;
+            try { LethalImpulseExperiment.StockQueued(__instance, collider, direction, point, thrust, __state, __runOriginal); }
+            catch (Exception exception) { Probe.Fail(exception); }
         }
     }
 }

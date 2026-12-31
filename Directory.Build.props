@@ -32,4 +32,10 @@
   <PropertyGroup>
     <SptInstallPath Condition="'$(SptInstallPath)' == ''">$(TARKOV_SPT5_INSTALL)</SptInstallPath>
   </PropertyGroup>
+  <!-- Fika.Core.dll for the optional adapter: the unpacked release in .refs (not in Git), else the installed one. -->
+  <PropertyGroup>
+    <FikaVersion>3.0.0</FikaVersion>
+    <FikaPluginPath Condition="'$(FikaPluginPath)' == '' and Exists('$(MSBuildThisFileDirectory).refs/Fika-$(FikaVersion)/BepInEx/plugins/Fika/Fika.Core.dll')">$(MSBuildThisFileDirectory).refs/Fika-$(FikaVersion)/BepInEx/plugins/Fika</FikaPluginPath>
+    <FikaPluginPath Condition="'$(FikaPluginPath)' == ''">$(SptInstallPath)/BepInEx/plugins/Fika</FikaPluginPath>
+  </PropertyGroup>
 </Project>

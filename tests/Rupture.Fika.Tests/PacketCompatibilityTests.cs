@@ -40,6 +40,9 @@ internal static class PacketCompatibilityTests
             for (int i = 0; i < length; i++) array.SetValue(Populate(type.GetElementType(), i + 1), i);
             return array;
         }
+        // Reflection on their fields would start the game's native library.
+        if (type == typeof(UnityEngine.Vector3)) { UnityEngine.Vector3 v = default; v.x = 1.25f; v.y = 2.25f; v.z = 3.25f; return v; }
+        if (type == typeof(UnityEngine.Quaternion)) { UnityEngine.Quaternion q = default; q.x = 1.25f; q.y = 2.25f; q.z = 3.25f; q.w = 4.25f; return q; }
         object value = Activator.CreateInstance(type);
         int index = 0;
         foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.Public))
@@ -63,15 +66,6 @@ internal static class PacketCompatibilityTests
 
     private static IEnumerable<Type> Packets(Assembly assembly) => assembly.GetTypes()
         .Where(t => t.IsValueType && typeof(INetSerializable).IsAssignableFrom(t)).OrderBy(t => t.FullName);
-
-    internal static void Capture(Assembly baseline, string path)
-    {
-        var records = Packets(baseline).ToDictionary(t => t.FullName,
-            t => new WireRecord { Id = Id(t), Bytes = Convert.ToBase64String(Serialize(Populate(t))) });
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-        File.WriteAllText(path, JsonSerializer.Serialize(records, new JsonSerializerOptions { WriteIndented = true }));
-        Console.WriteLine("Captured " + records.Count + " baseline packet fixtures.");
-    }
 
     // Protocol 16 inserts OwnershipEpoch after DeathSequence on the seven ragdoll packets. Their layout
     // therefore differs from the frozen protocol-4 bytes; they are verified as current layouts instead.
@@ -118,39 +112,15 @@ internal static class PacketCompatibilityTests
     {
         var records = JsonSerializer.Deserialize<Dictionary<string, WireRecord>>(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "FikaProtocol4.json")));
-        // Packets added after protocol 4 have no frozen bytes.
-        var packets = Packets(bridge).Where(t => t.Name != "BotSeverPacket").ToArray();
+        // Added after protocol 4, so without frozen bytes; and retired with the move to SPT 5.0, which no older release can join.
+        var packets = Packets(bridge).Where(t => t.Name is not ("BotSeverPacket" or "DamageContextPacket")).ToArray();
+        records.Remove("Rupture.Impacts.RuptureHelloPacket"); records.Remove("Rupture.Impacts.RuptureDamageEnvelope");
         if (!packets.Select(t => t.FullName).SequenceEqual(records.Keys.OrderBy(n => n)))
             throw new Exception("Packet type inventory changed from protocol 4.");
         foreach (var type in packets)
         {
             object wire = Populate(type);
             var expected = records[type.FullName];
-            if (type.Name == "RuptureHelloPacket")
-            {
-                if (Id(type) != expected.Id) throw new Exception("Hello packet identifier changed");
-                // Protocol 17 carries the hello as a raw handshake. This packet stays registered, under its identity, only so an
-                // older Rupture's hello is consumed whole instead of failing Fika's packet parse and dropping its event chain.
-                Type handshake = bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
-                if (typeof(INetSerializable).IsAssignableFrom(handshake))
-                    throw new Exception("The raw handshake must not be a registerable Fika packet.");
-                byte[] historical = Convert.FromBase64String(expected.Bytes);
-                foreach (byte[] payload in new[] { historical, new byte[] { 16, 0, 0, 0, 5, 49, 46, 53, 46, 51, 255, 255 }, new byte[0] })
-                {
-                    var current = (INetSerializable)Activator.CreateInstance(type);
-                    var currentReader = new NetDataReader(payload);
-                    current.Deserialize(currentReader);
-                    if (currentReader.AvailableBytes != 0) throw new Exception("A pre-1.5.4 hello was not consumed whole.");
-                }
-                // The historical schema is never mistaken for a compatible peer.
-                object old = handshake.GetMethod("Read").Invoke(null, new object[] { new NetDataReader(historical) });
-                var compatible = bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true)
-                    .GetMethod("Compatible", BindingFlags.Static | BindingFlags.NonPublic);
-                if ((bool)compatible.Invoke(null, new[] { handshake.GetField("Protocol").GetValue(old), handshake.GetField("Version").GetValue(old) }))
-                    throw new Exception("Historical protocol-4 configuration was accepted by the handshake");
-                Console.WriteLine("PASS: unchanged hello identity, raw protocol-17 handshake and historical protocol rejection");
-                continue;
-            }
             if (IsCurrentRagdollLayout(type))
             {
                 if (Id(type) != expected.Id) throw new Exception("Wire identity changed: " + type.FullName);

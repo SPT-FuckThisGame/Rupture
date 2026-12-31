@@ -21,7 +21,7 @@ internal static class MultiplayerRuntime
         try
         {
             string path = Path.Combine(Path.GetDirectoryName(typeof(RupturePlugin).Assembly.Location), "Rupture.Fika.dll");
-            if (!File.Exists(path)) throw new FileNotFoundException("This Rupture build has no Fika support yet. Remove Rupture or Fika.", path);
+            if (!File.Exists(path)) throw new FileNotFoundException("Rupture.Fika.dll is missing next to Rupture.dll. Install the complete Rupture release.", path);
             Assembly assembly = Assembly.LoadFrom(path);
             if (assembly.GetName().Version != typeof(RupturePlugin).Assembly.GetName().Version)
                 throw new InvalidOperationException("Rupture.Fika.dll must match the installed Rupture version.");

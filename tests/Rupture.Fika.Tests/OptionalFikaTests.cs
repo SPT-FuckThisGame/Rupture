@@ -11,7 +11,8 @@ internal static class OptionalFikaTests
     private sealed class WithoutFika : AssemblyLoadContext
     {
         internal int ForbiddenResolutions;
-        internal WithoutFika() : base(isCollectible: true) { }
+        private readonly string[] _directories;
+        internal WithoutFika(string[] directories) : base(isCollectible: true) { _directories = directories; }
         protected override Assembly Load(AssemblyName name)
         {
             if (name.Name.StartsWith("Fika", StringComparison.Ordinal) || name.Name == "Rupture.Fika")
@@ -19,8 +20,9 @@ internal static class OptionalFikaTests
                 ForbiddenResolutions++;
                 throw new FileNotFoundException("Fika deliberately unavailable: " + name.Name);
             }
-            string path = Path.Combine(AppContext.BaseDirectory, name.Name + ".dll");
-            return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+            if (name.Name.StartsWith("System", StringComparison.Ordinal)) return null;
+            string path = _directories.Select(directory => Path.Combine(directory, name.Name + ".dll")).FirstOrDefault(File.Exists);
+            return path != null ? LoadFromAssemblyPath(path) : null;
         }
     }
 
@@ -30,10 +32,10 @@ internal static class OptionalFikaTests
         Console.WriteLine("PASS: " + message);
     }
 
-    internal static void Run(string corePath, string bridgePath)
+    internal static void Run(string corePath, string bridgePath, string[] directories)
     {
         using var resolver = new DefaultAssemblyResolver();
-        resolver.AddSearchDirectory(AppContext.BaseDirectory);
+        foreach (string directory in directories) resolver.AddSearchDirectory(directory);
         using var core = AssemblyDefinition.ReadAssembly(corePath, new ReaderParameters { AssemblyResolver = resolver });
         using var bridge = AssemblyDefinition.ReadAssembly(bridgePath);
         Check(!core.MainModule.AssemblyReferences.Any(a => a.Name.Contains("Fika")), "core has no Fika or bridge assembly references");
@@ -44,7 +46,9 @@ internal static class OptionalFikaTests
         var dependency = plugin.CustomAttributes.Single(a => a.AttributeType.Name == "BepInDependency" &&
             (string)a.ConstructorArguments[0].Value == "com.fika.core");
         Check(Convert.ToInt32(dependency.ConstructorArguments[1].Value) == 2, "main plugin declares Fika as a soft dependency");
-        var awake = plugin.Methods.Single(m => m.Name == "Awake");
+        Check(plugin.CustomAttributes.Any(a => a.AttributeType.Name == "BepInDependency" && (string)a.ConstructorArguments[0].Value == "com.fika.headless" &&
+            Convert.ToInt32(a.ConstructorArguments[1].Value) == 2), "main plugin loads after Fika's headless plugin, which marks the process as headless in its own Load");
+        var awake = plugin.Methods.Single(m => m.Name == "Load");
         var calls = awake.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
         int init = Array.FindIndex(calls, m => m.DeclaringType.Name == "MultiplayerRuntime" && m.Name == "Initialize");
         Check(init >= 0 && init < Array.FindIndex(calls, m => m.DeclaringType.Name == "WoundResources" && m.Name == "Load") &&
@@ -58,14 +62,14 @@ internal static class OptionalFikaTests
             RuntimeCalls("get_HasRemotePeers").Contains("get_ConnectedPeersCount"),
             "Fika local comparison guard reads the live server peer count");
         Check(RuntimeCalls("Initialize").Contains("SubscribeEvent") && RuntimeCalls("Dispose").Contains("UnsubscribeEvent") &&
-            RuntimeCalls("Dispose").Count(n => n == "Shutdown") == 3,
+            RuntimeCalls("Dispose").Count(n => n == "Shutdown") == 4,
             "bridge teardown removes manager subscriptions, Fika hooks and impact network state");
-        var hooks = bridge.MainModule.GetType("Rupture.Impacts.FikaImpactHooks").Methods.Single(m => m.Name == "Install");
-        Check(hooks.Body.Instructions.Count(i => i.OpCode == OpCodes.Ldtoken && i.Operand is TypeReference t &&
-            t.FullName == "Rupture.Impacts.ImpactHooks") == 2,
-            "Fika collision hooks use the same core impact prefix and finalizer");
+        string[] shotCalls = bridge.MainModule.GetTypes().Single(t => t.Name == "ClientShotPatch").Methods.Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions).Select(i => i.Operand).OfType<MethodReference>()
+            .Where(m => m.DeclaringType.FullName == "Rupture.Impacts.ImpactHooks").Select(m => m.Name).ToArray();
+        Check(shotCalls.Contains("EnterShot") && shotCalls.Contains("LeaveShot"), "shots of a Fika client use the core's impact scope");
 
-        var isolated = new WithoutFika();
+        var isolated = new WithoutFika(directories);
         try
         {
             var assembly = isolated.LoadFromAssemblyPath(corePath);

@@ -5,29 +5,28 @@ Run commands from the active `rupture` repository root. The former `spt_visceral
 ## Toolchain and external references
 
 - Windows x64, PowerShell 7, and a .NET SDK that supports the `Rupture.slnx` solution format and the projects' target frameworks. .NET SDK 10 is the documented development baseline. Managed runtime projects target `netstandard2.1`; managed test executables target `net8.0` and require a compatible .NET runtime.
-- A local SPT 4.1.6 / EFT 0.16.9.40743 installation with its Unity/BepInEx/SPT assemblies. Obtain game/reference inputs through your own installation; do not commit or distribute them.
-- Fika Core 2.4.4 for the complete solution and managed integration tests. Server 2.4.2 and headless 1.5.3 are the corresponding documented baseline. Core-only builds do not require Fika.
+- A local SPT 5.0.1 / EFT 1.3.5.1.48982 installation with its Unity/BepInEx/SPT assemblies. Obtain game/reference inputs through your own installation; do not commit or distribute them.
+- Fika Core 3.0.0 for the complete solution and managed integration tests, with Fika Headless 2.0.0 as the matching headless baseline. Core-only builds do not require Fika.
 - Unity Editor **2022.3.43f1** for shader builds and Unity fixtures. Scripts accept `-UnityEditorPath`; their default is `C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe`.
 - CMake **3.24 or later**, Visual Studio 2022 with x64 C++ tools and a Windows SDK, plus Git for the pinned PhysX checkout.
 - Python with NumPy for optional calibration, NumPy/Pillow for review images and UnityPy for clothing-fixture extraction. Check each script's input requirements before starting an extraction or sweep.
 
-The game installation comes from the `TARKOV_SPT_INSTALL` environment variable. Override it with `-p:SptInstallPath=` for MSBuild or `-SptInstallPath` for scripts, using an absolute path: MSBuild resolves relative hint paths from each project directory. `FikaPluginPath` defaults to the installation's `BepInEx/plugins/Fika` directory.
+The game installation comes from the `TARKOV_SPT5_INSTALL` environment variable. Override it with `-p:SptInstallPath=` for MSBuild or `-SptInstallPath` for scripts, using an absolute path: MSBuild resolves relative hint paths from each project directory. `FikaPluginPath` defaults to `.refs/Fika-3.0.0/BepInEx/plugins/Fika` when the unpacked Fika release is there, otherwise to the installation's `BepInEx/plugins/Fika` directory.
 
 ```powershell
-$fika = (Resolve-Path -LiteralPath '.\.refs\Fika-2.4.4-release\BepInEx\plugins\Fika').Path # Optional external reference directory
 $unity = 'C:\Program Files\Unity 2022.3.43f1\Editor\Unity.exe'
 
-dotnet build Rupture.slnx -c Release -p:FikaPluginPath="$fika"
-.\scripts\Test-Rupture.ps1 -FikaPluginPath $fika
+dotnet build Rupture.slnx -c Release
+.\scripts\Test-Rupture.ps1
 ```
 
-If installed Fika already matches the baseline, omit the Fika override. `.refs/` is ignored local reference storage, not supplied by a fresh source checkout. Build baselines are not runtime version-number gates; changed external APIs may still require an updated mod.
+To build against another Fika, pass `-p:FikaPluginPath=<directory of Fika.Core.dll>`. `.refs/` is ignored local reference storage, not supplied by a fresh source checkout. Build baselines are not runtime version-number gates; changed external APIs may still require an updated mod.
 
 ## Compatibility and integration baseline
 
-The current baseline is SPT 4.1.6 / EFT 0.16.9.40743, Fika Core 2.4.4, server 2.4.2 and headless 1.5.3. Rupture has no SPT/Fika server plugin. Standalone SPT does not require Fika; the complete solution and adapter tests do. SPT 4.0 is no longer maintained. Newer SPT/Fika versions are allowed to load without a version-number gate, but incompatible external APIs may require a new Rupture build. Baseline compatibility and automated checks do not establish live acceptance.
+The current baseline is SPT 5.0.1 / EFT 1.3.5.1.48982, Fika Core 3.0.0 and Fika Headless 2.0.0. Rupture has no SPT/Fika server plugin. Standalone SPT does not require Fika; the complete solution and adapter tests do. SPT 4.1 is maintained on `master`. Newer SPT/Fika versions are allowed to load without a version-number gate, but incompatible external APIs may require a new Rupture build. Baseline compatibility and automated checks do not establish live acceptance.
 
-The adapter preserves Fika 2.4.4's readonly damage packet and separate victim network ID, and observes its current inventory dispatch. See [multiplayer contracts](ARCHITECTURE-MULTIPLAYER.md#living-damage-and-deferred-death) and [headgear ownership](ARCHITECTURE-MULTIPLAYER.md#headgear-and-corpse-inventory). Recoverable downing is distinct from death; use the [runtime checklist](RPT-Ragdoll-Runtime-Inspection.md#cadence-and-fika-motion) when checking revival or bleedout.
+The adapter leaves Fika's damage packet unchanged and observes its inventory dispatch. See [multiplayer contracts](ARCHITECTURE-MULTIPLAYER.md#living-damage-and-deferred-death) and [headgear ownership](ARCHITECTURE-MULTIPLAYER.md#headgear-and-corpse-inventory). Recoverable downing is distinct from death; use the [runtime checklist](RPT-Ragdoll-Runtime-Inspection.md#cadence-and-fika-motion) when checking revival or bleedout.
 
 ## Native backend
 
@@ -53,7 +52,7 @@ The sources under `unity/RuptureWound/` are templates/shared runtime inputs. Scr
 .\scripts\Build-WoundBundle.ps1 -UnityEditorPath $unity
 .\scripts\Test-ClothingSoaking.ps1 -UnityEditorPath $unity
 .\scripts\Test-WoundBenchmarks.ps1 -UnityEditorPath $unity
-.\scripts\Test-Rupture.ps1 -FikaPluginPath $fika
+.\scripts\Test-Rupture.ps1
 ```
 
 The soaking check requires the native bridge and installed native texture/compositor references. Build the native backend first on a clean machine. Bundle rebuilding must be followed by soaking and parcel/geometry verification before packaging. These commands update the maintained bundle/reports in `assets/bundles/`; preserve them as validation inputs rather than deleting them as generic outputs.
@@ -70,18 +69,18 @@ See [limb calibration](Limb-Clothing-Folds.md) and the [clothing harness](../uni
 
 ## Packaging and publication boundary
 
-The version, plugin GUID and name are defined only in `Directory.Build.props`; the build generates `PluginInfo` from them. The current source version is 1.8.0, impact protocol 20, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
+The version, plugin GUID and name are defined only in `Directory.Build.props`; the build generates `PluginInfo` from them. The current source version is 2.0.0, impact protocol 21, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers.
 
 Packaging requires **Rupture itself to be a Git repository** because the script enumerates non-ignored files with `git ls-files`.
 
 After successful managed, native and resource checks, use only:
 
 ```powershell
-.\scripts\Build.ps1 -FikaPluginPath $fika            # build and package
-.\scripts\Build.ps1 -FikaPluginPath $fika -Install   # also install into TARKOV_SPT_INSTALL (EFT closed)
+.\scripts\Build.ps1            # build and package
+.\scripts\Build.ps1 -Install   # also install into TARKOV_SPT5_INSTALL (EFT closed)
 ```
 
-The script builds managed/native outputs and validates resource and package layout. Its unchanged canonical result is `artifacts/release/Rupture-<version>-SPT4.1-<treehash12>.zip` with `<zip>.receipt.json`; the twelve-character suffix is a digest of non-ignored working-tree file paths/content, including untracked files. It is not merely the latest commit ID. Never manually create/rename deployment ZIPs. `-Install` overwrites the payload files in `BepInEx/plugins/rupture/` and deletes nothing; `-SkipBuild` repackages existing build output. The payload is ten runtime/license files and excludes repository documentation, reports and game/reference assemblies.
+The script builds managed/native outputs and validates resource and package layout. Its unchanged canonical result is `artifacts/release/Rupture-<version>-SPT5.0-<treehash12>.zip` with `<zip>.receipt.json`; the twelve-character suffix is a digest of non-ignored working-tree file paths/content, including untracked files. It is not merely the latest commit ID. Never manually create/rename deployment ZIPs. `-Install` overwrites the payload files in `BepInEx/plugins/rupture/` and deletes nothing; `-SkipBuild` repackages existing build output. The payload is ten runtime/license files and excludes repository documentation, reports and game/reference assemblies.
 
 Keep `.refs/`, `.tools/`, `.vs/`, `artifacts/`, build outputs and editor/Python caches out of Git. Rupture-authored source, documentation and assets are covered by the root [MIT license](../LICENSE). Preserve the existing PhysX and AssetsTools.NET license notices and the vendored LZMA public-domain notice. External EFT/SPT/Fika references are build inputs, not redistributed Rupture content. Local historical evidence remains in `artifacts/`; do not treat it as current acceptance or disposable source.
 

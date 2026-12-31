@@ -97,6 +97,7 @@ $payload = [ordered]@{}
 foreach ($entry in @(
     @("src/Rupture/bin/$Configuration/net10.0/Rupture.dll", "Rupture.dll"),
     @("src/Rupture.PhysXBackend/bin/$Configuration/net10.0/Rupture.PhysXBackend.dll", "Rupture.PhysXBackend.dll"),
+    @("src/Rupture.Fika/bin/$Configuration/net10.0/Rupture.Fika.dll", "Rupture.Fika.dll"),
     @("assets/bundles/rupture-wound.bundle", "rupture-wound.bundle"),
     @("assets/bundles/rupture-blood.bundle", "rupture-blood.bundle"),
     @("src/Rupture/bin/$Configuration/net10.0/AssetsTools.NET.dll", "AssetsTools.NET.dll"),

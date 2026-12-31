@@ -1,36 +1,27 @@
 using EFT;
-using System;
 using Fika.Core.Networking.LiteNetLib.Utils;
 using UnityEngine;
 
 namespace Rupture.Impacts;
 
 /// <summary>
-/// Handshake of Rupture 1.5.3 and older, which sent it as a registered Fika packet. The type name keeps its wire
-/// identity (Fika hashes it) so a 1.5.x peer's hello is consumed here instead of raising a parse failure that would
-/// drop the rest of the receive chain. Whatever layout the old release used is skipped; the handler only records the peer as incompatible.
+/// The momentum behind one hit, sent right before Fika's damage packet for it. <see cref="VictimId"/> and the exact hit
+/// point tie the two together on the machine that applies the damage.
 /// </summary>
-internal struct RuptureHelloPacket : INetSerializable
-{
-    public void Serialize(NetDataWriter writer) { }
-    public void Deserialize(NetDataReader reader) => reader.SkipBytes(reader.AvailableBytes);
-}
-
-// The victim network ID, unmodified stock DamagePacket bytes and momentum travel as one message.
-// Stock damage is deserialized and executed once, never reconstructed or reapplied.
-internal struct RuptureDamageEnvelope : INetSerializable
+internal struct DamageContextPacket : INetSerializable
 {
     public string Session;
     public uint Sequence;
+    public int VictimId;
+    public Vector3 Point;
     public ImpactSample Sample;
-    public byte[] Damage;
     public void Serialize(NetDataWriter writer)
     {
-        writer.Put(Session); writer.Put(Sequence); Sample.Serialize(writer); writer.PutBytesWithLength(Damage);
+        writer.Put(Session); writer.Put(Sequence); writer.Put(VictimId); writer.PutUnmanaged(Point); Sample.Serialize(writer);
     }
     public void Deserialize(NetDataReader reader)
     {
-        Session = reader.GetString(32); Sequence = reader.GetUInt(); Sample.Deserialize(reader); Damage = reader.GetBytesWithLength();
+        Session = reader.GetString(32); Sequence = reader.GetUInt(); VictimId = reader.GetInt(); Point = reader.GetUnmanaged<Vector3>(); Sample.Deserialize(reader);
     }
 }
 

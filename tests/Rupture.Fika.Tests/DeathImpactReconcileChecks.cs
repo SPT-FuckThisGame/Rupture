@@ -3,7 +3,6 @@ using System.Linq;
 using System.Reflection;
 using Mono.Cecil;
 
-/// <summary>Bridge halves of the death lifecycle tests, moved here until the Fika adapter is built again.</summary>
 internal static class DeathImpactReconcileChecks
 {
     private static void Check(bool value, string name)

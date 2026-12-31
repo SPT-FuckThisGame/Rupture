@@ -41,7 +41,7 @@ internal sealed class HookProbe
         RupturePlugin.Log.LogError($"Hook {_name} failed ({failures} in total): {exception}");
     }
 
-    /// <summary>Console command <c>RPTHookStatus</c>.</summary>
+    /// <summary>Console command <c>RPTHookStatus</c>; with debug logging also after every raid, since a headless host has no console to type in.</summary>
     internal static void LogStatus()
     {
         HookProbe[] probes;

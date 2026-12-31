@@ -9,7 +9,7 @@ This is the entry point for the implementation in this repository. The focused g
 | Location / output | Responsibility |
 | --- | --- |
 | `src/Rupture` / `Rupture.dll` | Plugin, configuration, EFT patches, impact policy, corpse coordination, procedural runtime, resource lifetimes; defines multiplayer and external-physics contracts. |
-| `src/Rupture.Fika` / `Rupture.Fika.dll` | Optional adapter referencing core and installed `Fika.Core`; transport wrappers, damage envelopes, handshake and authority routing. |
+| `src/Rupture.Fika` / `Rupture.Fika.dll` | Optional adapter referencing core and installed `Fika.Core`; transport wrappers, hit contexts, corpse takeover on clients, handshake and authority routing. |
 | `src/Rupture.PhysXBackend` / `Rupture.PhysXBackend.dll` | External-physics contract implementation, main-thread Unity geometry capture, scene-owner thread, native marshaling and environment caches. |
 | `src/Rupture.PhysX.Native` / `rpt_physx_bridge.dll` | C ABI bridge owning standalone PhysX objects; CMake build and native integration tests. |
 | `unity/RuptureWound/Assets/Rupture` | Shared procedural head/limb geometry, clothing profiles, blood parcel and soak algorithms, shaders, editor validation. Selected C# files are linked into core, not a separate runtime Unity assembly. |

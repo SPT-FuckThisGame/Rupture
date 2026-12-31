@@ -19,6 +19,11 @@ if ($LASTEXITCODE) { throw 'Managed build failed.' }
 if ($LASTEXITCODE) { throw 'Regression runner build failed.' }
 & dotnet (Join-Path $repo 'tests/Rupture.RegressionTests/bin/Release/net10.0/Rupture.RegressionTests.dll') (Join-Path $repo 'src/Rupture/bin/Release/net10.0/Rupture.dll') (Join-Path $repo 'src/Rupture.PhysXBackend/bin/Release/net10.0/Rupture.PhysXBackend.dll') $SptInstallPath
 if ($LASTEXITCODE) { throw 'Managed regressions failed.' }
+$fikaPluginPath = (& dotnet msbuild (Join-Path $repo 'src/Rupture.Fika/Rupture.Fika.csproj') -getProperty:FikaPluginPath @referenceArgs | Out-String).Trim()
+& dotnet build (Join-Path $repo 'tests/Rupture.Fika.Tests/Rupture.Fika.Tests.csproj') -c Release @referenceArgs --disable-build-servers -m:1 -v minimal
+if ($LASTEXITCODE) { throw 'Fika runner build failed.' }
+& dotnet (Join-Path $repo 'tests/Rupture.Fika.Tests/bin/Release/net10.0/Rupture.Fika.Tests.dll') (Join-Path $repo 'src/Rupture/bin/Release/net10.0/Rupture.dll') (Join-Path $repo 'src/Rupture.Fika/bin/Release/net10.0/Rupture.Fika.dll') $SptInstallPath $fikaPluginPath
+if ($LASTEXITCODE) { throw 'Fika regressions failed.' }
 foreach ($test in @('BundleDirectoryCase','ExternalPhysXArchitecture','GrenadeDismemberment','ImpactWiring','ProceduralHeadWound','PulsatingBloodStream','Reliability','WoundBundle')) {
     & (Join-Path $repo "tests/$test.Tests.ps1")
     if (!$?) { throw "$test failed." }

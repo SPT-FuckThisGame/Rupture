@@ -36,15 +36,15 @@ internal static class MixedSessionTests
         public void Record(NetPeer peer, NetDataWriter writer) => Sent.Add((peer, writer.CopyData()));
     }
 
-    /// <summary>Routes Rupture's logger to <paramref name="messages"/> so handshake paths that warn can run outside the game.</summary>
+    /// <summary>Collects Rupture's warnings in <paramref name="messages"/> so handshake paths that warn can run outside the game.</summary>
     internal static IDisposable CaptureLog(Assembly core, List<string> messages)
     {
         Type plugin = core.GetType("Rupture.RupturePlugin", true);
         Type logType = core.GetType("Rupture.RuptureLog", true);
-        PropertyInfo property = plugin.GetProperty("Log", Flags);
+        PropertyInfo property = plugin.GetProperty("Log", Flags | BindingFlags.DeclaredOnly);
         object previous = property.GetValue(null);
         var source = new ManualLogSource("RuptureRegression");
-        source.LogEvent += (_, args) => messages.Add(args.Data?.ToString());
+        source.LogEvent += (_, args) => { if ((args.Level & (LogLevel.Warning | LogLevel.Error)) != 0) messages.Add(args.Data?.ToString()); };
         property.SetValue(null, Activator.CreateInstance(logType, Flags, null, new object[] { source }, null));
         return new Restore(() => property.SetValue(null, previous));
     }
@@ -56,12 +56,10 @@ internal static class MixedSessionTests
         Type configuration = core.GetType("Rupture.RuptureConfiguration", true);
         Type network = bridge.GetType("Rupture.Impacts.FikaImpactNetwork", true);
         Type hello = bridge.GetType("Rupture.Impacts.RuptureHandshake", true);
-        Type legacy = bridge.GetType("Rupture.Impacts.RuptureHelloPacket", true);
         Type hooks = bridge.GetType("Rupture.Impacts.FikaImpactHooks", true);
         Type runtimeType = bridge.GetType("Rupture.Fika.FikaRuntime", true);
         Type statusType = network.GetNestedType("PeerStatus", Flags);
         Type outcomeType = network.GetNestedType("HandshakeOutcome", Flags);
-        Type routeType = network.GetNestedType("DamageRoute", Flags);
         Type stateType = network.GetNestedType("PeerState", Flags);
         int protocol = (int)network.GetField("Protocol", Flags).GetRawConstantValue();
         string version = (string)network.GetField("Version", Flags).GetRawConstantValue();
@@ -80,15 +78,6 @@ internal static class MixedSessionTests
             "a compatible peer only falls back on an invalid hello, never on the deadline");
         Check(new[] { "None", "Valid", "Invalid" }.All(o => Resolve("Incompatible", o, true) == "Incompatible" && Resolve("Incompatible", o, false) == "Incompatible"),
             "an incompatible peer stays incompatible even if it later sends a valid hello");
-
-        string Route(string status, bool connected, bool ignored, bool trusted) =>
-            Call("RouteDamage", Status(status), connected, ignored, trusted).ToString();
-        Check(Route("Compatible", true, false, true) == "Envelope" && Route("Compatible", true, false, false) == "Stock" &&
-            Route("Pending", true, false, true) == "Stock" && Route("Incompatible", true, false, true) == "Stock",
-            "only compatible peers receive the Rupture damage envelope; every other peer receives stock damage");
-        Check(Route("Compatible", true, true, true) == "None" && Route("Incompatible", true, true, false) == "None" &&
-            Route("Compatible", false, false, true) == "None" && Route("Pending", false, false, false) == "None",
-            "the ignored or disconnected peer receives no damage");
 
         bool Fallback(string start, bool anyPending, bool forced, bool adopted) =>
             (bool)Call("UsesHeadlessFallback", Status(start), anyPending, forced, adopted);
@@ -120,11 +109,7 @@ internal static class MixedSessionTests
         writer.Put(protocol); writer.Put(version); writer.Put(new string('a', 32)); writer.Put(false); writer.Put(1u); writer.Put((byte)255);
         try { hello.GetMethod("Read").Invoke(null, new object[] { new NetDataReader(writer.CopyData()) }); Check(false, "an oversized settings count is rejected"); }
         catch (TargetInvocationException exception) { Check(exception.InnerException is FormatException, "an oversized settings count is rejected"); }
-        Check(!typeof(INetSerializable).IsAssignableFrom(hello) && typeof(INetSerializable).IsAssignableFrom(legacy),
-            "the handshake is raw bytes while the pre-1.5.4 hello stays registered so it can be consumed");
-        var legacyReader = new NetDataReader(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
-        ((INetSerializable)Activator.CreateInstance(legacy)).Deserialize(legacyReader);
-        Check(legacyReader.AvailableBytes == 0, "a pre-1.5.4 hello of any layout is consumed whole so the Fika event chain survives");
+        Check(!typeof(INetSerializable).IsAssignableFrom(hello), "the handshake is raw bytes and never enters a Fika packet processor");
 
         // Marker framing against Fika's receive layouts.
         var markerTypes = Enum.GetValues(typeof(NetworkUtils.EPacketType)).Cast<byte>();
@@ -134,11 +119,7 @@ internal static class MixedSessionTests
             MethodInfo receive = manager.GetMethod("OnNetworkReceive", BindingFlags.Instance | BindingFlags.Public, null,
                 new[] { typeof(NetPeer), typeof(NetPacketReader), typeof(byte), typeof(DeliveryMethod) }, null);
             var names = receive?.GetParameters().Select(p => p.Name).Take(2).ToArray();
-            string prefixName = manager == typeof(FikaServer) ? "BeforeServerReceive" : "BeforeClientReceive";
-            var prefix = hooks.GetMethod(prefixName, Flags);
-            Check(receive != null && names.SequenceEqual(new[] { "peer", "reader" }) &&
-                prefix.GetParameters().Select(p => p.Name).SequenceEqual(new[] { "peer", "reader", "__runOriginal" }),
-                "pinned Fika receive callback of " + manager.Name + " matches the Harmony prefix ABI");
+            Check(receive != null && names.SequenceEqual(new[] { "peer", "reader" }), "Fika receive callback of " + manager.Name + " is the one the handshake is taken from");
         }
         NetPacketReader Packet(params byte[] bytes)
         {
@@ -148,22 +129,16 @@ internal static class MixedSessionTests
             packet.SetSource(padded, 3, padded.Length);
             return packet;
         }
-        bool Prefix(string name, NetPacketReader packet, bool runOriginal = true) =>
-            (bool)hooks.GetMethod(name, Flags).Invoke(null, new object[] { null, packet, runOriginal });
+        bool Taken(string name, NetPacketReader packet) => (bool)hooks.GetMethod(name, Flags).Invoke(null, new object[] { null, packet });
         NetPacketReader fromClient = Packet(0, marker, 9, 9);
         NetPacketReader fromServer = Packet(marker, 9, 9);
         NetPacketReader stockClient = Packet(0, (byte)NetworkUtils.EPacketType.Player, 9);
         NetPacketReader stockServer = Packet((byte)NetworkUtils.EPacketType.Player, 9);
-        Check(!Prefix("BeforeServerReceive", fromClient) && fromClient.AvailableBytes == 2 &&
-            !Prefix("BeforeClientReceive", fromServer) && fromServer.AvailableBytes == 2,
-            "the receive prefixes consume the relay flag and marker of a Rupture handshake and skip Fika's switch");
-        Check(Prefix("BeforeServerReceive", stockClient) && stockClient.AvailableBytes == 3 &&
-            Prefix("BeforeClientReceive", stockServer) && stockServer.AvailableBytes == 2,
-            "the receive prefixes leave stock Fika messages untouched");
-        NetPacketReader shortServer = Packet(marker), emptyClient = Packet(), skipped = Packet(0, marker, 9);
-        Check(Prefix("BeforeServerReceive", shortServer) && Prefix("BeforeClientReceive", emptyClient) &&
-            Prefix("BeforeServerReceive", skipped, runOriginal: false) && skipped.AvailableBytes == 3,
-            "the receive prefixes ignore truncated messages and messages another prefix already skipped");
+        Check(Taken("TakeFromClient", fromClient) && fromClient.AvailableBytes == 2 && Taken("TakeFromServer", fromServer) && fromServer.AvailableBytes == 2,
+            "the relay flag and marker of a Rupture handshake are consumed and Fika's switch is skipped");
+        Check(!Taken("TakeFromClient", stockClient) && stockClient.AvailableBytes == 3 && !Taken("TakeFromServer", stockServer) && stockServer.AvailableBytes == 2,
+            "Fika's own messages are left untouched");
+        Check(!Taken("TakeFromClient", Packet(marker)) && !Taken("TakeFromServer", Packet()), "truncated messages are left to Fika");
 
         // Every packet type is sent in exactly the direction its receiver registers it: Fika fails to parse unregistered types
         // and drops the rest of the receiver's event chain.
@@ -175,9 +150,9 @@ internal static class MixedSessionTests
                 .Select(g => g.GenericArguments[0].Name).ToHashSet();
             HashSet<string> toClients = Arguments("Broadcast", 1), toServer = Arguments("SendToServer", 1);
             HashSet<string> clientRegistered = Arguments("RegisterPacket", 1), serverRegistered = Arguments("RegisterPacket", 2);
-            Check(toClients.Count >= 11 && toClients.IsSubsetOf(clientRegistered),
+            Check(toClients.Count >= 10 && toClients.IsSubsetOf(clientRegistered),
                 "every packet type the authority broadcasts is registered by clients: " + string.Join(", ", toClients.Except(clientRegistered)));
-            Check(toServer.Contains("RuptureImpactStatePacket") && toServer.IsSubsetOf(serverRegistered) && !toClients.Contains("RuptureImpactStatePacket"),
+            Check(toServer.Contains("DamageContextPacket") && clientRegistered.Contains("DamageContextPacket") && toServer.Contains("RuptureImpactStatePacket") && toServer.IsSubsetOf(serverRegistered) && !toClients.Contains("RuptureImpactStatePacket"),
                 "impact state packets travel from client to host only, where the host registers them");
         }
 
@@ -230,8 +205,7 @@ internal static class MixedSessionTests
                 Call("ReceiveRaw", peer, new NetDataReader(wire.CopyData()));
             }
             string peerSession = new string('p', 32);
-            bool Trusted(NetPeer peer, string session) => (bool)network.GetMethod("EnvelopeTrusted", Flags).Invoke(null, new object[] { peer, session });
-            bool Strict(NetPeer peer, string session) => (bool)network.GetMethod("SenderCompatible", Flags).Invoke(null, new object[] { peer, session });
+            bool Trusted(NetPeer peer, string session) => (bool)network.GetMethod("SenderCompatible", Flags).Invoke(null, new object[] { peer, session });
             bool IsTerminal(int index, NetPeer to, bool client)
             {
                 if (rawLog.Sent.Count <= index || !ReferenceEquals(rawLog.Sent[index].Peer, to)) return false;
@@ -250,16 +224,14 @@ internal static class MixedSessionTests
             Check(StatusOf(1) == "Compatible" && (bool)network.GetProperty("ServerCompatible", Flags).GetValue(null) &&
                 Flag("IsRemoteClient") && !Flag("IsLocalOnlyClient") && messages.Count == 0 && rawLog.Sent.Count == 0,
                 "a valid host handshake keeps the client in synchronized mode");
-            string originClient = new string('c', 32);
-            Check(Trusted(null, originClient) && Trusted(null, peerSession) && !Strict(null, originClient) && Strict(null, peerSession),
-                "a forwarded client envelope is trusted through the compatible host while host-originated packets still need the host's own session");
+            Check(Trusted(null, peerSession) && !Trusted(null, new string('c', 32)), "packets of the host need the host's own session");
             Receive(host, "0.0.1", protocol, peerSession, false, 2, null);
             Check(StatusOf(1) == "Incompatible" && Flag("IsLocalOnlyClient") && !Flag("IsRemoteClient") && !Flag("IsNetworkAuthority") &&
                 !(bool)network.GetProperty("ServerCompatible", Flags).GetValue(null) && messages.Count == 1 && messages[0].Contains("0.0.1"),
                 "an invalid hello from the host switches the client to local-only play with one warning naming the host's release");
             Check(rawLog.Sent.Count == 1 && IsTerminal(0, host, client: true),
                 "a client that latches its host as incompatible tells the host with a terminal handshake");
-            Check(!Trusted(null, peerSession) && !Trusted(null, new string('o', 32)), "a local-only client trusts no damage envelope's Rupture context");
+            Check(!Trusted(null, peerSession) && !Trusted(null, new string('o', 32)), "a local-only client trusts no packet of its host");
             Receive(host, version, protocol, peerSession, false, 3, visuals);
             Check(StatusOf(1) == "Incompatible" && Flag("IsLocalOnlyClient") && messages.Count == 1 && rawLog.Sent.Count == 1,
                 "a host that was resolved as incompatible cannot be revived by a later valid hello");
@@ -291,11 +263,6 @@ internal static class MixedSessionTests
 
             Begin("Client");
             host = Peer(1); Server(host);
-            Call("LegacyHello", host);
-            Check(StatusOf(1) == "Incompatible" && Flag("IsLocalOnlyClient"), "a pre-1.5.4 host hello marks the host incompatible instead of failing");
-
-            Begin("Client");
-            host = Peer(1); Server(host);
             Receive(host, version, protocol, peerSession, false, 1, new string[255]);
             Check(StatusOf(1) == "Incompatible" && Flag("IsLocalOnlyClient"), "a malformed host handshake is contained and marks the host incompatible");
 
@@ -324,7 +291,7 @@ internal static class MixedSessionTests
                 !Flag("IsLocalOnlyClient") && Flag("IsNetworkAuthority") && messages.Count == 1 && rawLog.Sent.Count == 1 && IsTerminal(0, vanilla, client: false),
                 "a client without Rupture is dropped from Rupture traffic with one warning and a terminal handshake, and its late hello does not revive it");
             Check(Trusted(guest, peerSession) && !Trusted(guest, new string('x', 32)) && !Trusted(vanilla, peerSession),
-                "the host trusts an envelope only from a compatible client with exactly the client's session");
+                "the host trusts a packet only from a compatible client with exactly the client's session");
             Receive(guest, "0.0.1", protocol, peerSession, false, 0, null);
             Check(StatusOf(5) == "Incompatible" && !Flag("IsLocalOnlyClient") && rawLog.Sent.Count == 2 && IsTerminal(1, guest, client: false),
                 "a compatible client that sends an invalid hello is dropped from Rupture traffic and told so");

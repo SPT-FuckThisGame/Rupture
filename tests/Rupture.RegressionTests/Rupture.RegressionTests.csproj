@@ -12,7 +12,6 @@
 
   <ItemGroup>
     <!-- The Fika adapter is not part of the solution yet, so its tests are not built. -->
-    <Compile Remove="Fika\**" />
   </ItemGroup>
 
   <!-- Sources with Unity math, compiled here against the editor assemblies. Everything else is tested in the built plugin. -->

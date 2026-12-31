@@ -26,6 +26,8 @@ namespace Rupture;
 [BepInPlugin(PluginInfo.Guid, PluginInfo.Name, PluginInfo.Version)]
 [BepInDependency("com.sptushonka.core")]
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
+// It marks the process as headless at the end of its own Load; everything installed below depends on that answer.
+[BepInDependency("com.fika.headless", BepInDependency.DependencyFlags.SoftDependency)]
 public class RupturePlugin : BasePlugin
 {
 	private HookSet _configurationHooks;
@@ -169,6 +171,7 @@ public class RupturePlugin : BasePlugin
 				{
 					ResetRuntimeServices();
 					BodyDecalRendering.Reset();
+					if (Log.IsDebugEnabled) HookProbe.LogStatus();
 				}
 				_wasInRaid = raidWorldActive;
 			}

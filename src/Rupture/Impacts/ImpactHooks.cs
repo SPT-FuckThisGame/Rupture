@@ -45,7 +45,7 @@ internal static class ImpactHooks
         internal bool WoundsHandled;
     }
 
-    private static void EnterShot(EFT.Ballistics.Shot shot, ref ShotScope scope)
+    internal static void EnterShot(EFT.Ballistics.Shot shot, ref ShotScope scope)
     {
         scope.Impact = ImpactStateService.Current;
         scope.Entered = true;
@@ -59,7 +59,7 @@ internal static class ImpactHooks
         scope.WoundsHandled = Rupture.Dismemberment.Classes.BloodStreams.BodyWoundSystem.BeginShot(shot);
     }
 
-    private static void LeaveShot(in ShotScope scope)
+    internal static void LeaveShot(in ShotScope scope)
     {
         if (!scope.Entered) return;
         ImpactStateService.Current = scope.Impact;

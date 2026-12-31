@@ -4,14 +4,15 @@ using System.Reflection;
 using Fika.Core.Networking.LiteNetLib.Utils;
 using Mono.Cecil;
 
-/// <summary>Handshake half of ConfigurationTests, moved here until the Fika adapter is built again.</summary>
 internal static class ConfigurationHandshakeChecks
 {
     private static void Check(bool value, string message)
     { if (!value) throw new Exception(message); Console.WriteLine("PASS: " + message); }
 
-    internal static void Run(Assembly assembly, Assembly bridgeAssembly, string[] host)
+    internal static void Run(Assembly assembly, Assembly bridgeAssembly)
     {
+        string[] host = Enumerable.Range(0, (int)assembly.GetType("Rupture.RuptureConfiguration", true)
+            .GetField("SynchronizedCount", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetRawConstantValue()).Select(i => i.ToString()).ToArray();
         Type helloType = bridgeAssembly.GetType("Rupture.Impacts.RuptureHandshake", true);
         int protocol = (int)bridgeAssembly.GetType("Rupture.Impacts.FikaImpactNetwork", true)
             .GetField("Protocol", BindingFlags.Static | BindingFlags.NonPublic).GetRawConstantValue();

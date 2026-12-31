@@ -201,7 +201,7 @@ A retired client (its ragdoll tombstone exists for the same death sequence) acce
 
 A missed local Adopt is recovered by the client's lease expiry and the next authority packet; it cannot desynchronize the epoch permanently. Late joiners need no special handling: Rupture has no historical corpse replay ([ARCHITECTURE-MULTIPLAYER.md](ARCHITECTURE-MULTIPLAYER.md)).
 
-The epoch change is a wire change. Impact protocol is 16 (`FikaImpactNetwork.Protocol`). Peers must match exactly, and a mismatch is rejected with the version message.
+The epoch change is a wire change. It came with impact protocol 16; the current one is `FikaImpactNetwork.Protocol`. Peers must match exactly, and a mismatch is rejected with the version message.
 
 Rejected alternative: modelling adoption as a new death sequence with a zero-impulse start. It conflates identity with ownership, re-runs death-start paths and breaks event deduplication for wounds and dismemberment keyed by death sequence.
 
@@ -246,11 +246,11 @@ If the authority's own lease expires during a genuine hold, the authority adopts
 | Epoch classification, retention, adoption epoch, queue end, tombstone revival | `src/Rupture/Ragdolls/Classes/RagdollCoordinator.Handoff.cs` |
 | Held guards on send/receive, start while held, `ShouldStop` passthrough | `src/Rupture/Ragdolls/Classes/RagdollCoordinator.cs` |
 | Ragdoll packets with `OwnershipEpoch` | `src/Rupture/Ragdolls/Classes/Packets/*.cs`, `src/Rupture.Fika/Ragdolls/Classes/Packets/*.cs` |
-| Protocol 20 and release 1.8.0 | `src/Rupture.Fika/Impacts/FikaImpactNetwork.cs` |
+| Protocol 21 and release 2.0.0 | `src/Rupture.Fika/Impacts/FikaImpactNetwork.cs` |
 
 ## Validation
 
-Managed regression coverage: [CorpseHandoffAbiTests.cs](../tests/Rupture.RegressionTests/CorpseHandoffAbiTests.cs) covers the ABI surface and handoff policy. [PacketCompatibilityTests.cs](../tests/Rupture.RegressionTests/PacketCompatibilityTests.cs) covers the epoch on the ragdoll packets and protocol behaviour. Compilation and these tests do not establish integrated EFT/Fika behaviour.
+Managed regression coverage: [CorpseHandoffAbiTests.cs](../tests/Rupture.RegressionTests/CorpseHandoffAbiTests.cs) covers the ABI surface and handoff policy. [PacketCompatibilityTests.cs](../tests/Rupture.Fika.Tests/PacketCompatibilityTests.cs) covers the epoch on the ragdoll packets and protocol behaviour. Compilation and these tests do not establish integrated EFT/Fika behaviour.
 
 The live scenarios below are separate acceptance requirements and are outstanding.
 

@@ -5,6 +5,7 @@ $root = [IO.Path]::GetFullPath($PackageRoot)
 $expected = @(
     "BepInEx/plugins/rupture/Rupture.dll",
     "BepInEx/plugins/rupture/Rupture.PhysXBackend.dll",
+    "BepInEx/plugins/rupture/Rupture.Fika.dll",
     "BepInEx/plugins/rupture/rpt_physx_bridge.dll",
     "BepInEx/plugins/rupture/physx-backend.json",
     "BepInEx/plugins/rupture/rupture-wound.bundle",
@@ -23,6 +24,8 @@ $identity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "Ruptu
 if ($identity.Name -cne "Rupture") { throw "Main assembly identity mismatch." }
 $backendIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "Rupture.PhysXBackend.dll"))
 if ($backendIdentity.Name -cne "Rupture.PhysXBackend" -or $backendIdentity.Version -ne $identity.Version) { throw "Physics backend identity/version mismatch." }
+$fikaIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "Rupture.Fika.dll"))
+if ($fikaIdentity.Name -cne "Rupture.Fika" -or $fikaIdentity.Version -ne $identity.Version) { throw "Fika adapter identity/version mismatch." }
 $assetsIdentity = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $plugin "AssetsTools.NET.dll"))
 if ($assetsIdentity.Name -cne "AssetsTools.NET" -or $assetsIdentity.Version.ToString() -ne "3.0.0.0") { throw "Clothing bundle parser identity/version mismatch." }
-Write-Output "PASS: exact nine-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 12."
+Write-Output "PASS: exact ten-file Rupture runtime payload including required licenses, clothing bundle parser, assembly identity, and native ABI 12."
