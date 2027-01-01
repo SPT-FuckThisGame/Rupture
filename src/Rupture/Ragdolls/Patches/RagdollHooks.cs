@@ -31,6 +31,8 @@ internal static class RagdollHooks
             });
         Start("Headgear throw tracking", "lethal headgear removal cannot follow its inventory operations.",
             () => new ModulePatch[] { new HeadgearOperationPatch() });
+        Start("Headgear of corpses with empty hands", "headgear stays on bots that die while healing.",
+            () => new ModulePatch[] { new CorpseEmptyHandsPatch() });
         CorpseLifecycleHooked = Start("Corpse ragdoll lifecycle", "EFT's own corpse physics stays in charge.",
             () => new ModulePatch[]
             {
