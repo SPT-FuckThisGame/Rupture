@@ -70,7 +70,7 @@ See [limb calibration](Limb-Clothing-Folds.md) and the [clothing harness](../uni
 
 ## Packaging and publication boundary
 
-The version, plugin GUID and name are defined only in `Directory.Build.props`; the build generates `PluginInfo` from them. The current source version is 1.8.0, impact protocol 20, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
+The version, plugin GUID and name are defined only in `Directory.Build.props`; the build generates `PluginInfo` from them. The current source version is 1.8.1, impact protocol 20, native physics ABI 12, corpse control API V1 and corpse handoff API V1. Synchronized Rupture effects require the same Rupture build on host/headless and clients; a peer on another build is treated as Incompatible and is not disconnected. Preserve configuration keys, wire order, public APIs and compatibility identifiers, including HollywoodFX's legacy GUID match.
 
 Packaging requires **Rupture itself to be a Git repository** because the script enumerates non-ignored files with `git ls-files`.
 

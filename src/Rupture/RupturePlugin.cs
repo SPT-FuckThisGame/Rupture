@@ -83,6 +83,7 @@ public class RupturePlugin : BaseUnityPlugin
 		new HelmetThrowPhysicsPatch().Enable();
 		HeadgearPhysicsLifetimePatch.Install();
 		new HeadgearOperationPatch().Enable();
+		new CorpseEmptyHandsPatch().Enable();
 		EnableNativeRagdollIntegration();
 		EnableShadowRigidbodyBridge();
 

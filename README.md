@@ -2,7 +2,7 @@
 
 Rupture is a gore and ragdoll mod for **SPT 4.1**. Limbs come off where they were shot, wounds stay where the bullet went in, blood behaves like blood, and bodies fall and settle in their own physics simulation. It works in single player and, optionally, in co-op with **Fika**.
 
-Current version: **1.8.0**, for SPT 4.1.6 (EFT 0.16.9.40743) on 64-bit Windows. SPT 5.0 needs Rupture 2.x, and SPT 4.0 is no longer supported.
+Current version: **1.8.1**, for SPT 4.1.6 (EFT 0.16.9.40743) on 64-bit Windows. SPT 5.0 needs Rupture 2.x, and SPT 4.0 is no longer supported.
 
 > [!NOTE]
 > Rupture was written with OpenAI Codex under human direction, review and testing.
@@ -30,7 +30,7 @@ To update, extract the new ZIP over the old one. Your settings are kept. There i
 
 ## Playing with Fika
 
-Install the **same Rupture version on every client and on the host or headless client**. Rupture 1.8.0 is built against Fika 2.4.6. Newer Fika versions may need a Rupture update.
+Install the **same Rupture version on every client and on the host or headless client**. Rupture 1.8.1 is built against Fika 2.4.6. Newer Fika versions may need a Rupture update.
 
 Rupture detects Fika by itself, and `Rupture.Fika.dll` can stay installed when you play alone.
 
