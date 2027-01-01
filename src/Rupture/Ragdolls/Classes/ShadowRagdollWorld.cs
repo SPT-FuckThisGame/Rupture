@@ -4843,7 +4843,8 @@ internal static partial class ShadowRagdollWorld
 		}
 		if (lowest == float.MaxValue || weapon.position.y > lowest - FallenWeaponDepth) return false;
 		Vector3 fallenAt = weapon.position;
-		Vector3 recoveredAt = CalculateCenter(rig) + Vector3.up * 0.3f;
+		// Not CalculateCenter: on a settled corpse that follows the weapon itself.
+		Vector3 recoveredAt = CalculateBodyCenter(rig, rig.CenterBody) + Vector3.up * 0.3f;
 		weapon.position = recoveredAt;
 		weapon.velocity = Vector3.zero;
 		weapon.angularVelocity = Vector3.zero;
@@ -5577,9 +5578,12 @@ internal static partial class ShadowRagdollWorld
 		return mask;
 	}
 
-	private static Vector3 CalculateCenter(ShadowRig rig)
+	/// <summary>The point whose surroundings the rig needs: the corpse, or its weapon while only that still moves.</summary>
+	private static Vector3 CalculateCenter(ShadowRig rig) => CalculateBodyCenter(rig, GetEnvironmentTrackingBody(rig));
+
+	/// <summary>The center of mass of <paramref name="centerBody"/>, or the corpse's own position without one.</summary>
+	private static Vector3 CalculateBodyCenter(ShadowRig rig, ShadowBody centerBody)
 	{
-		ShadowBody centerBody = GetEnvironmentTrackingBody(rig);
 		return centerBody?.Proxy != null
 			? centerBody.Proxy.TransformPoint(centerBody.Proxy.centerOfMass)
 			: rig?.Corpse != null ? rig.Corpse.transform.position : Vector3.zero;
